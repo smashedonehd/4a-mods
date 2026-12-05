@@ -1366,7 +1366,7 @@ const cardCells = (caption, parts, gap) => CARD_CHROME + Math.max(caption.length
 const tagCells = (label) => 1 + label.length + BUTTON_CHROME
 
 // The context card's row without its gauge (fixed), and the narrowest its
-// gauge gets (floor): as wide as a limit card, else a limit gauge's width
+// gauge gets (floor): as wide as a limit card, else a fixed 64 px (32 compact)
 function ctxFloor(figure, limit, gauge, gap) {
   const fixed = CARD_CHROME + figure.length + gap
   return { fixed, floor: Math.max(1, limit ? limit - fixed : gauge) }

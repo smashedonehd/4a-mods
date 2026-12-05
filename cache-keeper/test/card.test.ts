@@ -526,6 +526,9 @@ test('desktop band: each plan limit has a card, coloured from 80%', async ($: En
     expect(ring.props.source).not.toContain('<rect')
   }
   expect(rings[0].props.source).toContain('stroke="#d29922"')
+  expect(rings[1].props.source).toContain('stroke="#39c5cf"')
+  // A limit ring carries no step's check or cross
+  for (const ring of rings) expect(ring.props.source).not.toContain('<path')
   await ui.unmount()
   // A narrow window names them as the terminal does
   const narrow = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...laidOut(80) } as never)
