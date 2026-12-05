@@ -1375,7 +1375,7 @@ function ctxFloor(figure, limit, gauge, gap) {
 // How the desktop band gives way when its row would not fit, in order: the
 // context gauge narrows down to a limit card's width; then the captions take
 // their short form (also below NARROW_COLUMNS); then the compact form:
-// half-width limit gauges, short values and control labels, one cell between
+// short values and control labels, one cell between
 // the parts of a card. A window too narrow even for that
 // wraps the row onto more lines; a card wider than the window itself may then
 // shrink, so its own row wraps instead of being cut off.
@@ -1383,6 +1383,8 @@ const BAND_FULL = 0
 const BAND_NARROW = 1
 const BAND_COMPACT = 2
 const COMPACT_GAUGE_PX = 32
+// A limit card's ring (ringSvg, 16 px) in character cells
+const RING_CELLS = 2
 
 // The band on a surface with Select (desktop, editor): one row of captioned
 // cards (cache, rewrite cost, context, each limit, the next chat)
@@ -1478,9 +1480,10 @@ function deskCards($, els, { st, ttl, big }, level, squeeze) {
     const name = LIMIT_LABEL[l.kind] || l.kind
     const percent = `${Math.round(p)}%`
     card('card-limit-' + l.kind, narrow ? name : LIMIT_CAPTION[l.kind] || `${name} limit`, [
+      // The share used as a ring, the step rings' own, ahead of its percent
+      Svg && ringSvg(Svg, p / 100, limitHue(p), null, `${name} limit ${Math.round(p)}% used`),
       value(percent, p >= LIMIT_URGENT ? { color: limitHue(p) } : {}),
-      Svg && gaugeSvg(Svg, p / 100, limitHue(p), `${name} limit ${Math.round(p)}% used`, [], limitGauge * CELL_PX),
-    ], [percent.length, limitGauge], { tone: p >= LIMIT_URGENT && limitHue(p) })
+    ], [Svg ? RING_CELLS : 0, percent.length], { tone: p >= LIMIT_URGENT && limitHue(p) })
     limitCells = Math.max(limitCells, widths[widths.length - 1])
   }
 
