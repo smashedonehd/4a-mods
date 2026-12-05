@@ -384,8 +384,8 @@ test('desktop band: the context gauge stretches over its card, on one line or a 
     expect(box.width).toBe(1)
     expect(Number(box.minWidth)).toBeGreaterThanOrEqual(1)
   }
-  // The limit gauges keep their width while the full form fits
-  expect(await limitGauges($, 400)).toEqual([64])
+  // A limit is a 16 px ring at every width
+  expect(await limitGauges($, 400)).toEqual([16])
 })
 
 // The cells a drawn element takes on one line, counted from the tree itself
@@ -482,9 +482,9 @@ test('desktop band: below the context floor the band compacts, then wraps; nothi
   expect(oneLine.every((c, i) => i === 0 || oneLine[i - 1] - c === 2)).toBe(true)
   // The compact steps keep a common desktop band on one line
   expect(oneLine.at(-1)).toBeLessThanOrEqual(106)
-  // The compact form: half-width limit gauges and short labels where the full form would not fit
+  // The compact form: short labels where the full form would not fit; the limit ring keeps its size
   const last = oneLine.at(-1) as number
-  expect(await limitGauges($, last)).toEqual([32])
+  expect(await limitGauges($, last)).toEqual([16])
   const ui = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...laidOut(last) } as never)
   expect((await ui.find({ key: 'keep-warm' } as never))?.props.label).toBe('warm')
   expect((await ui.find({ key: 'tag-autoclear' } as never))?.props.label).toBe('auto')
@@ -518,6 +518,17 @@ test('desktop band: each plan limit has a card, coloured from 80%', async ($: En
   expect(calm?.props.borderColor).toBeUndefined()
   expect((await ui.findAll({ type: 'Text', text: /^(5h|Week) limit$/ } as never)).map((x: { text: string }) => x.text)).toEqual(['5h limit', 'Week limit'])
   expect((await ui.findAll({ type: 'Text', text: /^\d+%$/ } as never)).map((x: { text: string }) => x.text)).toEqual(['85%', '79%'])
+  // Each limit is a ring, as the skins band drew it, ahead of its percent
+  const rings = (await ui.findAll({ type: 'Svg' } as never)).filter((x: { props: { alt?: string } }) => /limit \d+% used$/.test(x.props.alt ?? ''))
+  expect(rings.map((x: { props: { alt: string } }) => x.props.alt)).toEqual(['5h limit 85% used', 'week limit 79% used'])
+  for (const ring of rings) {
+    expect(ring.props.source).toContain('<circle')
+    expect(ring.props.source).not.toContain('<rect')
+  }
+  expect(rings[0].props.source).toContain('stroke="#d29922"')
+  expect(rings[1].props.source).toContain('stroke="#39c5cf"')
+  // A limit ring carries no step's check or cross
+  for (const ring of rings) expect(ring.props.source).not.toContain('<path')
   await ui.unmount()
   // A narrow window names them as the terminal does
   const narrow = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...laidOut(80) } as never)
