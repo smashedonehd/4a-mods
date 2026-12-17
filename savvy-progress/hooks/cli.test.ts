@@ -130,3 +130,14 @@ test('cli: a parent drops records no one wrote for a day', async ($, on) => {
   expect(store.get('cli/Gone/W')).toBeUndefined()
   expect(store.get('cli/Other/X')).toBeDefined()
 })
+
+test('cli: a parent reloaded after a /clear goes on under its old id, not as a worker', async ($, on) => {
+  const record = { title: 'Before clear', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  const { clock, store } = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'O' }, { 'root/N': { id: 'O', at: T0 }, 'cli/O/W': record })
+  await $.session.start(start as never)
+  expect(await $.tool.call({ tool: STEP, done: 1 } as never)).toMatchObject({ result: 'ignored: only subagents report steps' })
+  expect(store.has('cli/O/N')).toBe(false)
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Before clear/ })).toBeDefined()
+})

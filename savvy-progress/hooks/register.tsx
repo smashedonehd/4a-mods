@@ -633,6 +633,12 @@ const CLI_BEAT_MS = 60_000
 const CLI_STALE_MS = 30 * 60_000
 // A record no one wrote for this long has lost its parent: any session drops it.
 const CLI_GC_MS = 24 * 3_600_000
+// A /clear gives the session a new id while it keeps the old one for its workers:
+// `root/<new id>` names the old, so a reload after the clear knows itself.
+const ROOT_PREFIX = 'root/'
+// shortcut: a lineage older than this is dropped, so a reload after a clear that long
+// ago takes the session for a worker. Raise it if sessions live longer.
+const ROOT_GC_MS = 30 * 24 * 3_600_000
 
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
 
@@ -657,9 +663,11 @@ const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => Cl
 // Drops records whose parent is long gone.
 const cliCollect = async ($: EngineInterface): Promise<void> => {
   const at = await $.clock.now()
-  for (const key of (await $.store.keys()).filter(k => k.startsWith(CLI_PREFIX))) {
-    const r = (await $.store.get(key)) as CliRecord | undefined
-    if (!r || !(at - r.at < CLI_GC_MS)) await $.store.delete(key)
+  for (const key of await $.store.keys()) {
+    const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : key.startsWith(ROOT_PREFIX) ? ROOT_GC_MS : 0
+    if (!ttl) continue
+    const r = (await $.store.get(key)) as { at?: number } | undefined
+    if (!r || !(at - (r.at ?? 0) < ttl)) await $.store.delete(key)
   }
 }
 
@@ -698,6 +706,7 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         stepTotal: r.stepTotal,
         stepNote: r.stepNote,
       }
+      if (old && JSON.stringify(old) === JSON.stringify(run)) return list
       return old ? list.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
     if (r.status !== 'running') await $.store.delete(key)
@@ -1528,6 +1537,9 @@ export const register: Register = (on, options) => {
       isInteractive = e.isInteractive
       selfId = await $.session.id()
       const parent = await $.env.get('SAVVY_PROGRESS_PARENT')
+      // This session after a /clear: it goes on under its old id
+      const root = (await $.store.get(`${ROOT_PREFIX}${selfId}`)) as { id?: string } | undefined
+      if (parent && root?.id === parent) selfId = parent
       // A worker keeps the variable: what it starts in turn reports to the same parent.
       w.key = parent && parent !== selfId ? `${CLI_PREFIX}${parent}/${selfId}` : ''
       if (!w.key) await $.env.set('SAVVY_PROGRESS_PARENT', selfId)
@@ -1553,7 +1565,7 @@ export const register: Register = (on, options) => {
       void (async () => {
         ticks++
         // A worker beats; a parent reads each second while it has workers, else every fifth
-        if (w.isOn && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
+        if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
         if (!w.key && selfId && (cliSeen || ticks % 5 === 0)) cliSeen = await cliIngest($, selfId).catch(() => false)
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
@@ -1695,6 +1707,14 @@ export const register: Register = (on, options) => {
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
     const c = carried
     carried = null
+    // The id stays the old one (workers report to it); a reload must know it is ours
+    if (!w.key && selfId) {
+      try {
+        await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
+      } catch {
+        // A reload after this clear takes the session for a worker
+      }
+    }
 
     if (c) await update($, kept, () => c)
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
