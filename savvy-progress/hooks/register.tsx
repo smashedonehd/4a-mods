@@ -603,6 +603,81 @@ const foundRun = async ($: EngineInterface, agentId: string, model: string): Pro
   if (info) await addUnseen($, info, model)
 }
 
+// CLI workers (`claude -p` and the like started from this session's commands)
+// run in a process of their own: no agentId, no `agent.spawn`. Each session sets
+// SAVVY_PROGRESS_PARENT to its id for what it starts; a worker that has it
+// reports into the shared store under `cli/<parent>/<its id>`, and the parent's
+// tick turns those records into rows.
+type CliRecord = {
+  title: string
+  model: string
+  status: AgentStatus
+  startedAt: number
+  at: number
+  endedAt?: number
+  contextTokens: number
+  tokens: number
+  costUsd: number
+  steps: number
+  stepDone?: number
+  stepTotal?: number
+  stepNote?: string
+}
+
+const CLI_PREFIX = 'cli/'
+// shortcut: a worker killed without its session.end stays running; after this long
+// with no report its row is closed as failed. Raise it if real workers go quiet longer.
+const CLI_STALE_MS = 30 * 60_000
+
+// The record a worker writes, merged over what it wrote before.
+const cliWrite = async ($: EngineInterface, key: string, fn: (r: CliRecord) => CliRecord): Promise<void> => {
+  const at = await $.clock.now()
+  const prev = (await $.store.get(key)) as CliRecord | undefined
+  const base: CliRecord = prev ?? { title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  await $.store.set(key, { ...fn(base), at } as never)
+}
+
+// The parent's side: this session's workers' records as rows; a finished one's key goes.
+const cliIngest = async ($: EngineInterface, self: string): Promise<void> => {
+  const prefix = `${CLI_PREFIX}${self}/`
+  const keys = (await $.store.keys()).filter(k => k.startsWith(prefix))
+  if (!keys.length) return
+  const at = await $.clock.now()
+  const tasks = (await read($, flow))?.tasks ?? []
+  for (const key of keys) {
+    const r = (await $.store.get(key)) as CliRecord | undefined
+    if (!r) continue
+    const stale = r.status === 'running' && at - r.at > CLI_STALE_MS
+    const status: AgentStatus = stale ? 'failed' : r.status
+    const tier = tasks.find(t => norm(t.title) === norm(r.title))?.tier
+    const id = `cli:${key.slice(prefix.length)}`
+    await update($, agents, list => {
+      const old = list.find(a => a.id === id)
+      const run: AgentRun = {
+        id,
+        type: tier ? `savvy-${tier}` : 'cli',
+        description: r.title,
+        model: r.model,
+        status,
+        startedAt: r.startedAt,
+        endedAt: status === 'running' ? undefined : (r.endedAt ?? r.at),
+        contextTokens: r.contextTokens,
+        contextMax: windowOf(r.model),
+        tokens: r.tokens,
+        costUsd: r.costUsd,
+        steps: r.steps,
+        round: old?.round ?? roundOf(list, r.title),
+        stepDone: r.stepDone,
+        stepTotal: r.stepTotal,
+        stepNote: r.stepNote,
+      }
+      return old ? list.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
+    })
+    if (status !== 'running') await $.store.delete(key)
+  }
+  await update($, now, () => at)
+}
+
 // The current wave: the runs since the last moment none was running. A run begins
 // a wave when every run before it had ended by its start; one still running never
 // has. Worked out from the list at each draw, so nothing is kept per run.
@@ -1350,6 +1425,13 @@ async function autoOpen($: EngineInterface, key: string): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
+  // This session's id; for a CLI worker, its key in the store ('' when it is none)
+  // and whether it shows a row yet (it has a task title, or has reported a step).
+  let selfId = ''
+  let cliKey = ''
+  let cliTask = ''
+  let cliOn = false
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     lang = await detectLang($, options.language)
@@ -1397,6 +1479,10 @@ export const register: Register = (on, options) => {
           done: { type: 'integer', minimum: 0, description: 'Steps finished so far.' },
           total: { type: 'integer', minimum: 1, description: 'Steps planned; may change if the plan changes.' },
           note: { type: 'string', description: 'The step in progress, a few words.' },
+          task: {
+            type: 'string',
+            description: 'Only for a worker started as a separate `claude` process: the task title the orchestrator gave it, verbatim.',
+          },
         },
         required: ['done'],
       },
@@ -1408,9 +1494,28 @@ export const register: Register = (on, options) => {
       description: 'Show or hide the panel of subagents: running, finished and planned, with model, context, cost and time',
     })
 
+    try {
+      selfId = await $.session.id()
+      const parent = await $.env.get('SAVVY_PROGRESS_PARENT')
+      // A worker keeps the variable: what it starts in turn reports to the same parent.
+      cliKey = parent && parent !== selfId ? `${CLI_PREFIX}${parent}/${selfId}` : ''
+      if (!cliKey) await $.env.set('SAVVY_PROGRESS_PARENT', selfId)
+      if (cliKey) {
+        cliTask = (await $.env.get('SAVVY_PROGRESS_TASK'))?.trim() ?? ''
+        // Its own children are not this task
+        await $.env.set('SAVVY_PROGRESS_TASK', undefined)
+        cliOn = cliOn || !!cliTask || (await $.store.get(cliKey)) !== undefined
+        const model = await $.session.model()
+        if (cliOn) await cliWrite($, cliKey, r => ({ ...r, title: r.title || cliTask || 'CLI worker', model: r.model || model }))
+      }
+    } catch {
+      // No id or env here: CLI workers go unseen, the rest works as before
+    }
+
     // Ticks the running agents' clocks; quiet when nothing runs.
     $.clock.every(1000, () => {
       void (async () => {
+        if (!cliKey && selfId) await cliIngest($, selfId).catch(() => {})
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
         const at = await $.clock.now()
@@ -1453,6 +1558,25 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: STEP_TOOL }, async ($, e) => {
     const input = e as unknown as { done?: number; total?: number; note?: string }
     const agentId = e.agentId
+    if (!agentId && cliKey) {
+      // A CLI worker: its report goes to the parent through the store
+      const task = (e as unknown as { task?: string }).task?.trim()
+      const model = await $.session.model()
+      await cliWrite($, cliKey, r => {
+        const total = Math.max(0, Math.round(input.total ?? r.stepTotal ?? 0))
+        const done = Math.max(0, Math.round(input.done ?? r.stepDone ?? 0))
+        return {
+          ...r,
+          title: (task || r.title || cliTask || 'CLI worker').slice(0, MAX_TITLE),
+          model: r.model || model,
+          stepTotal: total,
+          stepDone: total ? Math.min(total, done) : done,
+          stepNote: input.note?.trim() || undefined,
+        }
+      })
+      cliOn = true
+      return { result: 'ok' }
+    }
     if (!agentId) return { result: 'ignored: only subagents report steps' }
     let matched = false
     await update($, agents, list =>
@@ -1505,6 +1629,14 @@ export const register: Register = (on, options) => {
   // in `kept`, which a reload of this code does not lose.
   let carried: Flow | null = null
   on('session.end', async ($, e, next) => {
+    if (cliOn && e.reason !== 'clear') {
+      try {
+        const at = await $.clock.now()
+        await cliWrite($, cliKey, r => ({ ...r, status: 'done', endedAt: at }))
+      } catch {
+        // The end's short bound ran out: the parent closes the row when it goes stale
+      }
+    }
     if (e.reason === 'clear') {
       try {
         // A finished plan comes too: like any finished flow, nothing goes on with it
@@ -1524,6 +1656,15 @@ export const register: Register = (on, options) => {
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
     const c = carried
     carried = null
+    // A new id: the workers started from here on report to it
+    if (!cliKey) {
+      try {
+        selfId = await $.session.id()
+        await $.env.set('SAVVY_PROGRESS_PARENT', selfId)
+      } catch {
+        // Keeps the old id: workers started now go unseen
+      }
+    }
     if (c) await update($, kept, () => c)
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
@@ -1578,6 +1719,17 @@ export const register: Register = (on, options) => {
     const result = yield* next(e)
     const agentId = e.agentId
     const usage = result.usage
+    if (!agentId && cliOn && usage) {
+      const model = usage.model || e.model
+      await cliWrite($, cliKey, r => ({
+        ...r,
+        model,
+        contextTokens: (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.output_tokens || 0),
+        tokens: r.tokens + (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0),
+        costUsd: r.costUsd + costOf(model, usage, true),
+        steps: r.steps + 1,
+      }))
+    }
     if (!agentId || !usage) return result
 
     const model = usage.model || e.model
