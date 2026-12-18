@@ -119,6 +119,7 @@ const P = {
   error: '',
   autoAt: 0, // auto clear: when the ready card's countdown ends (0: none runs)
   autoStale: false, // a turn started during the countdown
+  typed: false, // a message was typed while this handoff was written: it is not in it
   autoWait: false, // the countdown ended in a turn: the clear waits for its end
 }
 const AUTO_CLEAR_MS = 5000
@@ -535,7 +536,7 @@ async function runPipeline($, after = 'ask') {
   }
   // Claimed before the first await: two presses must not both get past the check
   cancelAutoClear()
-  Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '' })
+  Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', typed: false })
   H.clearDue = false
   startTicker($)
   try {
@@ -1121,8 +1122,9 @@ async function cardAction($, key) {
       }
       // A clear already due goes its own way (a fresh handoff first when stale)
       if (H.clearDue) return
-      // A turn ran during the countdown: a fresh handoff first
-      if (cancelAutoClear()) return autoClearGo($, true)
+      // A turn ran during the countdown, or a message was typed while it was
+      // written: a fresh handoff first
+      if (cancelAutoClear() || P.typed) return autoClearGo($, true)
       return clearAndContinue($)
     case 'ck-ho-keep':
       cancelAutoClear()
@@ -2070,9 +2072,9 @@ export function register(on, options) {
     // countdown). The card still offers Clear and continue.
     const typed = fromUser && !String(e.text || '').trim().startsWith('/')
     if (typed && (P.phase === 'working' ? countsDown(P.after) : countsDown(P.pending))) {
-      if (P.phase === 'working') P.after = 'none'
+      if (P.phase === 'working') Object.assign(P, { after: 'none', typed: true })
       else P.pending = 'none'
-      $.ui.toast('You wrote during the handoff: this chat will not clear on its own.', { timeoutMs: 8000 })
+      $.ui.toast('You wrote during the handoff: it is still written, but this chat will not clear on its own. Clear and continue writes a fresh one first.', { timeoutMs: 8000 })
       offHook($, () => releaseIfFree($))
       $.ui.invalidate('ui.render')
     }
