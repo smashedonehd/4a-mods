@@ -1573,6 +1573,149 @@ await check('auto handoff stopped by typing: no new one at the next turn\'s end,
   store.set('settings', { ...OFF })
 })
 
+await check('auto handoff: a message typed while it is written is held, the chat clears, the message follows the handoff', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/ah10', 'ah000010-0', { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers) // the pipeline starts and waits on the fork
+  const r = await s.fire('prompt.submit', { text: 'one more thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(r && r.drop, 'held')
+  release()
+  await settle()
+  await settle()
+  await flush(timers)
+  assert.ok(cleared(s.log), 'the auto clear went on')
+  assert.equal(s.prompts.length, 1, 'one handoff')
+  assert.ok(s.sent[0].text.includes('# Session Handoff'))
+  assert.deepEqual(s.sent.at(-1), { text: 'one more thing', asUser: true })
+  store.set('settings', { ...OFF })
+})
+
+await check('auto handoff: a message with an attachment typed while it is written stops the auto clear, even when its turn ends first', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/ah9', 'ah000009-0', { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers) // the pipeline starts and waits on the fork
+  const r = await s.fire('prompt.submit', { text: 'one more thing', attachments: [{ kind: 'image' }], origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(!(r && r.drop), 'cannot be held: it goes through')
+  await s.fire('turn.start', { turnId: 't2' })
+  await s.end({ turnId: 't2' })
+  release()
+  await settle()
+  await settle()
+  await flush(timers)
+  assert.ok(!cleared(s.log), 'no clear with a handoff that lacks the typed turn')
+  assert.ok(!keys(await s.render()).has('ck-ho-countdown'))
+  assert.match(texts(await s.render()), /Handoff ready/)
+  // Clear and continue then writes a fresh handoff, one with the typed turn in it
+  await s.press('ck-ho-clear')
+  await settle()
+  await flush(timers)
+  assert.equal(s.prompts.length, 2, 'a fresh handoff before the clear')
+  assert.ok(cleared(s.log))
+  store.set('settings', { ...OFF })
+})
+
+// The handoff is written while a typed message waits; it is ready and counts down
+const heldTyped = async (dir, id, timers) => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot(dir, id, { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers)
+  const r = await s.fire('prompt.submit', { text: 'one more thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(r && r.drop, 'held')
+  release()
+  await settle()
+  await settle()
+  assert.ok(keys(await s.render()).has('ck-ho-countdown'))
+  return s
+}
+
+await check('auto handoff: a held typed message let go by Open file or Keep chat makes the handoff out of date', async () => {
+  for (const key of ['ck-ho-open', 'ck-ho-keep']) {
+    store.set('settings', { ...OFF, autoHandoff: true })
+    const timers = []
+    const s = await heldTyped('/w/ah11' + key, 'ah0011' + key.slice(6, 8) + '-0', timers)
+    await s.press(key)
+    // Open file runs off the press hook: before the countdown's own timer
+    if (key === 'ck-ho-open') await timers.pop()()
+    await settle()
+    await flush(timers)
+    assert.deepEqual(s.sent.at(-1), { text: 'one more thing', asUser: true }, key + ': sent in this chat')
+    await s.fire('turn.start', { turnId: 't2' })
+    await s.end({ turnId: 't2' })
+    await s.run('handoff', 'continue')
+    await settle()
+    await flush(timers)
+    assert.equal(s.prompts.length, 2, key + ': a fresh handoff before the clear')
+    assert.ok(cleared(s.log), key)
+    store.set('settings', { ...OFF })
+  }
+})
+
+await check('auto handoff: a turn that runs while it is written gets a fresh handoff before the auto clear', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/ah13', 'ah000013-0', { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers)
+  // a prompt queued in t1's last moments starts its own turn
+  await s.fire('turn.start', { turnId: 't2' })
+  await s.end({ turnId: 't2' })
+  release()
+  await settle()
+  await settle()
+  await flush(timers)
+  assert.equal(s.prompts.length, 2, 'a fresh handoff before the clear')
+  assert.ok(cleared(s.log))
+  store.set('settings', { ...OFF })
+})
+
+await check('a later handoff does not inherit the out-of-date mark of an earlier one', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  const s = await heldTyped('/w/ah14', 'ah000014-0', timers)
+  await s.press('ck-ho-keep')
+  await flush(timers)
+  await s.fire('turn.start', { turnId: 't2' }) // the released message: the kept handoff is out of date
+  await s.end({ turnId: 't2' })
+  store.set('settings', { ...OFF })
+  await s.run('handoff', 'keep')
+  await flush(timers)
+  assert.equal(s.prompts.length, 2)
+  await s.press('ck-ho-clear')
+  await settle()
+  await flush(timers)
+  assert.equal(s.prompts.length, 2, 'no third handoff: the new one is current')
+  assert.ok(cleared(s.log))
+})
+
+await check('auto handoff: a message typed in the countdown goes after the one held while the handoff was written', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  const s = await heldTyped('/w/ah12', 'ah000012-0', timers)
+  const r = await s.fire('prompt.submit', { text: 'and then this', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(r && r.drop, 'queued behind the held one')
+  await settle()
+  await flush(timers)
+  assert.ok(!cleared(s.log), 'typing stopped the countdown')
+  assert.deepEqual(s.sent.slice(-2), [{ text: 'one more thing', asUser: true }, { text: 'and then this', asUser: true }])
+  store.set('settings', { ...OFF })
+})
+
 await check('auto handoff, auto clear off: its countdown ends in a turn; a report in that turn is held, the clear comes at its end', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
   const timers = []

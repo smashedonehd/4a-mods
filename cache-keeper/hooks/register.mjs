@@ -119,6 +119,7 @@ const P = {
   error: '',
   autoAt: 0, // auto clear: when the ready card's countdown ends (0: none runs)
   autoStale: false, // a turn started during the countdown
+  typed: false, // a turn ran while this handoff was written or after it: it is not in it
   autoWait: false, // the countdown ended in a turn: the clear waits for its end
 }
 const AUTO_CLEAR_MS = 5000
@@ -211,7 +212,8 @@ function holdsPrompts() {
 // or the ready card counts down (or waits for the running turn's end). A
 // notification or another session's message (a subagent's report) that would
 // start a turn waits too: that turn would put the handoff out of date and cost
-// a second one. What the person types is not held by this: it stops the clear.
+// a second one. What the person types is not held by this: in the countdown it
+// stops the clear; while the handoff is written, prompt.submit holds it (typedHold).
 function autoHolds() {
   // queued behind the running turn too: a report that slips in as it ends would
   // start a turn while the handoff is written, and the countdown wipes it
@@ -535,7 +537,7 @@ async function runPipeline($, after = 'ask') {
   }
   // Claimed before the first await: two presses must not both get past the check
   cancelAutoClear()
-  Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '' })
+  Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', typed: false })
   H.clearDue = false
   startTicker($)
   try {
@@ -918,6 +920,12 @@ function handoffRequest($, after) {
 function clearAndContinueLater($, ms, due = false) {
   $.clock.after(ms, () => {
     if (due && !H.clearDue) return
+    // This chat's handoff lacks a message typed while it was written (/handoff
+    // continue, the band's button): a fresh one first, as for the card's button
+    if (!due && P.typed && H.text && !H.fromDisk && !H.continuing) {
+      due = true
+      H.clearDue = 'stale'
+    }
     const go = due && H.clearDue === 'stale' ? refreshHandoff($) : clearAndContinue($)
     go.catch((err) => $.ui.toast('Could not clear and continue: ' + errText(err), { timeoutMs: 8000 }))
   })
@@ -960,7 +968,9 @@ function autoClearDue($, at) {
   if (P.phase !== 'ready' || H.continuing) return void releaseIfFree($)
   // Still armed, and still stoppable, until the running turn ends (turn.complete)
   if (S.working) P.autoWait = true
-  else autoClearGo($, stale)
+  // A turn ran while the handoff was written (one that started in a queued
+  // handoff's last moments, a report that passed): a fresh handoff first
+  else autoClearGo($, stale || P.typed)
   $.ui.invalidate('ui.render')
 }
 
@@ -1121,8 +1131,9 @@ async function cardAction($, key) {
       }
       // A clear already due goes its own way (a fresh handoff first when stale)
       if (H.clearDue) return
-      // A turn ran during the countdown: a fresh handoff first
-      if (cancelAutoClear()) return autoClearGo($, true)
+      // A turn ran during the countdown, or a message was typed while it was
+      // written: a fresh handoff first
+      if (cancelAutoClear() || P.typed) return autoClearGo($, true)
       return clearAndContinue($)
     case 'ck-ho-keep':
       cancelAutoClear()
@@ -2056,15 +2067,28 @@ export function register(on, options) {
     // Clear and continue is on its way: a prompt that would start a turn here
     // (typed while the handoff ran, a notification, a peer) waits and is sent
     // after the handoff. One that passes (see canHold) starts a turn, and the
-    // clear waits for it.
-    if ((holdsPrompts() || (!fromUser && autoHolds())) && canHold(e)) {
-      const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
+    // clear waits for it. Typed while an auto clear's handoff is written, it
+    // waits too: its turn would not be in that handoff.
+    const typedHold = fromUser && P.phase === 'working' && countsDown(P.after)
+    if ((holdsPrompts() || (!fromUser && autoHolds()) || typedHold) && canHold(e)) {
+      const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : typedHold ? 'Held while the handoff is written: it is sent in the fresh chat right after it, or here if you press Keep chat.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
       held.push(fromUser ? { text: e.text, asUser: true } : { text: e.text })
       await saveHeld($)
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
     now = await $.clock.now()
+    // Typed while a handoff that would count down is written, and the prompt
+    // could not be held (a command, attachments, @file): no auto clear follows
+    // (as in the countdown). The card still offers Clear and continue, which
+    // writes a fresh handoff first (turn.start marks it out of date).
+    const typed = fromUser && !String(e.text || '').trim().startsWith('/')
+    if (typed && P.phase === 'working' && countsDown(P.after)) {
+      Object.assign(P, { after: 'none', typed: true })
+      $.ui.toast('You wrote during the handoff: it is still written, but this chat will not clear on its own. Clear and continue writes a fresh one first.', { timeoutMs: 8000 })
+      offHook($, () => releaseIfFree($))
+      $.ui.invalidate('ui.render')
+    }
     if (S.label === basename(S.cwd) && e.origin && e.origin.kind === 'composer' && e.text) {
       S.label = basename(S.cwd) + ' · ' + clip(e.text, 40)
     }
@@ -2084,6 +2108,13 @@ export function register(on, options) {
       offHook($, () => releaseIfFree($))
       await dropLatestHandoff($, fid)
       $.ui.invalidate('ui.render')
+      // A message typed while the handoff was written is held too: it came
+      // first, so this one goes after it
+      if (held.some((p) => p.asUser) && canHold(e)) {
+        held.push({ text: e.text, asUser: true })
+        await saveHeld($)
+        return { drop: 'Queued by cache-keeper behind a message typed earlier' }
+      }
     }
     const ttl = ttlMin()
     const left = msLeft(S.lastActivity, ttl)
@@ -2124,6 +2155,10 @@ export function register(on, options) {
     if (H.clearDue) H.clearDue = 'stale'
     // Likewise for a turn during the auto clear's countdown
     if (P.autoAt) P.autoStale = true
+    // Any turn while this chat's handoff is written or ready (a held message
+    // let go by Keep chat or Open file, one that could not be held, a report):
+    // it is not in that handoff, so Clear and continue writes a fresh one first
+    if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
     await heartbeat($, true)
     return next(e)
   })
