@@ -2064,18 +2064,21 @@ export function register(on, options) {
     // Clear and continue is on its way: a prompt that would start a turn here
     // (typed while the handoff ran, a notification, a peer) waits and is sent
     // after the handoff. One that passes (see canHold) starts a turn, and the
-    // clear waits for it.
-    if ((holdsPrompts() || (!fromUser && autoHolds())) && canHold(e)) {
-      const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
+    // clear waits for it. Typed while an auto clear's handoff is written, it
+    // waits too: its turn would not be in that handoff.
+    const typedHold = fromUser && P.phase === 'working' && countsDown(P.after)
+    if ((holdsPrompts() || (!fromUser && autoHolds()) || typedHold) && canHold(e)) {
+      const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : typedHold ? 'Held while the handoff is written: it is sent in the fresh chat right after it, or here if you press Keep chat.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
       held.push(fromUser ? { text: e.text, asUser: true } : { text: e.text })
       await saveHeld($)
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
     now = await $.clock.now()
-    // Typed while a handoff that would count down is queued or written: its
-    // turn is not in that handoff, so no auto clear follows it (as in the
-    // countdown). The card still offers Clear and continue.
+    // Typed while a handoff that would count down is queued, or written and
+    // the prompt could not be held (a command, attachments, @file): its turn is
+    // not in that handoff, so no auto clear follows it (as in the countdown).
+    // The card still offers Clear and continue.
     const typed = fromUser && !String(e.text || '').trim().startsWith('/')
     if (typed && (P.phase === 'working' ? countsDown(P.after) : countsDown(P.pending))) {
       if (P.phase === 'working') Object.assign(P, { after: 'none', typed: true })

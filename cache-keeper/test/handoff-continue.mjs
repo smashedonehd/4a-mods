@@ -1573,7 +1573,29 @@ await check('auto handoff stopped by typing: no new one at the next turn\'s end,
   store.set('settings', { ...OFF })
 })
 
-await check('auto handoff: a message typed while it is written stops the auto clear, even when its turn ends first', async () => {
+await check('auto handoff: a message typed while it is written is held, the chat clears, the message follows the handoff', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/ah10', 'ah000010-0', { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers) // the pipeline starts and waits on the fork
+  const r = await s.fire('prompt.submit', { text: 'one more thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(r && r.drop, 'held')
+  release()
+  await settle()
+  await settle()
+  await flush(timers)
+  assert.ok(cleared(s.log), 'the auto clear went on')
+  assert.equal(s.prompts.length, 1, 'one handoff')
+  assert.ok(s.sent[0].text.includes('# Session Handoff'))
+  assert.deepEqual(s.sent.at(-1), { text: 'one more thing', asUser: true })
+  store.set('settings', { ...OFF })
+})
+
+await check('auto handoff: a message with an attachment typed while it is written stops the auto clear, even when its turn ends first', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
   const timers = []
   let release
@@ -1582,8 +1604,8 @@ await check('auto handoff: a message typed while it is written stops the auto cl
   await s.step('t1', 310000)
   await s.end({ turnId: 't1' })
   await tick(timers) // the pipeline starts and waits on the fork
-  const r = await s.fire('prompt.submit', { text: 'one more thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
-  assert.ok(!(r && r.drop), 'the typed prompt goes through')
+  const r = await s.fire('prompt.submit', { text: 'one more thing', attachments: [{ kind: 'image' }], origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(!(r && r.drop), 'cannot be held: it goes through')
   await s.fire('turn.start', { turnId: 't2' })
   await s.end({ turnId: 't2' })
   release()
