@@ -919,6 +919,12 @@ function handoffRequest($, after) {
 function clearAndContinueLater($, ms, due = false) {
   $.clock.after(ms, () => {
     if (due && !H.clearDue) return
+    // This chat's handoff lacks a message typed while it was written (/handoff
+    // continue, the band's button): a fresh one first, as for the card's button
+    if (!due && P.typed && H.text && !H.fromDisk && !H.continuing) {
+      due = true
+      H.clearDue = 'stale'
+    }
     const go = due && H.clearDue === 'stale' ? refreshHandoff($) : clearAndContinue($)
     go.catch((err) => $.ui.toast('Could not clear and continue: ' + errText(err), { timeoutMs: 8000 }))
   })

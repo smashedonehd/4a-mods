@@ -1593,8 +1593,8 @@ await check('auto handoff: a message typed while it is written stops the auto cl
   assert.ok(!cleared(s.log), 'no clear with a handoff that lacks the typed turn')
   assert.ok(!keys(await s.render()).has('ck-ho-countdown'))
   assert.match(texts(await s.render()), /Handoff ready/)
-  // Clear and continue then writes a fresh handoff, one with the typed turn in it
-  await s.press('ck-ho-clear')
+  // Clear and continue (here /handoff continue) then writes a fresh handoff, one with the typed turn in it
+  await s.run('handoff', 'continue')
   await settle()
   await flush(timers)
   assert.equal(s.prompts.length, 2, 'a fresh handoff before the clear')
