@@ -1573,6 +1573,29 @@ await check('auto handoff stopped by typing: no new one at the next turn\'s end,
   store.set('settings', { ...OFF })
 })
 
+await check('auto handoff: a message typed while it is written stops the auto clear, even when its turn ends first', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const timers = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/ah9', 'ah000009-0', { timers, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.step('t1', 310000)
+  await s.end({ turnId: 't1' })
+  await tick(timers) // the pipeline starts and waits on the fork
+  const r = await s.fire('prompt.submit', { text: 'one more thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  assert.ok(!(r && r.drop), 'the typed prompt goes through')
+  await s.fire('turn.start', { turnId: 't2' })
+  await s.end({ turnId: 't2' })
+  release()
+  await settle()
+  await settle()
+  await flush(timers)
+  assert.ok(!cleared(s.log), 'no clear with a handoff that lacks the typed turn')
+  assert.ok(!keys(await s.render()).has('ck-ho-countdown'))
+  assert.match(texts(await s.render()), /Handoff ready/)
+  store.set('settings', { ...OFF })
+})
+
 await check('auto handoff, auto clear off: its countdown ends in a turn; a report in that turn is held, the clear comes at its end', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
   const timers = []

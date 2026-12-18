@@ -2065,6 +2065,17 @@ export function register(on, options) {
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
     now = await $.clock.now()
+    // Typed while a handoff that would count down is queued or written: its
+    // turn is not in that handoff, so no auto clear follows it (as in the
+    // countdown). The card still offers Clear and continue.
+    const typed = fromUser && !String(e.text || '').trim().startsWith('/')
+    if (typed && (P.phase === 'working' ? countsDown(P.after) : countsDown(P.pending))) {
+      if (P.phase === 'working') P.after = 'none'
+      else P.pending = 'none'
+      $.ui.toast('You wrote during the handoff: this chat will not clear on its own.', { timeoutMs: 8000 })
+      offHook($, () => releaseIfFree($))
+      $.ui.invalidate('ui.render')
+    }
     if (S.label === basename(S.cwd) && e.origin && e.origin.kind === 'composer' && e.text) {
       S.label = basename(S.cwd) + ' · ' + clip(e.text, 40)
     }
