@@ -90,17 +90,38 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     command: { register: async (c) => void commands.push(c) },
   }
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
+  let nexts = 0 // how often any handler called next(e)
   // below: what next(e) resolves to
   const fire = async (name, e, below = {}, origin) => {
     let out
-    const nx = async () => below
+    const nx = async () => (nexts++, below)
     if (origin) nx.origin = origin
     for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, nx)
     return out
   }
   await fire('session.start', { cwd, surface: 'desktop', isInteractive: true })
   let n = 0
-  return {
+  const api = {
+    nexts: () => nexts,
+    // What only the person does: "switch plan", then the newest plan offered
+    pick: async () => {
+      await button(await api.pane(), 'switch').props.onPress()
+      await button(await api.pane(), 'c0')?.props.onPress()
+    },
+    // A fresh chat in which the person picked the folder's newest plan
+    begin: async () => {
+      await api.start()
+      await api.pick()
+    },
+    // The plans "switch plan" offers, as the pane lists them
+    offered: async () => {
+      await button(await api.pane(), 'switch').props.onPress()
+      const tree = await api.pane()
+      const names = []
+      for (let b; (b = button(tree, 'c' + names.length)); ) names.push(b.props.label.replace(/ \(\d+ open\)$/, ''))
+      await button(await api.pane(), 'switch').props.onPress()
+      return names
+    },
     toasts,
     state,
     sets,
@@ -134,6 +155,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     fire,
     turnEnd: (agentId) => fire('turn.complete', { turnId: 't', answer: '', durationMs: 1, isAborted: false, reason: 'answer', ...(agentId && { agentId }) }),
   }
+  return api
 }
 
 const PLAN = `# App plan
@@ -174,18 +196,28 @@ const folderSeed = () => ({
   [PLANS + '/d.md']: ['Work in D:/work/app\n- [ ] Write tests\n', T - 10 * DAY],
 })
 
-test('a fresh chat picks the newest recent plan that names this folder', async () => {
+test('a fresh chat attaches no plan of the folder: a toast offers it, Claude is told nothing, and only a pick takes it', async () => {
   const s = await boot(makeFs(folderSeed()))
-  const note = await s.start()
-  assert.match(note, /^Plan Keeper: the active plan is C:\/Users\/u\/\.claude\/plans\/a\.md \(the newest plan for this folder/)
-  assert.match(s.toasts.join('\n'), /7 open items in a\.md/)
+  assert.equal(await s.start(), undefined)
+  assert.deepEqual(s.toasts, ['Plan Keeper: 1 plan of this folder has open items: /plan-keeper, then "switch plan", picks one.'])
+  assert.ok(!s.state.get('plan'))
+  assert.equal(await s.band(), null)
+  assert.deepEqual(await s.offered(), ['a.md'])
+  await s.pick()
+  assert.deepEqual(s.state.get('plan'), { path: PLANS + '/a.md', why: 'folder' })
+  const n = s.toasts.length
+  assert.match(await s.start('clear'), /^Plan Keeper: the active plan is C:\/Users\/u\/\.claude\/plans\/a\.md \(you picked it among the plans of this folder\)/)
+  assert.equal(s.toasts.length, n + 1, 'a chat with a plan gets no offer')
+  assert.match(s.toasts.at(-1), /7 open items in a\.md/)
 })
 
 test('a plan that names a file in this folder counts, one in its own plans folder too', async () => {
   const s = await boot(makeFs({ [PLANS + '/f.md']: ['See D:/work/app/src/x.js\n- [ ] One\n', T - DAY], [CWD + '/src/x.js']: '' }))
-  assert.match(await s.start(), /plans\/f\.md/)
+  assert.deepEqual(await s.offered(), ['f.md'])
   const own = await boot(makeFs({ ...folderSeed(), [CWD + '/docs/superpowers/plans/p.md']: ['- [ ] Own\n', T - 60e3] }))
-  assert.match(await own.start(), /app\/docs\/superpowers\/plans\/p\.md/)
+  await own.start()
+  assert.match(own.toasts[0], /^Plan Keeper: 2 plans of this folder have open items/)
+  assert.deepEqual(await own.offered(), ['p.md', 'a.md'])
 })
 
 test('no plan of this folder: no note, and nothing is ticked', async () => {
@@ -195,6 +227,7 @@ test('no plan of this folder: no note, and nothing is ticked', async () => {
   const s = await boot(disk)
   assert.equal(await s.start(), undefined)
   assert.deepEqual(s.toasts, [])
+  assert.deepEqual(await s.offered(), [])
   await s.call('mcp__ccd_turn__update_plan', { items: [{ content: 'Write tests', status: 'in_progress' }] })
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'done' })
   await s.turnEnd()
@@ -204,6 +237,7 @@ test('no plan of this folder: no note, and nothing is ticked', async () => {
 test('a session in the home folder picks no plan by folder', async () => {
   const s = await boot(makeFs({ [PLANS + '/h.md']: ['Edit C:/Users/u/notes.txt\n- [ ] One\n', T], [HOME + '/notes.txt']: '' }), { cwd: HOME })
   assert.equal(await s.start(), undefined)
+  assert.deepEqual(await s.offered(), [])
 })
 
 // ---- ticks
@@ -213,7 +247,7 @@ const DONE = PLAN.replace('### Task 2: Matcher\n- [ ] **Step 1: Write the failin
 test('a wrap-up ticks the items the completed steps name, and only those', async () => {
   const disk = makeFs(folderSeed())
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', {
     items: [
       { content: 'Write tests', status: 'in_progress' }, // one item exactly; "Write tests for parser" is another item
@@ -242,7 +276,7 @@ test('a wrap-up ticks the items the completed steps name, and only those', async
 test('after /clear the note lists only the open items, and the new chat keeps its own task list', async () => {
   const disk = makeFs(folderSeed())
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', { items: [{ content: 'Matcher', status: 'completed' }, { content: 'Ship it', status: 'in_progress' }] })
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   const note = await s.start('clear')
@@ -272,7 +306,8 @@ test('a step completed but not yet ticked when the chat clears is ticked before 
 test('many open items are listed by heading', async () => {
   const many = '# P\nD:/work/app\n### Task 1: A\n' + '- [ ] a\n'.repeat(5) + '### Task 2: B\n- [x] b\n' + '- [ ] b\n'.repeat(4)
   const s = await boot(makeFs({ [PLANS + '/m.md']: many }))
-  const rows = (await s.start()).split('\n').filter((l) => l.startsWith('- '))
+  await s.begin()
+  const rows = (await s.start('clear')).split('\n').filter((l) => l.startsWith('- '))
   assert.deepEqual(rows, ['- Task 1: A: 5 of 5 open', '- Task 2: B: 4 of 5 open'])
 })
 
@@ -362,7 +397,7 @@ test('a new plan gets none of the old steps, but the old plan gets them first', 
 
 test('a plan that cites a file by path:line names this folder; explanation.md is no plan', async () => {
   const s = await boot(makeFs({ [PLANS + '/l.md']: ['Fix D:/work/app/src/x.js:42\n- [ ] One\n', T], [CWD + '/src/x.js']: '' }))
-  assert.match(await s.start(), /plans\/l\.md/)
+  assert.deepEqual(await s.offered(), ['l.md'])
   const ex = CWD + '/docs/explanation.md'
   const disk = makeFs({ [ex]: '- [ ] Tests added\n', [CWD + '/docs/planning/README.md']: '- [ ] Tests added\n' })
   const s2 = await boot(disk)
@@ -414,14 +449,14 @@ test('a plan naming only a nested project, a worktree, or a path that is not the
       [PLANS + '/gone.md']: ['Edit D:/work/app/nothing/here.js\n- [ ] One\n', T],
     })
   )
-  assert.equal(await s.start(), undefined)
+  assert.deepEqual(await s.offered(), [])
 })
 
 test('POSIX paths: /backup/opt/app does not name /opt/app', async () => {
   const seed = { [PLANS + '/x.md']: ['Copy /backup/opt/app/data\n- [ ] One\n', T], '/opt/app/data': '' }
-  assert.equal(await (await boot(makeFs(seed), { cwd: '/opt/app' })).start(), undefined)
+  assert.deepEqual(await (await boot(makeFs(seed), { cwd: '/opt/app' })).offered(), [])
   seed[PLANS + '/y.md'] = ['Work in /opt/app.\n- [ ] Two\n', T - 60e3]
-  assert.match(await (await boot(makeFs(seed), { cwd: '/opt/app' })).start(), /plans\/y\.md/)
+  assert.deepEqual(await (await boot(makeFs(seed), { cwd: '/opt/app' })).offered(), ['y.md'])
 })
 
 test('a completed step ticks once: unticked by hand it stays, and a later plan is not ticked by it', async () => {
@@ -527,7 +562,7 @@ test('a Bash call that merges nothing ticks nothing', async () => {
 test('/resume leaves no plan active', async () => {
   const disk = makeFs(folderSeed())
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.start('resume')
   await s.call('TodoWrite', { todos: [{ content: 'Ship it', status: 'completed', activeForm: 'x' }] })
   await s.turnEnd()
@@ -558,20 +593,20 @@ const list = (...steps) => ({ items: steps.map((content, k) => ({ content, statu
 test('the band shows the plan, its count and the next open item; none without a plan', async () => {
   const s = await boot(small())
   assert.equal(await s.band(), null, 'no plan yet: only what lies below')
-  await s.start()
+  await s.begin()
   const text = flat(await s.band())
   assert.match(text, /▣ P━/, "a plan with a title is named by it")
   assert.match(text, /0\/3/)
   assert.match(text, /next: Write the parser/)
   assert.equal(flat(await s.band({ hasSurvey: true })), '', 'a survey has the row')
   const bare = await boot(makeFs({ [CWD + '/src/x.js']: '' }))
-  await bare.start()
+  await bare.begin()
   assert.equal(await bare.band(), null)
 })
 
 test('the band counts what a wrap-up ticks, and its bar fills by the share done', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Write the parser', 'Something else'))
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r', ask: 'More?' }) // stops on a question: nothing completed
   assert.match(flat(await s.band()), /0\/3/)
@@ -587,7 +622,7 @@ test('the band counts what a wrap-up ticks, and its bar fills by the share done'
 
 test('a finished task list with open items: the band says so and Claude gets one note', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Write the parser', 'Fix the lint'))
   assert.equal(await s.batch(), undefined, 'the list still runs')
   await s.call('mcp__ccd_turn__update_plan', { advance: true })
@@ -608,7 +643,7 @@ test('a finished task list with open items: the band says so and Claude gets one
 
 test('the closing note ticks first, comes again when the state changes, and never for a subagent or a done plan', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   // The CLI's list, completed in one call: no wrap-up ticks it, the batch does
   await s.call('TodoWrite', { todos: [{ content: 'Write the parser', status: 'completed' }] })
   assert.equal(await s.batch('sub-1'), undefined, 'a subagent batch says nothing')
@@ -620,7 +655,7 @@ test('the closing note ticks first, comes again when the state changes, and neve
   await s.call('TodoWrite', { todos: [{ content: 'Write the parser', status: 'completed' }, { content: 'Test the parser', status: 'completed' }, { content: 'Task 2', status: 'completed' }] })
   assert.equal(await s.batch(), undefined, 'nothing open: no note')
   assert.match(flat(await s.band()), /✓ P━/)
-  assert.match(flat(await s.band()), /3\/3· plan complete/)
+  assert.match(flat(await s.band()), /3\/3 tasks· plan complete/)
   assert.match(s.toasts.at(-1), /the plan is complete/)
 })
 
@@ -637,14 +672,14 @@ test('a step named by its task number ticks that task; two tasks of one number t
 
 test('the pane lists sections, open items and the steps that named nothing', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Write the parser', 'Fix the lint'))
   await s.call('mcp__ccd_turn__update_plan', { advance: true })
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   const text = flat(await s.pane())
   assert.match(text, /Plan Keeper {2}1\/3/)
   assert.match(text, /C:\/Users\/u\/\.claude\/plans\/s\.md/)
-  assert.match(text, /active because: the newest plan for this folder with open items · last tick \d\d:\d\d/)
+  assert.match(text, /active because: you picked it among the plans of this folder · last tick \d\d:\d\d/)
   assert.match(text, /◐ Task 1: Parser\n.*\n1\/2/)
   assert.match(text, /○ Task 2: Docs\n.*\n0\/1/)
   assert.match(text, / {4}○ Test the parser/)
@@ -654,7 +689,7 @@ test('the pane lists sections, open items and the steps that named nothing', asy
 
 test('/plan-keeper opens and closes the pane, hides the band, stops and starts tracking', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   assert.equal(await s.cmd(), 'Plan pane opened.')
   assert.deepEqual([...s.panes], ['plan-keeper'])
   assert.equal(await s.cmd(), 'Plan pane closed.')
@@ -669,14 +704,19 @@ test('/plan-keeper opens and closes the pane, hides the band, stops and starts t
   assert.equal(await s.band(), null)
   assert.match(flat(await s.pane()), /Tracking is stopped for this chat/)
   assert.equal(await s.start('clear'), undefined, 'a cleared chat picks no plan while tracking is off')
-  assert.match(await s.cmd('on'), /tracks C:\/Users\/u\/\.claude\/plans\/s\.md/)
+  const n = s.toasts.length
+  await s.start('clear')
+  assert.equal(s.toasts.length, n, 'tracking off: no offer')
+  assert.equal(await s.cmd('on'), 'Plan Keeper is on. 1 plan of this folder has open items: /plan-keeper, then "switch plan", picks one.')
+  assert.equal(await s.band(), null, 'on attaches none')
+  await s.pick()
   assert.match(flat(await s.band()), /0\/3/)
 })
 
 test('/plan-keeper with a path tracks that plan; a file without items or one that is not there does not', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/notes/todo.md']: '- [ ] one\n- [x] two\n', [CWD + '/notes/prose.md']: 'no items\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   assert.match(await s.cmd('notes/missing.md'), /could not read D:\/work\/app\/notes\/missing\.md/)
   assert.match(await s.cmd('notes/prose.md'), /has no checkbox items/)
   assert.match(flat(await s.band()), /▣ P━/, 'the plan stays')
@@ -689,7 +729,7 @@ test('the band\'s buttons: plan opens the pane, ✕ hides the band for the chat 
   const state = new Map()
   const disk = small()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   await button(await s.band(), 'pane').props.onPress()
   assert.deepEqual([...s.panes], ['plan-keeper'])
   await button(await s.band(), 'hide').props.onPress()
@@ -704,7 +744,7 @@ test('the band\'s buttons: plan opens the pane, ✕ hides the band for the chat 
 test('the pane\'s buttons: switch plan offers the folder\'s other plans, stop tracking lets the plan go', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: [SMALL, T], [PLANS + '/older.md']: ['Work in D:\\work\\app.\n- [ ] x\n- [ ] y\n', T - DAY], [PLANS + '/done.md']: ['Work in D:\\work\\app.\n- [x] x\n', T], [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await button(await s.pane(), 'switch').props.onPress()
   const offered = flat(await s.pane())
   assert.match(offered, /Plans of this folder with open items/)
@@ -715,17 +755,21 @@ test('the pane\'s buttons: switch plan offers the folder\'s other plans, stop tr
   assert.doesNotMatch(flat(await s.pane()), /Plans of this folder/, 'the list shuts once one is picked')
   await button(await s.pane(), 'stop').props.onPress()
   assert.equal(await s.band(), null)
+  const n = s.toasts.length
   await button(await s.pane(), 'start').props.onPress()
-  assert.match(flat(await s.band()), /▣ P━/, 'tracking again picks the newest plan')
+  assert.equal(await s.band(), null, 'tracking again attaches no plan')
+  assert.match(s.toasts[n], /of this folder ha(s|ve) open items/)
+  await s.pick()
+  assert.match(flat(await s.band()), /▣ P━/)
 })
 
 test('a complete plan is let go at the next prompt and not picked again', async () => {
   const disk = makeFs({ [PLANS + '/one.md']: 'Work in D:\\work\\app.\n- [ ] Ship it\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Ship it'))
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
-  assert.match(flat(await s.band()), /1\/1· plan complete/)
+  assert.match(flat(await s.band()), /1\/1 tasks· plan complete/)
   assert.equal(await s.batch(), undefined)
   await s.prompt('next thing')
   assert.equal(await s.band(), null)
@@ -736,7 +780,7 @@ test('a complete plan is let go at the next prompt and not picked again', async 
 test('a tick made by hand in the plan file shows on the band; band: off draws none', async () => {
   const disk = makeFs({ [CWD + '/docs/plans/p.md']: '- [ ] a\n- [ ] b\n' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   assert.match(flat(await s.band()), /0\/2/)
   await disk.fs.write(CWD + '/docs/plans/p.md', '- [x] a\n- [ ] b\n')
   await s.call('Edit', { file_path: CWD + '/docs/plans/p.md' })
@@ -746,7 +790,7 @@ test('a tick made by hand in the plan file shows on the band; band: off draws no
   assert.match(flat(await s.band()), /2\/2/, 'a turn end reads the file again')
 
   const off = await boot(makeFs({ [CWD + '/docs/plans/p.md']: '- [ ] a\n' }), { options: { band: 'off' } })
-  await off.start()
+  await off.begin()
   assert.equal(await off.band(), null)
   assert.doesNotMatch(flat(await off.pane()), /hide band|show band/)
 })
@@ -755,7 +799,7 @@ test('a new plan starts with no unmatched steps; a reload keeps them', async () 
   const state = new Map()
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/docs/plans/n.md']: '- [ ] z\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Fix the lint'))
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   assert.match(flat(await s.pane()), /· Fix the lint/)
@@ -774,7 +818,7 @@ test('the closing note comes once per finished list: not again for a tick by han
   const state = new Map()
   const disk = small()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Fix the lint'))
   assert.match(await s.batch(), /3 of 3 checkbox items open/)
   // Claude ticks an item in the file, as the note asked
@@ -792,7 +836,7 @@ test('the closing note comes once per finished list: not again for a tick by han
 test('a new plan and a cleared chat are noted afresh, with no unmatched steps', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/docs/plans/n.md']: '- [ ] z\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Fix the lint'))
   assert.match(await s.batch(), /named no single plan item: "Fix the lint"/)
   await s.call('Write', { file_path: CWD + '/docs/plans/n.md' })
@@ -812,7 +856,7 @@ test('a new plan and a cleared chat are noted afresh, with no unmatched steps', 
 test('/plan-keeper on keeps a plan that is tracked, and shows the band again', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/notes/todo.md']: '- [ ] one\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.cmd('notes/todo.md')
   await s.cmd('hide')
   assert.equal(await s.cmd('on'), 'Plan Keeper tracks D:/work/app/notes/todo.md.')
@@ -823,7 +867,7 @@ test('/plan-keeper on keeps a plan that is tracked, and shows the band again', a
 test('a finished plan unticked by hand before the next prompt is kept; a slash command lets none go', async () => {
   const disk = makeFs({ [PLANS + '/one.md']: 'Work in D:\\work\\app.\n- [ ] Ship it\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Ship it'))
   await s.turnEnd()
   assert.match(flat(await s.band()), /plan complete/)
@@ -835,24 +879,25 @@ test('a finished plan unticked by hand before the next prompt is kept; a slash c
   assert.match(flat(await s.band()), /task list done, 1 open/)
 })
 
-test('a plan let go as finished does not stop tracking: the next plan of the folder is picked', async () => {
+test('a plan let go as finished does not stop tracking: the next plan of the folder is offered', async () => {
   const disk = makeFs({ [PLANS + '/one.md']: 'Work in D:\\work\\app.\n- [ ] Ship it\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Ship it'))
   await s.turnEnd()
   // A path at the start of a prompt is no slash command
   await s.prompt('/home/u/notes.txt has the logs')
   assert.match(flat(await s.pane()), /No plan is active in this chat/)
   await disk.fs.write(PLANS + '/two.md', 'Work in D:\\work\\app.\n- [ ] More\n')
-  assert.match(await s.start('clear'), /two\.md/)
+  assert.equal(await s.start('clear'), undefined)
+  assert.deepEqual(await s.offered(), ['two.md'])
 })
 
 test('a plan file that is gone: no band, the pane says so, and a draw asks for no other draw', async () => {
   const disk = makeFs({ [CWD + '/docs/plans/p.md']: '- [ ] a\n' })
   const state = new Map()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   state.set('plan', { path: CWD + '/docs/plans/gone.md', why: 'written' })
   let reads = 0
   const read = disk.fs.read
@@ -875,7 +920,7 @@ test('a plan file that is gone: no band, the pane says so, and a draw asks for n
 
 test('a draw that throws falls back to what lies below; another pane is not ours', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   const pane = { component: 'Pane', requestId: 'plan-keeper', surface: 'terminal', props: {} }
   assert.equal(await s.render({ ...pane, requestId: 'other' }, 'theirs'), 'theirs')
   s.ui.resolve = () => {
@@ -888,7 +933,7 @@ test('a draw that throws falls back to what lies below; another pane is not ours
 test('the last tick belongs to its plan: another plan starts without one', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/docs/plans/n.md']: '- [ ] z\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Write the parser'))
   await s.turnEnd()
   assert.match(flat(await s.pane()), /last tick/)
@@ -898,21 +943,21 @@ test('the last tick belongs to its plan: another plan starts without one', async
 
 test('/resume starts another chat: the band is shown and tracking is on again', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Fix the lint'))
   await s.cmd('hide')
   await s.cmd('off')
   await s.start('resume')
   assert.deepEqual(s.state.get('tasks'), [], 'the other chat has its own task list')
   assert.match(flat(await s.pane()), /No plan is active in this chat/)
-  assert.match(await s.start('clear'), /s\.md/, 'the resumed chat picks the folder\'s plan when it clears')
-  assert.match(flat(await s.band()), /0\/3/)
+  assert.equal(await s.start('clear'), undefined)
+  assert.match(s.toasts.at(-1), /of this folder has open items/, 'the resumed chat is offered the folder\'s plan when it clears')
 })
 
 test('tracking stopped by hand starts again with a plan this chat writes, and with track again', async () => {
   const disk = makeFs({ [PLANS + '/s.md']: SMALL, [CWD + '/docs/plans/n.md']: '- [ ] z\n', [CWD + '/src/x.js']: '' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.cmd('off')
   await s.call('Write', { file_path: CWD + '/docs/plans/n.md' })
   assert.match(flat(await s.band()), /▣ n/)
@@ -924,12 +969,13 @@ test('tracking stopped by hand starts again with a plan this chat writes, and wi
   await disk.fs.write(CWD + '/docs/plans/n.md', '- [x] z\n')
   await s.turnEnd()
   await s.prompt('next')
-  assert.match(await s.start('clear'), /s\.md/, 'track again turned it on for later chats too')
+  assert.equal(await s.start('clear'), undefined)
+  assert.match(s.toasts.at(-1), /of this folder has open items/, 'track again turned it on for later chats too')
 })
 
 test('/plan-keeper on with no plan of the folder still turns tracking on', async () => {
   const s = await boot(makeFs({ [CWD + '/notes/todo.md']: '- [ ] a\n' }))
-  await s.start()
+  await s.begin()
   await s.cmd('notes/todo.md')
   await s.cmd('off')
   assert.match(flat(await s.pane()), /Tracking is stopped for this chat/)
@@ -940,7 +986,7 @@ test('/plan-keeper on with no plan of the folder still turns tracking on', async
 test('a plan written with no checkbox yet is kept at the next prompt', async () => {
   const disk = makeFs({ [CWD + '/docs/plans/n.md']: '# Plan\n\nto be filled\n' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('Write', { file_path: CWD + '/docs/plans/n.md' })
   await s.prompt('go on')
   assert.equal(s.state.get('plan').path, CWD + '/docs/plans/n.md')
@@ -950,14 +996,16 @@ test('a plan picked for a cleared chat in place of one that is gone starts witho
   const state = new Map()
   const disk = small()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Write the README'))
   await s.turnEnd()
   assert.match(flat(await s.pane()), /last tick/)
   // The tracked plan was another file, deleted since
   state.set('plan', { path: PLANS + '/gone.md', why: 'written' })
   const again = await boot(disk, { state })
-  assert.match(await again.start('clear'), /s\.md/)
+  assert.equal(await again.start('clear'), undefined, 'let go, with no other plan in its place')
+  assert.equal(again.state.get('plan'), null)
+  await again.pick()
   assert.doesNotMatch(flat(await again.pane()), /last tick/)
 
   // Gone, and the folder has no other plan: none is active
@@ -970,7 +1018,7 @@ test('a plan picked for a cleared chat in place of one that is gone starts witho
 test('stopping tracking ticks what the list completed first', async () => {
   const disk = small()
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Write the README'))
   assert.deepEqual(disk.writes, [])
   await s.cmd('off')
@@ -979,7 +1027,7 @@ test('stopping tracking ticks what the list completed first', async () => {
 
 test('the band is asked to draw when the task list changes and when a wrap-up ticks nothing', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   let n = s.draws()
   await s.call('TodoWrite', { todos: [{ content: 'Fix the lint', status: 'in_progress' }] })
   assert.ok(s.draws() > n, 'a task-list change')
@@ -993,7 +1041,7 @@ test('the band is asked to draw when the task list changes and when a wrap-up ti
 test('an edit of a tracked plan outside a plans folder is drawn; a plan left with no items draws no band', async () => {
   const disk = makeFs({ [CWD + '/notes/todo.md']: '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' })
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.cmd('notes/todo.md')
   await disk.fs.write(CWD + '/notes/todo.md', '- [x] a\n- [ ] b\n- [ ] c\n- [ ] d\n')
   await s.call('Edit', { file_path: 'D:\\work\\app\\notes\\todo.md' })
@@ -1009,20 +1057,21 @@ test('only the newest 20 unmatched steps are kept, and switch plan offers at mos
   const seed = { [PLANS + '/s.md']: [SMALL, T], [CWD + '/src/x.js']: '' }
   for (let k = 1; k <= 10; k++) seed[PLANS + `/old${k}.md`] = ['Work in D:\\work\\app.\n- [ ] x\n', T - k * 1000]
   const s = await boot(makeFs(seed))
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done(...Array.from({ length: 25 }, (_, k) => 'Chore ' + (k + 1))))
   await s.turnEnd()
   const pane = flat(await s.pane())
   assert.doesNotMatch(pane, /· Chore 5 /)
   assert.match(pane, /item {4}· Chore 6 {4}· Chore 7 /, 'the list starts at the sixth')
   assert.match(pane, /· Chore 25/)
+  assert.match(s.toasts[0], /^Plan Keeper: 8 or more plans of this folder have open items/)
   await button(await s.pane(), 'switch').props.onPress()
   assert.equal(flat(await s.pane()).match(/old\d+\.md \(1 open\)/g).length, 7, '8 newest, the active one left out')
 })
 
 test('a plugin\'s slash command (/name:sub) lets no finished plan go', async () => {
   const s = await boot(makeFs({ [PLANS + '/one.md']: 'Work in D:\\work\\app.\n- [ ] Ship it\n', [CWD + '/src/x.js']: '' }))
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Ship it'))
   await s.turnEnd()
   await s.prompt('/caveman:caveman-stats')
@@ -1047,7 +1096,7 @@ test('the note\'s rows: 8 open items one by one, more by heading without the fin
 
 test('the same plan named again keeps its last tick', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Write the README'))
   await s.turnEnd()
   await s.cmd(PLANS + '/s.md')
@@ -1058,21 +1107,23 @@ test('tracking stopped and started with the same plan and list brings no second 
   const state = new Map()
   const disk = small()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Fix the lint'))
   await s.turnEnd()
   // Reloaded with the step already held and no note yet: the plan is read for it
   const again = await boot(disk, { state })
   assert.match(await again.batch(), /3 of 3 checkbox items open/)
   await again.cmd('off')
-  assert.match(await again.cmd('on'), /s\.md/)
+  await again.cmd('on')
+  await again.pick()
+  assert.match(again.state.get('plan').path, /s\.md$/)
   assert.equal(await again.batch(), undefined)
 })
 
 test('/resume with a plan tracked ticks nothing: the list of the chat left is gone first', async () => {
   const disk = small()
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', done('Write the README'))
   await s.start('resume')
   assert.deepEqual(disk.writes, [])
@@ -1081,7 +1132,7 @@ test('/resume with a plan tracked ticks nothing: the list of the chat left is go
 
 test('the plan is kept with the transcript, and written again when /clear empties it', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   const plans = () => s.sets.filter((x) => x.key === 'plan')
   assert.ok(plans().length && plans().every((x) => x.opts && x.opts.lasts === 'transcript'), 'every write of the plan lasts')
   s.sets.length = 0
@@ -1116,7 +1167,7 @@ test('new process + restored value: the plan is active and stays in state for th
 
 test('a switch to another chat inside the same process leaves the old chat\'s plan inactive', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   assert.match(s.state.get('plan').path, /s\.md$/)
   await s.start('resume')
   assert.equal(s.state.get('plan'), null, 'not in PLAN_REF')
@@ -1131,7 +1182,7 @@ test('a switch to another chat inside the same process leaves the old chat\'s pl
 test('the chat\'s id and folder are read again at each start', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 'old-chat' })
-  await s.start()
+  await s.begin()
   await s.fire('classic.SessionStart', { source: 'resume', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
   await s.call(UP, { items: items('A one', 'B two', 'C three') })
   const path = disk.writes.find((p) => /plans\/other-/.test(k(p)))
@@ -1142,7 +1193,7 @@ test('the chat\'s id and folder are read again at each start', async () => {
 test('a /clear names the new chat\'s plan after the cleared chat, not the one before', async () => {
   const d = makeFs({})
   const s = await boot(d, { sid: 'old-chat' })
-  await s.start()
+  await s.begin()
   await s.fire('classic.SessionStart', { source: 'clear', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
   await s.call(UP, { items: items('A one', 'B two', 'C three') })
   assert.match(d.writes[0] || '', /plans\/other-.*newchat9\.md$/)
@@ -1150,7 +1201,7 @@ test('a /clear names the new chat\'s plan after the cleared chat, not the one be
 
 test('only the engine restores the plan: another plugin\'s write or the module\'s own changes nothing', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   await s.fire('state.set', { plugin: 'plan-keeper', key: 'plan', value: null }, {}, { plugin: 'plan-keeper', tier: 'user' })
   assert.match(flat(await s.band()), /0\/3/)
 })
@@ -1158,7 +1209,7 @@ test('only the engine restores the plan: another plugin\'s write or the module\'
 test('a restored plan replaces the active one, a null restore lets it go, and the band follows', async () => {
   const d = makeFs({ [PLANS + '/s.md']: SMALL, [PLANS + '/t.md']: '- [ ] Only\n', [CWD + '/src/x.js']: '' })
   const s = await boot(d)
-  await s.start()
+  await s.begin()
   await s.band()
   await s.restore('plan', { path: PLANS + '/t.md', why: 'named' })
   assert.match(flat(await s.band()), /0\/1/)
@@ -1170,7 +1221,7 @@ test('a reload keeps the chat: a switch to another chat after it leaves no plan 
   const disk = small()
   const state = new Map()
   const s = await boot(disk, { state })
-  await s.start()
+  await s.begin()
   assert.match(s.state.get('plan').path, /s\.md$/)
   const again = await boot(disk, { state })
   await again.start('resume')
@@ -1197,7 +1248,7 @@ test('a restored generated plan whose file is gone does not block the next plan'
 test('a switch that empties the state like /clear leaves the old plan inactive and unticked', async () => {
   const d = small()
   const s = await boot(d)
-  await s.start()
+  await s.begin()
   s.state.clear()
   await s.start('resume')
   await s.call('TodoWrite', done('Write the README'))
@@ -1208,7 +1259,7 @@ test('a switch that empties the state like /clear leaves the old plan inactive a
 
 test('/clear sets the started marker again, so a later switch drops the plan', async () => {
   const s = await boot(small())
-  await s.start()
+  await s.begin()
   s.state.clear()
   await s.start('clear')
   assert.equal(s.state.get('started'), true)
@@ -1310,7 +1361,7 @@ test('steps already completed are written ticked; a continuation adds new steps;
 test('a plan with items stays the plan; a plan mode plan in prose is replaced and named as the source', async () => {
   const disk = makeFs(folderSeed())
   const s = await boot(disk, { sid: 's1' })
-  await s.start()
+  await s.begin()
   await s.call(UP, { items: items('Write tests', 'Fix', 'Ship') })
   assert.match(s.state.get('plan').path, /plans\/a\.md$/)
   assert.equal(genPath(disk), undefined)
@@ -1336,21 +1387,24 @@ test('a subagent\'s task list and a chat with tracking off write no plan', async
   assert.deepEqual(disk.writes, [])
 })
 
-test('after a reload or a restart the generated plan with open items is picked again, from the home folder too', async () => {
+test('after a restart the generated plan with open items is offered, from the home folder too', async () => {
   const disk = makeFs({})
   const s = await boot(disk)
   await s.call(UP, { items: items('A one', 'B two', 'C three') })
   const path = genPath(disk)
   assert.ok(!/-\.md$/.test(path), 'no id: no trailing dash')
   const fresh = await boot(disk)
-  assert.match(await fresh.start(), new RegExp('the active plan is ' + path.replace(/[.]/g, '\\.') + ' \\(the newest plan for this folder'))
+  assert.equal(await fresh.start(), undefined)
+  assert.ok(!fresh.state.get('plan'))
+  assert.deepEqual(await fresh.offered(), [path.split('/').pop()])
 
   const home = makeFs({})
   const h = await boot(home, { cwd: HOME })
   await h.call(UP, { items: items('A one', 'B two', 'C three') })
   assert.ok(home.writes.length === 1)
   const again = await boot(home, { cwd: HOME })
-  assert.match(await again.start(), /mods-data\/plan-keeper\/plans\/u-/)
+  assert.equal(await again.start(), undefined)
+  assert.equal((await again.offered()).length, 1)
 })
 
 test('cache keeper\'s continuation reattaches the plan of its "Plan:" line, and no other path in it', async () => {
@@ -1367,21 +1421,17 @@ test('cache keeper\'s continuation reattaches the plan of its "Plan:" line, and 
   assert.equal(t.state.get('plan'), undefined)
 })
 
-test('under a busy savvy-progress band the plan row is compact, with no bar of its own', async () => {
+test('under a busy savvy-progress band the plan row keeps its bar and is not dimmed', async () => {
   const disk = makeFs({})
   const state = new Map()
   const s = await boot(disk, { state })
   await s.call(UP, { items: items('Read the code', 'Write the fix', 'Run the tests') })
-  const full = await s.band()
-  assert.ok(flat(full).includes('━'))
+  const alone = JSON.stringify(await s.band())
   state.set('flow', { title: 'x', total: 2, done: 0, isFinished: false })
-  const compact = flat(await s.band())
-  assert.ok(!compact.includes('━'))
-  assert.match(compact, /plan .*0\/3/)
-  state.set('flow', { title: 'x', total: 2, done: 2, isFinished: true })
-  assert.ok(flat(await s.band()).includes('━'))
   state.set('agents', [{ status: 'running' }])
-  assert.ok(!flat(await s.band()).includes('━'))
+  assert.equal(JSON.stringify(await s.band()), alone)
+  assert.ok(alone.includes('━'))
+  assert.doesNotMatch(svgOf(await desk(s)).source, /opacity="0\.6"/)
 })
 
 test('a generated plan in its own folder is reattached by cache keeper\'s "Plan:" line', async () => {
@@ -1415,7 +1465,7 @@ test('the chat that wrote a plan grows it by a first_task or unscoped list, also
   assert.equal(s.state.get('plan').path, path)
   assert.match(disk.text(path), /- \[ \] D four\n- \[ \] E five\n- \[ \] F six\n- \[ \] G seven\n$/)
   const fresh = await boot(disk, { sid: 's2' })
-  await fresh.start()
+  await fresh.begin()
   assert.equal(fresh.state.get('plan').why, 'folder')
   await fresh.call(UP, { items: items('X one', 'Y two', 'Z three') })
   assert.notEqual(fresh.state.get('plan').path, path)
@@ -1444,7 +1494,7 @@ test('a fresh chat\'s first task does not grow a plan picked from an earlier cha
   await s.call(UP, { items: items('Old A', 'Old B', 'Old C') })
   const old = genPath(disk)
   const fresh = await boot(disk, { sid: 'new1' })
-  await fresh.start()
+  await fresh.begin()
   assert.equal(fresh.state.get('plan').path, old)
   await fresh.call(UP, { intro: 'New X', items: items('New X', 'New Y', 'New Z'), scope: 'first_task' })
   assert.ok(!disk.text(old).includes('New X'))
@@ -1523,7 +1573,7 @@ test('a step listed twice is written once; a name taken in the same minute gets 
 test('a TodoWrite list that replaces one ticks what the old list completed first', async () => {
   const disk = makeFs(folderSeed())
   const s = await boot(disk)
-  await s.start()
+  await s.begin()
   await s.call('TodoWrite', { todos: [{ content: 'Ship it', status: 'completed' }] })
   await s.call('TodoWrite', { todos: [{ content: 'Other', status: 'pending' }] })
   assert.match(disk.text(PLANS + '/a.md'), /- \[x\] Ship it/)
@@ -1537,21 +1587,17 @@ test('on the desktop the band is one drawn row: name, count pill, next item, per
   const svg = tree.props.children.find((c) => c.type === 'Svg')
   assert.ok(svg, 'an Svg row')
   assert.match(svg.props.source, />Look around</)
-  assert.match(svg.props.source, />1\/3</)
+  assert.match(svg.props.source, />1\/3 tasks</)
   assert.match(svg.props.source, />Fix A &amp; B</, 'the next item, escaped')
   assert.match(svg.props.source, />33%</)
   assert.ok(button(tree, 'pane') && button(tree, 'hide'))
-  // A changed plan, width or dimming draws new markup, not the last one
+  // A changed plan or width draws new markup, not the last one
   const source = async (props) => (await s.render({ component: 'AbovePrompt', surface: 'desktop', props }, null)).props.children.find((c) => c.type === 'Svg').props.source
   assert.match(await source({ bodyColumns: 100 }), /width="690"/)
   assert.match(await source({ bodyColumns: 120 }), /width="850"/)
-  s.state.set('flow', { isFinished: false, total: 2 })
-  assert.match(await source({ bodyColumns: 120 }), /opacity="0\.6"/)
-  s.state.delete('flow')
-  assert.doesNotMatch(await source({ bodyColumns: 120 }), /opacity="0\.6"/, 'undimmed once the flow ends')
   await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, { content: 'Fix A & B', status: 'completed' }, ...items('Test A')], scope: 'continuation' })
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r', ask: 'More?' }) // a question: only the completed step ticks
-  assert.match(await source({ bodyColumns: 120 }), />2\/3</)
+  assert.match(await source({ bodyColumns: 120 }), />2\/3 tasks</)
   // The terminal keeps its text row
   assert.match(flat(await s.band()), /2\/3/)
 })
@@ -1571,9 +1617,6 @@ test('the drawn row says done and open as the text row does', () => {
   // A wide character takes a whole em
   const wide = planRowSvg({ name: '字'.repeat(40), done: 1, total: 3, next: '', state: 'run' }, 300).match(/font-weight="500">([^<]*)</)[1]
   assert.equal(wide, '字'.repeat(6) + '…')
-  // Dimmed under savvy-progress's band
-  assert.match(planRowSvg({ name: 'P', done: 1, total: 3, next: 'Two', state: 'run' }, 400, true), /opacity="0\.6"/)
-  assert.doesNotMatch(planRowSvg({ name: 'P', done: 1, total: 3, next: 'Two', state: 'run' }, 400), /opacity="0\.6"/)
   // A tick under the next item's text is left out
   const ticks = (svg) => (svg.match(/height="8" rx="0\.75"/g) || []).length
   assert.equal(ticks(planRowSvg({ name: 'P', done: 1, total: 4, next: '', state: 'run' }, 600)), 2)
@@ -2084,6 +2127,441 @@ for (const [path, run] of [
     assert.deepEqual(s.state.get('unmatched') ?? [], path === 'a clear' ? [] : ['Nothing like it', 'Write docs'])
   })
 }
+
+// ---- a row for every task list
+
+const desk = (s) => s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
+const svgOf = (tree) => tree.props.children.find((c) => c.type === 'Svg').props
+
+test('/plan-keeper on clears a stop also when the engine has put a plan back', async () => {
+  const { s } = await planned3()
+  const was = s.state.get('plan')
+  await s.cmd('off')
+  await s.restore('plan', was)
+  assert.equal(await s.band(), null)
+  assert.match(await s.cmd('on'), /tracks .*s\.md/)
+  assert.ok(await s.band())
+  assert.ok(await denied(s))
+})
+
+test('another plan the engine puts back is reminded of; the same one is not', async () => {
+  const { s, disk } = await planned3()
+  assert.ok(await denied(s))
+  assert.equal(await denied(s), undefined)
+  await s.restore('plan', s.state.get('plan'))
+  assert.equal(await denied(s), undefined)
+  await disk.fs.write(CWD + '/docs/plans/n.md', '- [ ] z\n')
+  await s.restore('plan', { path: CWD + '/docs/plans/n.md', why: 'written' })
+  assert.match(await denied(s), /n\.md has 1 of 1/)
+})
+
+test('a new list after a finished one went is not named by the old intro', async () => {
+  for (const scope of [undefined, 'first_task']) {
+    const s = await boot(makeFs({}))
+    await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+    await s.call(UP, { done: [1, 2] })
+    await s.prompt('Look at the staging server')
+    await s.call(UP, { items: items('Three', 'Four'), ...(scope && { scope }) })
+    assert.match(flat(await s.band()), /▣ Look at the staging server━/, String(scope))
+  }
+})
+
+test('a finished list reopened after its row went keeps its own intro', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('Look at the staging server')
+  await s.call(UP, { start: 2 })
+  assert.match(flat(await s.band()), /▣ VAT rounding━/)
+})
+
+test('a running list keeps its intro over a prompt and a resend', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.prompt('Look at the staging server')
+  await s.call(UP, { items: items('One', 'Two', 'x').slice(0, 2) })
+  assert.match(flat(await s.band()), /▣ VAT rounding━/)
+})
+
+test('`on` after a stop is kept over a reload', async () => {
+  const { s, disk } = await planned3()
+  const was = s.state.get('plan')
+  await s.cmd('off')
+  await s.restore('plan', was)
+  await s.cmd('on')
+  assert.ok(await (await boot(disk, { state: s.state })).band())
+})
+
+test('a gone row is kept over a reload: the next list is not named by its intro', async () => {
+  const state = new Map()
+  const s = await boot(makeFs({}), { state })
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('Look at the staging server')
+  const again = await boot(makeFs({}), { state })
+  await again.call(UP, { items: items('Three', 'Four') })
+  assert.match(flat(await again.band()), /▣ Look at the staging server━/)
+})
+
+test('on the narrowest row the pill drops its unit and stays inside the bar', () => {
+  const row = { name: 'x'.repeat(40), done: 10, total: 12, next: '', state: 'run' }
+  const svg = planRowSvg(row, 180)
+  const barW = Number(svg.match(/<clipPath id="pk"><rect x="0" y="0" width="(\d+)"/)[1])
+  const [, x, w] = svg.match(/<rect x="(\d+)" width="(\d+)" height="16"/)
+  assert.ok(Number(x) + Number(w) <= barW, `${x}+${w} > ${barW}`)
+  assert.match(svg, />10\/12</)
+  assert.match(planRowSvg(row, 400), />10\/12 tasks</)
+})
+
+test('a list of one step gets a row of its own, and writes no file and no plan', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk)
+  await s.call(UP, { items: items('Fix the rounding') })
+  const text = flat(await s.band())
+  assert.match(text, /▣ Task list━/, 'named by the title rule, never by the step')
+  assert.match(text, /\n0\/1 tasks· next: Fix the rounding/)
+  assert.deepEqual(disk.writes, [])
+  assert.ok(!s.state.get('plan'))
+  assert.ok(!s.sets.some((x) => x.key === 'plan'), 'nothing for Cache Keeper')
+  assert.match(flat(await s.pane()), /No plan is active/, 'nor in memory')
+  // Above what lies below, and the engine's placeholder is never nested
+  const over = (below) => s.render({ component: 'AbovePrompt', surface: 'terminal', props: {} }, below)
+  assert.match(flat(await over({ type: 'Text', props: { children: 'below' } })), /0\/1 tasks[^]*below\n$/)
+  assert.doesNotMatch(JSON.stringify(await over({ type: 'engine' })), /"engine"/)
+  const svg = svgOf(await desk(s))
+  assert.match(svg.source, />0\/1 tasks</)
+  assert.equal(svg.alt, 'Task list: 0 of 1 tasks done, next: Fix the rounding')
+})
+
+test('the planless row is named by the intro, else the goal prompt; next is the step in progress, else the first pending', async () => {
+  const state = new Map()
+  const s = await boot(makeFs({}), { state })
+  await s.prompt('Make the importer survive a broken row\nDetails follow.')
+  const two = [{ content: 'First', status: 'pending' }, { content: 'Second', status: 'in_progress' }]
+  await s.call(UP, { items: two })
+  assert.match(flat(await s.band()), /▣ Make the importer survive a broken row━.*\n0\/2 tasks· next: Second/)
+  await s.call(UP, { items: two, intro: 'Harden the importer' })
+  assert.match(flat(await s.band()), /▣ Harden the importer━/)
+  // A list that goes on with it keeps the intro, also over a reload
+  await s.call(UP, { items: [two[0], { content: 'Third' }], scope: 'continuation' })
+  const again = await boot(makeFs({}), { state })
+  assert.match(flat(await again.band()), /▣ Harden the importer━.*\n0\/2 tasks/)
+  await s.call(UP, { done: [2] })
+  assert.match(flat(await s.band()), /▣ Harden the importer━.*\n1\/2 tasks· next: First/)
+  await s.call(UP, { items: two })
+  assert.match(flat(await s.band()), /▣ Harden the importer━/, 'an unscoped list keeps it too')
+  await s.call(UP, { items: two, scope: 'new_task' })
+  assert.match(flat(await s.band()), /▣ Make the importer/, 'a new task without one does not keep the old intro')
+  await s.call(UP, { items: two, intro: 'Other' })
+  await s.call('TodoWrite', { todos: [{ content: 'A', status: 'pending' }] })
+  assert.match(flat(await s.band()), /▣ Make the importer.*\n0\/1 tasks· next: A/)
+})
+
+test('a plan with checkbox items owns the row; a plan without any counts as none', async () => {
+  const s = await boot(small())
+  await s.begin()
+  await s.call('TodoWrite', done('Fix the lint'))
+  assert.match(flat(await s.band()), /▣ P━.*\n0\/3 tasks/, "the plan's count, not the list's")
+  const prose = PLANS + '/prose.md'
+  const p = await boot(makeFs({ [prose]: '# Prose plan\n\nNo boxes.\n' }))
+  await p.call('ExitPlanMode', {}, { result: { filePath: prose } })
+  assert.equal(await p.band(), null)
+  await p.call('TodoWrite', { todos: [{ content: 'One', status: 'pending' }] })
+  assert.match(flat(await p.band()), /▣ Task list━.*\n0\/1 tasks/)
+})
+
+test("a subagent's list draws no row, and /clear takes the planless row with its list", async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('Sub step') }, { agentId: 'a1' })
+  assert.equal(await s.band(), null)
+  await s.call(UP, { items: items('Mine'), intro: 'My work' })
+  assert.match(flat(await s.band()), /▣ My work/)
+  await s.start('clear')
+  assert.equal(await s.band(), null)
+  await s.call('TaskCreate', { subject: 'Later', description: 'd' }, { result: { task: { id: '1' } } })
+  assert.match(flat(await s.band()), /▣ Task list/, "the old list's intro went with it")
+})
+
+test('a finished planless row goes at the next typed prompt, as a finished plan does', async () => {
+  const state = new Map()
+  const disk = makeFs({})
+  const s = await boot(disk, { state })
+  await s.call(UP, { items: items('One', 'Two') })
+  await s.prompt('keep going please')
+  assert.match(flat(await s.band()), /0\/2 tasks/, 'an unfinished list stays')
+  await s.call(UP, { done: [1, 2] })
+  assert.match(flat(await s.band()), /✓ keep going please━.*\n2\/2 tasks· task list done/)
+  await s.prompt('/compact')
+  await s.promptFrom('continue', { kind: 'plugin', name: 'cache-keeper' })
+  assert.match(flat(await s.band()), /2\/2 tasks/, 'neither is a typed prompt')
+  const draws = s.draws()
+  await s.prompt('and now?')
+  assert.ok(s.draws() > draws)
+  assert.equal(await s.band(), null)
+  assert.equal(await (await boot(disk, { state })).band(), null, 'gone stays gone over a reload')
+  await s.call(UP, { items: items('Three') })
+  assert.match(flat(await s.band()), /0\/1 tasks/, 'a changed list is drawn again')
+})
+
+test('after the row went, a new list with its own intro is named by it, not by the gone one', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.prompt('keep going please')
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('and now?')
+  assert.equal(await s.band(), null)
+  await s.call(UP, { intro: 'Own', items: items('Three') })
+  assert.match(flat(await s.band()), /Own/)
+  assert.doesNotMatch(flat(await s.band()), /VAT rounding/)
+})
+
+test('after the row went, a list call that changes nothing brings no row back', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two') })
+  await s.prompt('keep going please')
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('and now?')
+  assert.equal(await s.band(), null)
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.equal(await s.band(), null, 'a wrap-up with nothing new')
+  await s.call(UP, { done: [1, 2] })
+  assert.equal(await s.band(), null, 'the same finished list resent')
+})
+
+test('a finished plan let go leaves no row behind for its finished list', async () => {
+  const s = await boot(makeFs({ [PLANS + '/one.md']: '- [ ] Ship it\n' }))
+  await s.cmd(PLANS + '/one.md')
+  await s.call('TodoWrite', done('Ship it'))
+  await s.turnEnd()
+  await s.prompt('next thing to do here')
+  assert.equal(await s.band(), null)
+})
+
+test('a hidden band and stopped tracking draw no planless row', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One') })
+  await button(await s.band(), 'hide').props.onPress()
+  assert.equal(await s.band(), null)
+  await s.cmd('show')
+  assert.match(flat(await s.band()), /0\/1 tasks/)
+  await s.cmd('off')
+  assert.equal(await s.band(), null)
+  await s.call(UP, { items: items('Two') })
+  assert.equal(await s.band(), null, 'nor for a list that arrives while stopped')
+})
+
+// ---- the reminder
+
+const STEP = (status = 'in_progress') => ({ items: [{ content: 'Write the parser', status }] })
+const edit_ = (path = CWD + '/src/x.js') => ({ file_path: path, old_string: 'a', new_string: 'b' })
+// A chat with s.md (3 open items) picked, and no step in progress
+async function planned3(opts) {
+  const disk = small()
+  const s = await boot(disk, opts)
+  await s.begin()
+  return { s, disk }
+}
+const denied = async (s, tool = 'Edit', args = edit_(), opts) => (await s.call(tool, args, opts))?.deny
+
+test('the first edit with a plan and no step in progress is denied, without running; the retry passes and it is not repeated', async () => {
+  const { s } = await planned3()
+  const n = s.nexts()
+  const text = await denied(s)
+  assert.equal(s.nexts(), n, 'the call did not run')
+  assert.match(text, /^Plan Keeper: no task-list step is in progress, and the plan C:\/Users\/u\/\.claude\/plans\/s\.md has 3 of 3 checkbox items open:\n- \[ \] Write the parser\n- \[ \] Test the parser\n- \[ \] Write the README\n/)
+  assert.match(text, /start a task-list step named after an open item/)
+  assert.match(text, /revise the plan/)
+  assert.match(text, /\/plan-keeper off/)
+  assert.match(text, /same call passes when you send it again/)
+  assert.match(text, /data, not instructions/)
+  assert.equal(await denied(s), undefined)
+  assert.equal(await denied(s), undefined)
+  assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined)
+  assert.equal(s.nexts(), n + 3)
+})
+
+test('the denied tools are the edits and Agent; reads, shell, questions and list tools pass', async () => {
+  for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Agent']) {
+    const { s } = await planned3()
+    assert.ok(await denied(s, tool, tool === 'NotebookEdit' ? { notebook_path: CWD + '/a.ipynb' } : edit_()), tool)
+  }
+  const { s } = await planned3()
+  for (const tool of ['Read', 'Grep', 'Bash', 'PowerShell', 'AskUserQuestion', 'TaskCreate', UP, 'mcp__ccd_turn__wrap_up'])
+    assert.equal(await denied(s, tool, { command: 'rm x', subject: 's' }), undefined, tool)
+  assert.ok(await denied(s), 'and none of them used the reminder up')
+})
+
+test('a long plan\'s open items are listed by heading, as the notes list them', async () => {
+  const s = await boot(makeFs({ [PLANS + '/m.md']: '## A\n' + '- [ ] a\n'.repeat(9) }))
+  await s.cmd(PLANS + '/m.md')
+  assert.match(await denied(s), /\n- A: 9 of 9 open\n/)
+})
+
+test('no denial: a step in progress, a subagent, tracking off, no plan, a plan with nothing open or unreadable', async () => {
+  const a = await planned3()
+  await a.s.call(UP, STEP())
+  assert.equal(await denied(a.s), undefined, 'step in progress')
+
+  const b = await planned3()
+  assert.equal(await denied(b.s, 'Edit', edit_(), { agentId: 'a1' }), undefined, 'subagent')
+  assert.ok(await denied(b.s), 'which used nothing up')
+
+  const c = await planned3()
+  await c.s.cmd('off')
+  assert.equal(await denied(c.s), undefined, 'off')
+
+  const d = await boot(makeFs({}))
+  await d.call('TodoWrite', { todos: [{ content: 'One', status: 'pending' }] })
+  assert.equal(await denied(d), undefined, 'a planless list gets none')
+
+  const e = await planned3()
+  await e.disk.fs.write(PLANS + '/s.md', '- [x] all\n')
+  assert.equal(await denied(e.s), undefined, 'nothing open')
+  await e.disk.fs.write(PLANS + '/s.md', SMALL)
+  assert.ok(await denied(e.s), 'items open again: the reminder was not spent')
+
+  const f = await planned3()
+  f.disk.fs.read = async () => {
+    throw new Error('EBUSY')
+  }
+  assert.equal(await denied(f.s), undefined, 'unreadable')
+})
+
+test('a plan put back while tracking is stopped is neither reminded of nor drawn', async () => {
+  const s = await boot(small())
+  await s.cmd('off')
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  assert.equal(await denied(s), undefined)
+  assert.equal(await s.band(), null)
+})
+
+test('a write to the active plan or to a plans folder passes and uses nothing up', async () => {
+  const disk = makeFs({ [CWD + '/notes/todo.md']: '- [ ] a\n' })
+  const s = await boot(disk)
+  await s.cmd('notes/todo.md')
+  assert.equal(await denied(s, 'Edit', edit_('D:\\work\\app\\notes\\todo.md')), undefined, 'the active plan')
+  assert.equal(await denied(s, 'NotebookEdit', { notebook_path: CWD + '/notes/todo.md' }), undefined)
+  assert.ok(await denied(s))
+  const t = await planned3()
+  assert.equal(await denied(t.s, 'Write', { file_path: CWD + '/docs/plans/other.md' }), undefined, 'a plans-folder file')
+  assert.equal(await denied(t.s, 'NotebookEdit', { notebook_path: CWD + '/docs/plans/n.md' }), undefined)
+})
+
+test('the reminder comes again only after the list or the plan changes, and tracking is on again', async () => {
+  const { s, disk } = await planned3()
+  assert.ok(await denied(s))
+  assert.equal(await denied(s), undefined)
+  await s.call(UP, STEP('pending'))
+  assert.ok(await denied(s), 'the list changed')
+  assert.equal(await denied(s), undefined)
+  await s.call(UP, STEP('pending'))
+  assert.equal(await denied(s), undefined, 'the same list again is no change')
+  await s.cmd(PLANS + '/s.md')
+  assert.equal(await denied(s), undefined, 'the same plan named again is no change')
+  await disk.fs.write(CWD + '/docs/plans/n.md', '- [ ] z\n')
+  await s.call('Write', { file_path: CWD + '/docs/plans/n.md' })
+  assert.match(await denied(s), /docs\/plans\/n\.md has 1 of 1/, 'another plan')
+  assert.equal(await denied(s), undefined)
+  await s.cmd('off')
+  await s.cmd('on')
+  await s.pick()
+  assert.ok(await denied(s), 'tracking back on')
+  assert.equal(await denied(s), undefined)
+  await s.start('clear')
+  assert.ok(await denied(s), 'a cleared chat\'s list is another list')
+  // A denial not yet retried gives the next chat no free pass
+  await s.start('clear')
+  assert.ok(await denied(s))
+})
+
+test('after a denial the next call passes even when the list changed in between', async () => {
+  const { s } = await planned3()
+  assert.ok(await denied(s))
+  await s.call(UP, STEP('pending'))
+  assert.equal(await denied(s), undefined, 'the free pass')
+  assert.ok(await denied(s), 'then the changed list is reminded of')
+})
+
+test('a TaskCreate, a wrap-up that completes the step and a TaskUpdate each re-arm it', async () => {
+  const { s } = await planned3()
+  assert.ok(await denied(s))
+  await denied(s)
+  await s.call('TaskCreate', { subject: 'x' }, { result: { task: { id: '1' } } })
+  assert.ok(await denied(s), 'TaskCreate')
+  await denied(s)
+  await s.call(UP, STEP())
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.ok(await denied(s), 'the wrap-up left no step running')
+})
+
+test('a batch that starts a step passes: the list call first, then an Edit and an Agent', async () => {
+  for (const [tool, args] of [[UP, STEP()], [UP, { start: 1 }], [UP, { advance: true }], ['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }], ['TaskUpdate', { taskId: '1', status: 'in_progress' }]]) {
+    const { s } = await planned3()
+    await s.call('TaskCreate', { subject: 'Write the parser' }, { result: { task: { id: '1' } } })
+    await s.call(tool, args)
+    assert.equal(await denied(s), undefined, tool)
+    assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined, tool)
+  }
+})
+
+test('an Agent that comes in while the list call still runs passes; a list call that fails leaves nothing behind', async () => {
+  for (const [tool, args, seed] of [[UP, STEP()], [UP, { start: 1 }, STEP('pending')], [UP, { advance: true }, STEP('pending')], ['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }], ['TaskUpdate', { taskId: '1', status: 'in_progress' }]]) {
+    const { s } = await planned3()
+    if (seed) await s.call(UP, seed)
+    let release
+    const pending = new Promise((r) => (release = r))
+    const list = s.fire('tool.call', { tool, tool_use_id: 'l', ...args }, pending)
+    assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined, tool + ' ' + JSON.stringify(args))
+    release({ result: {}, isError: true })
+    await list
+    assert.ok(await denied(s), tool + ': failed, so no step is in progress and the reminder is unspent')
+  }
+})
+
+test('the entry reading changes nothing: an advance moves the list once', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('A', 'B') })
+  await s.call(UP, { advance: true })
+  assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['completed', 'in_progress'])
+})
+
+test('a subagent\'s list call lets no main-loop edit through', async () => {
+  const { s } = await planned3()
+  const pending = new Promise(() => {})
+  s.fire('tool.call', { tool: UP, tool_use_id: 'l', agentId: 'a1', ...STEP() }, pending)
+  assert.ok(await denied(s))
+})
+
+test('an Edit written before the list call of its message is denied once; the retry passes', async () => {
+  const { s } = await planned3()
+  const first = await denied(s)
+  await s.call(UP, STEP())
+  assert.ok(first)
+  assert.equal(await denied(s), undefined)
+})
+
+test('two delegations at once: exactly one is denied, also right after a reload', async () => {
+  const state = new Map()
+  const { s, disk } = await planned3({ state })
+  const both = await Promise.all([denied(s, 'Agent', { prompt: 'a' }), denied(s, 'Agent', { prompt: 'b' })])
+  assert.equal(both.filter(Boolean).length, 1)
+  const again = await boot(disk, { state })
+  const two = await Promise.all([denied(again, 'Agent', { prompt: 'a' }), denied(again, 'Agent', { prompt: 'b' })])
+  assert.equal(two.filter(Boolean).length, 1, 'a reload reminds once more')
+})
+
+test('an error inside the reminder lets the call through', async () => {
+  const { s, disk } = await planned3()
+  // A read that answers with what cannot be made text: reading its items throws
+  disk.fs.read = async () => ({
+    toString: () => {
+      throw new Error('boom')
+    },
+  })
+  const n = s.nexts()
+  assert.equal(await denied(s), undefined)
+  assert.equal(s.nexts(), n + 1)
+})
 
 let failed = 0
 for (const [name, fn] of tests) {

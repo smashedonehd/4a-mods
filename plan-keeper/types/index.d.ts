@@ -4,8 +4,9 @@
 // task list as the task-list tools last left it, the completed steps already
 // held against the plan, the completed steps that named no single item of it,
 // and what the person chose for this chat (the band hidden, tracking stopped)
-// with the last tick's time and the finished task list the closing note last
-// went out for; the goal prompt that titles a generated plan (carried: it came
+// with the last tick's time, the finished task list the closing note last went
+// out for, and for the row of a list with no plan its intro and whether it went
+// (listGone); the goal prompt that titles a generated plan (carried: it came
 // over a /clear); and the plan items removed by a newer task list (said: Claude
 // was told; cleared: a chat after a /clear was told too), for undo. The goal and
 // the removals last with the transcript like the plan.
@@ -16,7 +17,7 @@ export type PlanKeeperUsed = string[]
 export type PlanKeeperUnmatched = string[]
 export type PlanKeeperGoal = { text: string; carried: boolean }
 export type PlanKeeperRemoved = { path: string; items: string[]; said: boolean; cleared?: boolean }[]
-export type PlanKeeperPrefs = { hidden: boolean; off: boolean; tickedAt: number; noted: string }
+export type PlanKeeperPrefs = { hidden: boolean; off: boolean; tickedAt: number; noted: string; intro: string; listGone: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
