@@ -646,10 +646,15 @@ const END_POLL_TICKS = 5
 
 // Ends the runs the engine lists as ended. A list that fails, is empty or does not
 // name a run ends nothing.
-const endListed = async ($: EngineInterface, list: AgentRun[]): Promise<void> => {
+// The list takes a moment: a run is ended only if it still runs, with the steps it
+// had when asked (a turn that ended it meanwhile, or woke it again, has the last word).
+const endListed = async ($: EngineInterface, asked: AgentRun[]): Promise<void> => {
   const listed = await listedAgents($)
-  for (const a of list) {
+  const list = await read($, agents)
+  for (const a of asked) {
     if (a.status !== 'running' || !a.agentId) continue
+    const now = list.find(r => r.id === a.id)
+    if (now?.status !== 'running' || now.steps !== a.steps) continue
     const status = ENGINE_END[listed.find(i => i.id === a.agentId)?.status ?? '']
     if (status) await endRun($, a.agentId, status, await $.clock.now())
   }
@@ -1531,6 +1536,8 @@ export const register: Register = (on, options) => {
   let isInteractive = true
   let ticks = 0
   let cliSeen = false
+  // A listing still pending is not asked for again
+  let isEnding = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1630,7 +1637,14 @@ export const register: Register = (on, options) => {
         if (!w.key && selfId && (cliSeen || ticks % 5 === 0)) cliSeen = await cliIngest($, selfId).catch(() => false)
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
-        if (ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) await endListed($, list)
+        if (!isEnding && ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) {
+          isEnding = true
+          try {
+            await endListed($, list)
+          } finally {
+            isEnding = false
+          }
+        }
         const at = await $.clock.now()
         await update($, now, () => at)
       })()
