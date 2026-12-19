@@ -56,6 +56,8 @@ let running = false
 // Whether the desktop's EN cell beside the prompt fit at its last ask. Until it
 // does, the desktop keeps EN on its own line above the prompt, as elsewhere.
 let besideFits = false
+// Set when the cell's module failed on the desktop: EN goes back above the prompt.
+let cellFailed = false
 const CELL = 5 // '🌐 EN': the globe takes two columns
 
 // False when one was already running and this one did not start.
@@ -118,7 +120,7 @@ export const register: Register = on => {
   // (and on the other surfaces) EN keeps its line above the prompt.
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     if (e.surface !== 'desktop') return next(e)
-    const fits = e.props.maxColumns >= CELL
+    const fits = !cellFailed && e.props.maxColumns >= CELL
     if (fits !== besideFits) {
       besideFits = fits
       void $.ui.invalidate('ui.render')
@@ -127,6 +129,15 @@ export const register: Register = on => {
     const { Client } = $.ui.resolve(e)
     const busy = await read($, isBusy)
     return <Client key="translate" module="./en.tsx" props={{ busy }} />
+  })
+
+  on('ui.fault', async ($, e, next) => {
+    if (e.component === 'BesidePrompt' && e.element === 'translate') {
+      cellFailed = true
+      besideFits = false
+      void $.ui.invalidate('ui.render')
+    }
+    return next(e)
   })
 
   on('ui.message', async ($, e, next) => {

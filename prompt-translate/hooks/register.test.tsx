@@ -187,20 +187,36 @@ test('desktop: EN sits beside the prompt, a click translates, no line above', as
   await Promise.all([cell.unmount(), narrow.unmount(), back.unmount()])
 })
 
-test('a right click or a pointer down beside the prompt translates nothing', async ($, on) => {
+test('a right click, a pointer down or a post that is no press translates nothing', async ($, on) => {
   const { asked } = box(on, ['Ahoj'], ok('Hello'))
   const cell: any = await $.ui.mount(BESIDE) // `pointer` is missing from some builds' Mounted type
   await cell.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
   await cell.pointer({ type: 'up', x: 1, y: 0, button: 'right' })
+  await cell.post({ other: true })
   expect(asked.length).toBe(0)
   await cell.unmount()
 })
 
+// A band already drawn redraws when the desktop cell starts or stops fitting.
+test('a desktop band already drawn drops EN once the cell fits, and takes it back', async ($, on) => {
+  box(on, ['Ahoj'], ok('Hello'))
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Button', key: 'translate' })).toBeTruthy()
+  const cell = await $.ui.mount(BESIDE)
+  expect(await band.find({ type: 'Button', key: 'translate' })).toBeFalsy()
+  await cell.redraw({ ...BESIDE.props, maxColumns: 4 })
+  expect(await cell.find({ type: 'Client', key: 'translate' })).toBeFalsy()
+  expect(await band.find({ type: 'Button', key: 'translate' })).toBeTruthy()
+  await Promise.all([band.unmount(), cell.unmount()])
+})
+
 test('the terminal draws no cell beside the prompt and keeps EN above it', async ($, on) => {
   box(on, ['Ahoj'], ok('Hello'))
+  // Even with the desktop cell fitting at the same time.
+  const desk = await $.ui.mount(BESIDE)
   const cell = await $.ui.mount({ ...BESIDE, surface: 'terminal' })
   expect(await cell.find({ type: 'Client', key: 'translate' })).toBeFalsy()
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await band.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
-  await Promise.all([cell.unmount(), band.unmount()])
+  await Promise.all([desk.unmount(), cell.unmount(), band.unmount()])
 })
