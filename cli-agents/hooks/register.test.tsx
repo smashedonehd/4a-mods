@@ -169,7 +169,7 @@ test("savvy-progress's Transcript press opens the pane in its own dispatch", { p
 })
 
 test('pane: a line over the read cap, cut inside a character, still lines up the next reads', async ($, on) => {
-  const READ_MAX = (4 << 20) - 1
+  const READ_MAX = 3 << 20
   const head = '{"type":"assistant","message":{"content":[{"type":"text","text":"'
   // "ž" (two bytes) straddles the end of the first read
   const big = `${head}${'a'.repeat(READ_MAX - head.length - 1)}ž"}]}}\n`
@@ -234,7 +234,7 @@ test('pane: thousands of short tool calls still draw, newest row and message box
 })
 
 test('pane: bytes that are not UTF-8 in an over-cap line are read past, not over and over', async ($, on) => {
-  const READ_MAX = (4 << 20) - 1
+  const READ_MAX = 3 << 20
   const { clock, state, calls, file } = world(on, [run])
   const tail = new TextEncoder().encode(`\n${line('after')}`)
   file.bytes = new Uint8Array([...new Uint8Array(READ_MAX + 10).fill(0xff), ...tail])

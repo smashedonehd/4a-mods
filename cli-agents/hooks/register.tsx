@@ -11,7 +11,8 @@ const DRAW_MAX = 80_000
 // And at most this many rows: a row is up to 3 nodes, a pane at most 20,000.
 const ROWS_MAX = 2_000
 // The most one tick reads of a transcript; a larger backlog comes over the next ticks.
-const READ_MAX = (4 << 20) - 1
+// its base64 answer is exactly 4 MiB, the most fs.read answers
+const READ_MAX = 3 << 20
 
 const workers = atom({ plugin: 'cli-agents', key: 'workers' } as const, [])
 const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')

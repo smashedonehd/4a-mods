@@ -22,6 +22,6 @@ In the Desktop app Claude can start it in a tab of the Terminal panel. The worke
 - **Not a Background tasks row.** The Desktop app draws Background tasks and their view only for subagents of its own process; a mod can change those rows but not add one. The pane is the mod's own.
 - **No launcher.** A mod starts processes with pipes, not a terminal, and Code Mode needs a terminal, so the worker is started as above.
 - **Only workers Savvy Progress knows.** A `claude` started without `SAVVY_PROGRESS_PARENT` (or with another chat's id) is not listed.
-- A transcript backlog over 4 MB is read over several seconds. A line still being written shows once it is whole.
+- A transcript backlog over 3 MB is read over several seconds. A line still being written shows once it is whole.
 
 MIT, by 4AM.
