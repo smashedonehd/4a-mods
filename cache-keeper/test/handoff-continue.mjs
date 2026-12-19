@@ -148,6 +148,12 @@ async function boot(cwd, id, opts = {}) {
         log.push('run:' + c.command)
         commands.push(c)
         if (c.command === 'goal') return opts.goalRun ? opts.goalRun(c) : { text: 'Goal set: ' + c.args }
+        // opts.idAfterClear: /clear gives the chat a new session id, as the engine does
+        if (c.command === 'clear' && opts.idAfterClear) {
+          id = opts.idAfterClear
+          await fire('classic.SessionStart', { source: 'clear' })
+        }
+        if (c.command === 'clear' && opts.onClear) await opts.onClear()
       },
     },
     turn: { abort: async (x) => void log.push('abort:' + x.turnId) },
@@ -211,7 +217,12 @@ async function boot(cwd, id, opts = {}) {
     await fire('turn.complete', { reason: 'answer', ...e })
     await settle()
   }
-  return { fire, run, step, render, press, end, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
+  // The person types /clear: the chat gets a new session id
+  const clearChat = async (newId) => {
+    id = newId
+    await fire('classic.SessionStart', { source: 'clear' })
+  }
+  return { fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
 }
 
 // Every string a drawn tree shows, joined
@@ -430,7 +441,6 @@ await check('pruning: older than 30 days goes, the newest of an open chat stays,
     { name: '2026-09-01-1000-p-bbbbbbbb.md', kind: 'file', mtimeMs: old }, // chat closed
     { name: '2026-09-01-1000-p-bbbbbbbb.draft.md', kind: 'file', mtimeMs: old },
     { name: '2026-11-09-1000-p-bbbbbbbb.md', kind: 'file', mtimeMs: now - DAY },
-    { name: 'latest-1a2b.json', kind: 'file', mtimeMs: old },
     { name: 'sub', kind: 'directory', mtimeMs: old },
     { name: 'notes.md', kind: 'file', mtimeMs: old }, // not a handoff name
     { name: '2026-09-01-1000-p-cccccccc.md', kind: 'other', mtimeMs: 0 }, // a link
@@ -444,6 +454,25 @@ await check('pruning: older than 30 days goes, the newest of an open chat stays,
     { name: '2026-09-01-1000-p-aaaaaaaa-2.md', kind: 'file', mtimeMs: old + HOUR },
   ]
   assert.deepEqual(pruneNames(twos, now, ['aaaaaaaa-1111-2222']).sort(), ['2026-09-01-1000-p-aaaaaaaa.md', '2026-09-01-1000-p-bbbbbbbb-2.draft.md', '2026-09-01-1000-p-bbbbbbbb-2.md'])
+})
+
+await check('pruning latest files: used or expired go, a live chat own file and fresh ones stay, the old slot has no chat to spare', () => {
+  const now = Date.UTC(2026, 10, 10)
+  const old = now - 13 * HOUR
+  const entries = [
+    { name: 'latest-1a2b-aaaaaaaa-1111.json', kind: 'file', mtimeMs: now - HOUR }, // fresh, unused
+    { name: 'latest-1a2b-bbbbbbbb-2222.json', kind: 'file', mtimeMs: now - HOUR }, // used
+    { name: 'latest-1a2b-cccccccc-3333.json', kind: 'file', mtimeMs: old }, // expired
+    { name: 'latest-1a2b-aaaaaaaa-4444.json', kind: 'file', mtimeMs: old }, // expired, but its chat is open
+    { name: 'latest-1a2b-aaaaaaaa-5555.json', kind: 'file', mtimeMs: now - HOUR }, // used, but its chat is open
+    { name: 'latest-1a2b.json', kind: 'file', mtimeMs: old }, // old slot, expired
+    { name: 'latest-3c4d.json', kind: 'file', mtimeMs: now - HOUR }, // old slot, used
+    { name: 'latest-5e6f.json', kind: 'file', mtimeMs: now - HOUR }, // old slot, fresh
+    { name: 'latest-notes.json', kind: 'file', mtimeMs: old }, // not a latest name
+  ]
+  const used = ['latest-1a2b-bbbbbbbb-2222.json', 'latest-1a2b-aaaaaaaa-5555.json', 'latest-3c4d.json']
+  assert.deepEqual(pruneNames(entries, now, ['aaaaaaaa-0000'], used).sort(), ['latest-1a2b-bbbbbbbb-2222.json', 'latest-1a2b-cccccccc-3333.json', 'latest-1a2b.json', 'latest-3c4d.json'])
+  assert.deepEqual(pruneNames(entries, now, [], used).sort(), ['latest-1a2b-aaaaaaaa-4444.json', 'latest-1a2b-aaaaaaaa-5555.json', 'latest-1a2b-bbbbbbbb-2222.json', 'latest-1a2b-cccccccc-3333.json', 'latest-1a2b.json', 'latest-3c4d.json'])
 })
 
 await check('threshold choices', () => {
@@ -536,6 +565,51 @@ await check('Plan Keeper\'s active plan: in the facts the fork reads, and on its
   assert.ok(!n.prompts[0].includes('Active plan'))
   files.delete(plan)
   states.delete('pk000001-0:plan')
+})
+
+await check('the plan travels with the handoff: recorded at save, used on pickup from disk, never the sender plan', async () => {
+  const dir = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/pk-2/'
+  const [p1, p2] = [dir + 'one.md', dir + 'two.md']
+  files.set(p1, '# One\n\n- [ ] Step A\n')
+  files.set(p2, '# Two\n\n- [ ] Step B\n')
+  states.set('pw000001-0:plan', { value: { path: p1, why: 'generated' }, version: 1 })
+  const a = await boot('/w/pw', 'pw000001-0', {})
+  await a.run('handoff', 'keep')
+  assert.equal(JSON.parse(files.get(latestKey())).plan, p1, 'the record names the plan')
+  // The sender has another plan active
+  states.set('pw000002-0:plan', { value: { path: p2, why: 'generated' }, version: 1 })
+  const head = async (id) => {
+    const s = await boot('/w/pw', id, {})
+    await s.run('handoff', 'continue')
+    return s.sent[0].text.split('\n\n')[0]
+  }
+  const record = latestKey()
+  const saved = files.get(record)
+  assert.match(await head('pw000002-0'), new RegExp('\\nPlan: ' + p1.replace(/[.]/g, '\\.') + '$', 'm'))
+  // Recorded file gone, or no checkbox item in it: no Plan line
+  files.set(record, saved)
+  files.delete(p1)
+  assert.ok(!/\nPlan: /.test(await head('pw000003-0')))
+  files.set(record, saved)
+  files.set(p1, '# prose only\n')
+  assert.ok(!/\nPlan: /.test(await head('pw000004-0')))
+  // A handoff recorded with no plan: the sender's plan is not put in
+  files.set(p1, '# One\n\n- [ ] Step A\n')
+  files.set(record, JSON.stringify({ ...JSON.parse(saved), plan: '' }))
+  assert.ok(!/\nPlan: /.test(await head('pw000002-0')))
+  // A record without the field (1.15.1): the sender's plan, as before
+  const { plan: _gone, ...old } = JSON.parse(saved)
+  files.set(record, JSON.stringify(old))
+  assert.match(await head('pw000002-0'), new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  // A handoff this chat wrote and sends itself: its active plan at that moment, as before
+  const own = await boot('/w/pw5', 'pw000005-0', {})
+  states.set('pw000005-0:plan', { value: { path: p1, why: 'generated' }, version: 1 })
+  await own.run('handoff', 'keep')
+  states.set('pw000005-0:plan', { value: { path: p2, why: 'generated' }, version: 2 })
+  await own.press('ck-ho-clear')
+  assert.match(own.sent[0].text.split('\n\n')[0], new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  for (const k of [p1, p2]) files.delete(k)
+  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0']) states.delete(k + ':plan')
 })
 
 await check('planFacts counts items outside code blocks and lists at most 8 open ones; the draft names the plan first', async () => {
@@ -855,6 +929,216 @@ await check('continue after a restart clears and sends once; the next restart fi
   r = await (await boot('/w/proj', 'b2000000-0', {})).run('handoff', 'go')
   assert.match(r.text, /already used/)
   assert.ok(!cleared(r.log))
+})
+
+const goodFor = (who) => GOOD.replace('fix the parser', who)
+const folderHash = (cwd) => {
+  let h = 5381
+  for (const ch of cwd.toLowerCase()) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0
+  return h.toString(16)
+}
+const latestFor = (cwd, id8) => [...files.keys()].find((k) => k.includes('/latest-' + folderHash(cwd) + '-' + id8))
+const sentText = (s) => (s.sent[0] || {}).text || ''
+
+await check('latest handoffs are per chat: two chats in one folder each get their own back', async () => {
+  const a = await boot('/w/two', 'aa000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat A') }) })
+  await a.run('handoff', 'keep')
+  T += 60e3 // B newer than A: "own first" is told from "newest first"
+  const b = await boot('/w/two', 'bb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat B') }) })
+  await b.run('handoff', 'keep')
+  assert.equal([...files.keys()].filter((k) => k.includes('/latest-' + folderHash('/w/two'))).length, 2, 'one file per chat')
+  const a2 = await boot('/w/two', 'aa000001-0', {})
+  await a2.run('handoff', 'continue')
+  assert.ok(sentText(a2).includes('chat A') && !sentText(a2).includes('chat B'), sentText(a2).slice(0, 200))
+  const b2 = await boot('/w/two', 'bb000001-0', {})
+  await b2.run('handoff', 'continue')
+  assert.ok(sentText(b2).includes('chat B') && !sentText(b2).includes('chat A'), sentText(b2).slice(0, 200))
+})
+
+await check('a chat with a new id (rewind) takes the newest unused handoff of the folder, not a used or older one', async () => {
+  await (await boot('/w/rew', 'ra000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat RA') }) })).run('handoff', 'keep')
+  T += 60e3
+  await (await boot('/w/rew', 'rc000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat RC') }) })).run('handoff', 'keep')
+  T += 60e3
+  const rb = await boot('/w/rew', 'rb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat RB') }) })
+  await rb.run('handoff', 'keep')
+  // chat RB moves on: its handoff is used
+  await rb.fire('prompt.submit', { text: 'next thing', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
+  T += 60e3
+  const fresh = await boot('/w/rew', 'rz000001-0', {})
+  await fresh.run('handoff', 'continue')
+  assert.ok(sentText(fresh).includes('chat RC'), 'the newest unused one: ' + sentText(fresh).slice(0, 200))
+})
+
+await check('drop after /clear (a new session id) marks the file the handoff was saved to, and only that one', async () => {
+  const other = await boot('/w/drop', 'od000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat OD') }) })
+  await other.run('handoff', 'keep')
+  const s = await boot('/w/drop', 'dd000001-0', { idAfterClear: 'dd000002-0', fork: async () => ({ isAnswered: true, text: goodFor('chat DD') }) })
+  await s.run('handoff')
+  assert.ok(s.commands.some((c) => c.command === 'clear'))
+  const mine = [...files.keys()].find((k) => k.includes('/latest-') && k.includes('dd000001'))
+  assert.ok(mine, 'the file carries the id of the chat that saved')
+  assert.equal(JSON.parse(files.get(mine)).at, 0, 'marked used')
+  const theirs = [...files.keys()].find((k) => k.includes('/latest-') && k.includes('od000001'))
+  assert.ok(JSON.parse(files.get(theirs)).at > 0, 'the other chat handoff stays')
+  assert.ok(![...files.keys()].some((k) => k.includes('dd000002')), 'no file for the new id')
+})
+
+await check('a legacy folder slot (1.15.1) still loads as a candidate and is marked used', async () => {
+  const slot = `/home/.claude/mods-data/cache-keeper/handoffs/latest-${folderHash('/w/legacy')}.json`
+  files.set(slot, JSON.stringify({ at: T, fid: 'old00001-0:' + T, path: '', text: goodFor('legacy chat') }))
+  const s = await boot('/w/legacy', 'lg000001-0', {})
+  await s.run('handoff', 'continue')
+  assert.ok(sentText(s).includes('legacy chat'))
+  assert.equal(JSON.parse(files.get(slot)).at, 0)
+  const again = await (await boot('/w/legacy', 'lg000002-0', {})).run('handoff', 'continue')
+  assert.match(again.text, /already used/)
+})
+
+await check('a handoff loaded from disk stays the chat own after /clear, though another chat saved a newer one', async () => {
+  await (await boot('/w/held', 'ha000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HA') }) })).run('handoff', 'keep')
+  const a = await boot('/w/held', 'ha000001-0', {}) // a restart: it loads its own from disk
+  T += 60e3
+  await (await boot('/w/held', 'hb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HB') }) })).run('handoff', 'keep')
+  await a.clearChat('ha000002-0')
+  await a.run('handoff', 'continue')
+  assert.ok(sentText(a).includes('chat HA') && !sentText(a).includes('chat HB'), sentText(a).slice(0, 200))
+  assert.equal(JSON.parse(files.get(latestFor('/w/held', 'ha000001'))).at, 0, 'its own is used up')
+  assert.ok(JSON.parse(files.get(latestFor('/w/held', 'hb000001'))).at > 0, 'the other chat handoff stays')
+})
+
+await check('a failed send leaves the handoff the chat own pick, though another chat saved a newer one', async () => {
+  await (await boot('/w/failed', 'hf000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HF') }) })).run('handoff', 'keep')
+  const o = { idAfterClear: 'hf000002-0', submitFail: true }
+  const a = await boot('/w/failed', 'hf000001-0', o)
+  await a.run('handoff', 'continue')
+  assert.equal(a.sent.length, 0, 'the send failed')
+  T += 60e3
+  await (await boot('/w/failed', 'hg000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HG') }) })).run('handoff', 'keep')
+  o.submitFail = false
+  await a.run('handoff', 'continue')
+  assert.ok(sentText(a).includes('chat HF') && !sentText(a).includes('chat HG'), sentText(a).slice(0, 200))
+  assert.equal(JSON.parse(files.get(latestFor('/w/failed', 'hf000001'))).at, 0, 'used up once sent')
+})
+
+await check('drop leaves a newer handoff written since alone (the fid guard)', async () => {
+  let who = 'chat FB1'
+  const b = await boot('/w/fid', 'fb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor(who) }) })
+  await b.run('handoff', 'keep')
+  T += 60e3
+  // chat B saves again while chat A clears for B's first one
+  const onClear = async () => {
+    T += 60e3
+    who = 'chat FB2'
+    await b.run('handoff', 'keep')
+  }
+  const a = await boot('/w/fid', 'fa000001-0', { idAfterClear: 'fa000002-0', onClear })
+  await a.run('handoff', 'continue')
+  await settle() // the clear waited for chat B's second save
+  assert.ok(sentText(a).includes('chat FB1'), sentText(a).slice(0, 200))
+  const saved = JSON.parse(files.get(latestFor('/w/fid', 'fb000001')))
+  assert.ok(saved.at > 0 && saved.text.includes('chat FB2'), 'the newer handoff is not marked used')
+})
+
+await check('an incomplete newest handoff of another chat does not hide an older good one', async () => {
+  await (await boot('/w/inc', 'ia000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat IA') }) })).run('handoff', 'keep')
+  T += 60e3
+  files.set(`/home/.claude/mods-data/cache-keeper/handoffs/latest-${folderHash('/w/inc')}-ib000001-0.json`, JSON.stringify({ at: T, fid: 'ib000001-0:' + T, path: '', text: 'cut off' }))
+  T += 60e3
+  const s = await boot('/w/inc', 'iz000001-0', {})
+  await s.run('handoff', 'continue')
+  assert.ok(sentText(s).includes('chat IA'), sentText(s).slice(0, 200))
+})
+
+const saveAs = (cwd, id, who) => boot(cwd, id, { fork: async () => ({ isAnswered: true, text: goodFor(who) }) }).then(async (s) => (await s.run('handoff', 'keep'), s))
+const whoSent = (s) => s.sent.map((m) => (/chat [A-Z0-9]+/.exec(m.text) || ['none'])[0])
+
+await check('a folder fallback a new chat only loaded is not its own: a newer handoff saved since is what continue sends', async () => {
+  await saveAs('/w/fall', 'pb000001-0', 'chat PB')
+  T += 60e3
+  const z = await boot('/w/fall', 'pz000001-0', {}) // a new chat: it loads B's as the fallback
+  T += 60e3
+  await saveAs('/w/fall', 'pc000001-0', 'chat PC')
+  await z.run('handoff', 'continue')
+  assert.deepEqual(whoSent(z), ['chat PC'])
+  assert.equal(JSON.parse(files.get(latestFor('/w/fall', 'pb000001'))).at > 0, true, 'B stays unused')
+})
+
+await check('a failed send of a fallback keeps it, though a newer handoff was saved since', async () => {
+  await saveAs('/w/fkeep', 'wb000001-0', 'chat WB')
+  T += 60e3
+  const o = { idAfterClear: 'wz000002-0', submitFail: true }
+  const z = await boot('/w/fkeep', 'wz000001-0', o)
+  await z.run('handoff', 'continue')
+  assert.equal(z.sent.length, 0, 'the send failed')
+  T += 60e3
+  await saveAs('/w/fkeep', 'wc000001-0', 'chat WC')
+  o.submitFail = false
+  await z.run('handoff', 'continue')
+  assert.deepEqual(whoSent(z), ['chat WB'])
+})
+
+await check('after a successful send nothing is held: the next continue takes the newest, not the entry sent from', async () => {
+  let who = 'chat QB1'
+  const b = await boot('/w/after', 'qb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor(who) }) })
+  await b.run('handoff', 'keep')
+  T += 60e3
+  const o = { idAfterClear: 'qa000002-0', onClear: async () => { T += 60e3; who = 'chat QB2'; await b.run('handoff', 'keep') } }
+  const a = await boot('/w/after', 'qa000001-0', o)
+  await a.run('handoff', 'continue')
+  await settle() // B saved a second one into the same file meanwhile: the fid guard leaves it
+  o.onClear = null
+  o.idAfterClear = 'qa000003-0'
+  T += 60e3
+  await saveAs('/w/after', 'qc000001-0', 'chat QC')
+  T += 60e3
+  await a.run('handoff', 'continue')
+  await settle()
+  assert.deepEqual(whoSent(a), ['chat QB1', 'chat QC'])
+})
+
+await check('a held handoff another chat has since used is not offered: continue falls back to the newest', async () => {
+  await saveAs('/w/gone', 'ta000001-0', 'chat TA')
+  const a = await boot('/w/gone', 'ta000001-0', {}) // a restart: A holds its own
+  T += 60e3
+  await a.clearChat('ta000002-0')
+  const z = await boot('/w/gone', 'tz000001-0', {})
+  await z.run('handoff', 'continue') // takes and uses A's
+  assert.deepEqual(whoSent(z), ['chat TA'])
+  T += 60e3
+  await saveAs('/w/gone', 'tb000001-0', 'chat TB')
+  await a.run('handoff', 'continue')
+  assert.deepEqual(whoSent(a), ['chat TB'])
+})
+
+await check('a held handoff older than the limit does not hide a fresh one', async () => {
+  const o = { idAfterClear: 'ra000002-0', submitFail: true }
+  await saveAs('/w/expired', 'ra000001-0', 'chat RA')
+  const a = await boot('/w/expired', 'ra000001-0', o)
+  await a.run('handoff', 'continue')
+  assert.equal(a.sent.length, 0, 'the send failed')
+  T += 13 * HOUR
+  await saveAs('/w/expired', 'rb000001-0', 'chat RB')
+  o.submitFail = false
+  const r = await a.run('handoff', 'continue')
+  assert.ok(!/older than/.test(r.text || ''), r.text)
+  assert.deepEqual(whoSent(a), ['chat RB'])
+})
+
+await check('pruning on start: a used latest file goes, an unreadable one only by age', async () => {
+  const dir = '/home/.claude/mods-data/cache-keeper/handoffs'
+  const put = (n, body, m) => (files.set(`${dir}/${n}`, body), mtimes.set(`${dir}/${n}`, m))
+  put('latest-beef-zqa00001-0.json', JSON.stringify({ at: 0 }), T - HOUR) // used
+  put('latest-beef-zqb00001-0.json', JSON.stringify({ at: T }), T - HOUR) // fresh, unused
+  put('latest-beef-zqc00001-0.json', '{broken', T - HOUR) // unreadable, fresh
+  put('latest-beef-zqd00001-0.json', '{broken', T - 13 * HOUR) // unreadable, expired
+  const s = await boot('/w/prune2', 'pr000002-0', { proc: () => ({ exitCode: 0, stdout: '', stderr: '' }) })
+  const gone = s.ran.filter((a) => a[0] === 'rm').flatMap((a) => a.slice(3)).map((p) => p.split('/').pop())
+  assert.ok(gone.includes('latest-beef-zqa00001-0.json'), 'used goes')
+  assert.ok(gone.includes('latest-beef-zqd00001-0.json'), 'unreadable and expired goes')
+  assert.ok(!gone.includes('latest-beef-zqb00001-0.json'), 'fresh and unused stays')
+  assert.ok(!gone.includes('latest-beef-zqc00001-0.json'), 'unreadable but fresh stays')
+  for (const n of ['a', 'b', 'c', 'd']) files.delete(`${dir}/latest-beef-zq${n}00001-0.json`)
 })
 
 await check('continue: older than 12 hours, another folder, Claude still working', async () => {

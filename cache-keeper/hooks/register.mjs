@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, pruneNames, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -87,6 +87,9 @@ const H = {
   text: '',
   path: '',
   fid: '', // id of the latest-*.json entry this handoff came from or went to
+  mine: false, // this chat's own handoff (its file, one it wrote, one it started sending), not a folder fallback it merely loaded
+  file: '', // that entry's file: it is marked used there, whatever id this chat has by then
+  plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
   at: 0, // when it was made
   fromDisk: false, // loaded from latest-*.json, not made in this chat
   continuing: false,
@@ -295,9 +298,8 @@ function fileStamp(ms) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
 }
 
-// How long a saved handoff stays eligible for "continue", also after a restart
-const LATEST_HOURS = 12
-const LATEST_MAX_AGE = LATEST_HOURS * 60 * MIN
+
+const handoffDir = () => handoffFile('').replace(/\/$/, '')
 
 function handoffProject() {
   return basename(S.cwd).replace(/[^A-Za-z0-9-]+/g, '-') || 'session'
@@ -329,19 +331,28 @@ async function fileExists($, path) {
   }
 }
 
-// One latest handoff per folder (keyed by the full cwd, so two folders called
-// alike do not share one), overwritten on each save. '' without a cwd.
-function latestPath() {
+// The folder's key, from the full cwd so two folders called alike do not share
+// one. '' without a cwd.
+function folderKey() {
   const cwd = String(S.cwd || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
   if (!cwd) return ''
   let h = 5381
   for (const ch of cwd) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0
-  return handoffFile(`latest-${h.toString(16)}.json`)
+  return h.toString(16)
+}
+
+// One latest handoff per folder and chat (session id), overwritten on each save,
+// so two chats in a folder never overwrite each other. '' without a cwd or id.
+function latestPath() {
+  const key = folderKey()
+  const id = String(S.id || '').replace(/[^A-Za-z0-9-]+/g, '')
+  return key && id ? handoffFile(`latest-${key}-${id}.json`) : ''
 }
 
 // The dated file and the latest copy are written independently: one failing
-// must not lose the other. Never throws.
-async function saveHandoff($, name, text) {
+// must not lose the other. plan: the path of Plan Keeper's active plan, '' for none:
+// it travels with the handoff. Never throws.
+async function saveHandoff($, name, text, plan) {
   let path = handoffFile(name + '.md')
   try {
     await $.fs.write(path, text + '\n')
@@ -353,20 +364,20 @@ async function saveHandoff($, name, text) {
   const file = latestPath()
   if (file) {
     try {
-      await $.fs.write(file, JSON.stringify({ at: now, fid, path, text }))
+      await $.fs.write(file, JSON.stringify({ at: now, fid, path, text, plan }))
       latest = true
     } catch {
       latest = false
     }
   }
-  return { path, fid: latest ? fid : '', latest }
+  return { path, fid: latest ? fid : '', file: latest ? file : '' }
 }
 
-// Marks the latest handoff as used. fid is the entry the caller holds: a newer
-// handoff another chat saved since is left alone.
-async function dropLatestHandoff($, fid) {
+// Marks a latest handoff as used. file and fid are the entry the caller holds
+// (the chat may have a new id by now, so the path is never recomputed): a newer
+// handoff saved since is left alone.
+async function dropLatestHandoff($, fid, file) {
   try {
-    const file = latestPath()
     if (!file || !(await $.fs.exists(file))) return
     let current = null
     try {
@@ -381,30 +392,66 @@ async function dropLatestHandoff($, fid) {
   }
 }
 
-// Makes H hold the folder's latest handoff when this chat made none of its own.
-// Resolves to '' when a handoff is ready, else to the reason, as a sentence.
+// This folder's latest files that can be read: this chat's own first, then every
+// other (another chat's, or the old folder slot) as a candidate. unreadable counts
+// the files that could not be read.
+async function latestEntries($) {
+  const own = latestPath()
+  const key = folderKey()
+  const dir = handoffDir()
+  let names = []
+  try {
+    names = (await $.fs.list(dir)).filter((e) => e && e.kind === 'file' && latestName(e.name) && latestName(e.name).key === key).map((e) => `${dir}/${e.name}`)
+  } catch {
+    // no folder yet
+  }
+  const out = { own: null, others: [], unreadable: 0 }
+  for (const file of new Set([own, ...names])) {
+    try {
+      if (!file || !(await $.fs.exists(file))) continue
+      const saved = JSON.parse(await $.fs.read(file))
+      // Own loaded: the pick needs nothing else (own comes first in the set)
+      if (file === own) return { ...out, own: { file, saved } }
+      out.others.push({ file, saved })
+    } catch {
+      out.unreadable++
+    }
+  }
+  return out
+}
+
+// Makes H hold this chat's latest handoff when it made none of its own; a chat
+// without one (a restart, a rewind or /clear gave it a new id) takes the folder's
+// newest unused one. Resolves to '' when a handoff is ready, else to the reason,
+// as a sentence.
 async function loadLatestHandoff($) {
   if (H.text && !H.fromDisk) return ''
-  const file = latestPath()
-  if (!file) return 'No folder is known for this chat, so there is no saved handoff.'
-  let saved = null
-  try {
-    if (await $.fs.exists(file)) saved = JSON.parse(await $.fs.read(file))
-  } catch {
-    return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
-  }
+  if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
+  const { own, others, unreadable } = await latestEntries($)
+  const unused = others.filter((e) => e.saved && e.saved.at).sort((a, b) => b.saved.at - a.saved.at)
+  // The id changed since this chat took its handoff (/clear, a failed send): that one is still its own
+  const held = H.mine ? H.file : ''
+  // An incomplete newest one must not hide an older good one
+  const complete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
+  const pick = own || unused.find((e) => e.file === held && now - e.saved.at <= LATEST_MAX_AGE) || unused.find(complete) || unused[0] || null
+  if (!pick && unreadable) return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
+  const saved = pick && pick.saved
   H.text = ''
   H.path = ''
   H.fid = ''
+  H.file = ''
   H.fromDisk = false
-  if (!saved) return 'No handoff is saved for this folder.'
-  if (!saved.at) return 'The last handoff was already used or is out of date.'
+  if (!pick) return others.length ? 'The last handoff was already used or is out of date.' : 'No handoff is saved for this folder.'
+  if (!saved || !saved.at) return 'The last handoff was already used or is out of date.'
   const where = saved.path ? ` It is saved at ${saved.path}.` : ''
   if (typeof saved.text !== 'string' || saved.text.length < HANDOFF_MIN) return 'The saved handoff is incomplete.' + where
   if (now - saved.at > LATEST_MAX_AGE) return `The last handoff is older than ${LATEST_HOURS} hours.` + where
   H.text = saved.text
   H.path = saved.path || ''
   H.fid = saved.fid || ''
+  H.file = pick.file
+  H.mine = pick === own || pick.file === held
+  H.plan = typeof saved.plan === 'string' ? saved.plan : null
   H.at = saved.at
   H.fromDisk = true
   H.kept = false
@@ -574,15 +621,15 @@ async function runPipeline($, after = 'ask') {
         await saveDraft($, name, text + '\n')
         throw new Error('the handoff lacks ' + missing.map((h) => `"${h.replace(/^#+\s*/, '')}"`).join(', '))
       }
-      const out = await saveHandoff($, name, text)
+      const out = await saveHandoff($, name, text, (facts.plan && facts.plan.path) || '')
       if (!out.path) throw new Error('the handoff file could not be written')
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, at: now, fromDisk: false, kept: false })
+    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, at: now, fromDisk: false, kept: false })
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
-    const lost = saved.latest ? '' : ' It will not survive a restart: the latest copy could not be written.'
+    const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
       // Set before anything awaits: the hold must not lapse before the clear
       H.clearDue = true
@@ -777,8 +824,17 @@ export function planFacts(path, text) {
 async function activePlan($) {
   try {
     const { value } = await $.state.get(PLAN_KEEPER_REF)
-    if (!value || !value.path) return null
-    return planFacts(String(value.path), await $.fs.read(value.path))
+    return await recordedPlan($, value && value.path ? String(value.path) : '')
+  } catch {
+    return null
+  }
+}
+
+// The plan a handoff recorded, as planFacts reads it now; null when the path is
+// empty, the file is gone or it holds no checkbox item
+async function recordedPlan($, path) {
+  try {
+    return path ? planFacts(path, await $.fs.read(path)) : null
   } catch {
     return null
   }
@@ -842,12 +898,15 @@ async function clearAndSend($) {
   const live = liveState($).catch(() => '')
   // Read before /clear takes the goal off and the chat gets a new transcript
   const goal = await activeGoal($)
-  const plan = await activePlan($)
+  // A handoff from disk carries its own plan, not the sender's
+  const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
   const head = continuationHead(plan, goal)
   const headUnsent = goal ? continuationHead(plan, goal, false) : head
   const body = H.text
   const path = H.path
   const fid = H.fid
+  const latest = H.file
+  H.mine = true
   setPhase($, 'clearing chat')
   try {
     await $.command.run({ command: 'clear', args: '' })
@@ -867,7 +926,9 @@ async function clearAndSend($) {
     setPhase($, 'sending handoff')
     await $.prompt.submit({ text, asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
-    await dropLatestHandoff($, fid)
+    await dropLatestHandoff($, fid, latest)
+    // H.file stays until now: a failed send keeps this file the chat's own pick
+    if (H.file === latest) H.file = ''
     // After the handoff: /goal starts Claude working, which needs the handoff read
     if (goal) setGoalAgain($, goal)
   } catch {
@@ -1181,13 +1242,23 @@ async function cardPress($, key) {
 // ---- pruning ------------------------------------------------------------------
 
 // Dated handoffs older than PRUNE_DAYS go, except the newest of each chat still
-// open (a heartbeat in the store). Never throws.
+// open (a heartbeat in the store); used or expired latest files go too. Never throws.
 async function pruneHandoffs($) {
   try {
-    const dir = handoffFile('').replace(/\/$/, '')
+    const dir = handoffDir()
     const [entries, keys] = await Promise.all([$.fs.list(dir), $.store.keys()]) // no folder: list throws
     const live = [S.id, ...keys.filter((k) => k.startsWith('hb:')).map((k) => k.slice(3))]
-    const doomed = pruneNames(entries, now, live).map((n) => `${dir}/${n}`)
+    // A latest file is used when its at is 0
+    const used = []
+    for (const e of entries) {
+      if (!e || e.kind !== 'file' || !latestName(e.name)) continue
+      try {
+        if (!JSON.parse(await $.fs.read(`${dir}/${e.name}`)).at) used.push(e.name)
+      } catch {
+        // unreadable: goes by age only, like any other latest file
+      }
+    }
+    const doomed = pruneNames(entries, now, live, used).map((n) => `${dir}/${n}`)
     for (let i = 0; i < doomed.length; i += 40) {
       const batch = doomed.slice(i, i + 40)
       await $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...batch.map((p) => p.replace(/\//g, '\\'))] : ['rm', '-f', '--', ...batch], { timeoutMs: 20000 })
@@ -1938,6 +2009,7 @@ async function tick($) {
     H.text = ''
     H.path = ''
     H.fid = ''
+    H.file = ''
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
@@ -2097,16 +2169,17 @@ export function register(on, options) {
     // previous chat waits for its "continue" instead, and so does one this chat
     // is about to clear for.
     if (H.text && !H.fromDisk && !H.continuing && !holdsPrompts() && fromUser && !String(e.text || '').trim().startsWith('/')) {
-      const fid = H.fid
+      const { fid, file } = H
       H.text = ''
       H.path = ''
       H.fid = ''
+      H.file = ''
       cancelAutoClear()
       if (P.phase === 'ready') P.phase = ''
       // What the countdown held goes on, after this hook: so after the typed
       // prompt, whose turn the person asked for first
       offHook($, () => releaseIfFree($))
-      await dropLatestHandoff($, fid)
+      await dropLatestHandoff($, fid, file)
       $.ui.invalidate('ui.render')
       // A message typed while the handoff was written is held too: it came
       // first, so this one goes after it
