@@ -188,7 +188,7 @@ const blank = (): Flow => ({
 const isNewFlow = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): boolean =>
   !prev ||
   (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title) ||
-  (!!input.tasks?.length && (prev.ran ? !isShown(prev, list) : prev.isFinished && !prev.skip))
+  (!!input.tasks?.length && isOver(prev) && !(prev.ran && isShown(prev, list)))
 
 // One end of one run: a follow-up that works again ends anew, under a new key
 const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
@@ -291,8 +291,7 @@ type Seg = { fill: number; isMarked: boolean }
 // A run's segment; a waiting task's (no run) is empty
 const segOf = (a: AgentRun | undefined): Seg => {
   if (!a) return { fill: 0, isMarked: false }
-  const steps = a.stepTotal ? Math.min(1, (a.stepDone ?? 0) / a.stepTotal) : 0
-  return { fill: a.status === 'running' ? steps : 1, isMarked: a.status === 'failed' || !!a.unresponsive }
+  return { fill: a.status === 'running' ? (progressOf(a) ?? 0) : 1, isMarked: a.status === 'failed' || !!a.unresponsive }
 }
 
 const segsOf = (r: Row): Seg[] =>
@@ -798,8 +797,9 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
   return true
 }
 
-// The workers of session `id` read now; a worker itself passes '', it has none to read
-const readWorkers = ($: EngineInterface, id: string): Promise<boolean> => (id ? cliIngest($, id).catch(() => false) : Promise.resolve(false))
+// This session's workers read now; a worker has none to read
+const readWorkers = ($: EngineInterface, w: CliWorker, selfId: string): Promise<boolean> =>
+  !w.key && selfId ? cliIngest($, selfId).catch(() => false) : Promise.resolve(false)
 
 // Plan Keeper's published state, read only: the mods share no code
 const PLAN_REF = { plugin: 'plan-keeper', key: 'plan' } as const
@@ -1639,7 +1639,7 @@ export const register: Register = (on, options) => {
         ticks++
         // A worker beats; a parent reads each second while it has workers, else every fifth
         if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
-        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w.key ? '' : selfId)
+        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w, selfId)
         if (awaited && ticks - awaitedSince >= LIST_GIVE_UP_TICKS) awaited = 0
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
@@ -1683,7 +1683,7 @@ export const register: Register = (on, options) => {
       return { result: 'ok' }
     }
     // A worker that ended just now, not read yet, ended before this list
-    if (input.tasks?.length) await readWorkers($, w.key ? '' : selfId)
+    if (input.tasks?.length) await readWorkers($, w, selfId)
     const list = await read($, agents)
     const from = await read($, flow)
     const isTitled = input.title !== undefined && isNewFlow(from, input, list)
@@ -1891,12 +1891,12 @@ export const register: Register = (on, options) => {
       // Nobody will start the waiting tasks now: with no run active the list ends. A
       // worker just started and not read yet is active; an unresponsive one is too. A
       // list with no counted run waits (this may be the plan's approval), unless `finished`.
-      await readWorkers($, w.key ? '' : selfId)
+      await readWorkers($, w, selfId)
       const runs = await read($, agents)
       if (!runs.some(a => a.status === 'running'))
         await update($, flow, f => {
           if (!f?.skip || f.ran) return f
-          const ran = runs.filter(a => !isSkipped(f, a)).map(a => a.id)
+          const ran = countedRuns(f, runs).runs.map(a => a.id)
           return ran.length || f.isFinished ? { ...f, isFinished: true, ran } : f
         })
     }

@@ -68,7 +68,7 @@ async function label($: Engine) {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
   await ui.unmount()
-  return texts.map(t => /^(?:Tasks )?(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
+  return texts.map(t => /^(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
 const count = (s: string, ch: string) => s.split(ch).length - 1

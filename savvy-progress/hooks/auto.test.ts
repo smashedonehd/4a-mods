@@ -49,7 +49,7 @@ async function shown($: Engine) {
   const ui = await drawn($)
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
   await ui.unmount()
-  return texts.map(t => /^(?:Tasks )?(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
+  return texts.map(t => /^(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
 test('auto band: a single run gets a row', async ($, on) => {
