@@ -20,6 +20,7 @@ const TASKS_REF = { plugin: 'plan-keeper', key: 'tasks' }
 const USED_REF = { plugin: 'plan-keeper', key: 'used' }
 const UNMATCHED_REF = { plugin: 'plan-keeper', key: 'unmatched' }
 const PREFS_REF = { plugin: 'plan-keeper', key: 'prefs' }
+const STARTED_REF = { plugin: 'plan-keeper', key: 'started' }
 const PANE = 'plan-keeper'
 const UNMATCHED_MAX = 20 // completed steps that named no item, newest kept
 const BAR = 18 // the band's bar, in cells
@@ -361,12 +362,38 @@ function redraw($) {
 }
 
 // Not kept when $.state refuses: a reload forgets it. Each ref is passed as
-// written, since the validator lists the state a module reads and writes.
-const savePlan = ($) => $.state.set(PLAN_REF, plan).catch(() => {})
+// written, since the validator lists the state a module reads and writes. The
+// plan alone lasts with the transcript: a resume, a fork or a rewind in a new
+// process brings it back (Cache Keeper's handoff reads it), a /clear does not,
+// so startNote saves it again.
+const savePlan = ($) => $.state.set(PLAN_REF, plan, { lasts: 'transcript' }).catch(() => {})
 const saveTasks = ($) => $.state.set(TASKS_REF, tasks).catch(() => {})
 const saveUsed = ($) => $.state.set(USED_REF, [...used]).catch(() => {})
 const saveUnmatched = ($) => $.state.set(UNMATCHED_REF, unmatched).catch(() => {})
 const saveUi = ($) => $.state.set(PREFS_REF, ui).catch(() => {})
+
+// True at the first SessionStart of a process: a resume or a fork there is
+// followed by the engine putting the chat's kept plan back (adoptKept), unlike
+// a switch of chats inside a running process. Told by a value kept WITHOUT
+// lasts (a reload keeps it, a new process and a /clear start without it, so
+// every start sets it again) and by a flag of this module load, for a switch
+// that empties the state as /clear does.
+let seen = false
+async function takeFirst($) {
+  const was = await kept(() => $.state.get(STARTED_REF))
+  await $.state.set(STARTED_REF, true).catch(() => {})
+  const first = !was && !seen
+  seen = true
+  return first
+}
+
+// The engine put a kept plan back (a resume, a fork or a rewind): it is the active one
+async function adoptKept($, value) {
+  await ready($)
+  plan = value && value.path ? { path: slash(value.path), why: String(value.why || 'folder') } : null
+  choices = null
+  await refresh($)
+}
 
 // A chat the session did not start here (/clear, /resume, /branch): the old
 // chat's task list is gone, and with it what that list held
@@ -395,18 +422,28 @@ function ready($) {
   return S.ready || (S.ready = init($))
 }
 
-async function init($) {
+// The chat's folder and id: read again at every start, as a /resume or a
+// /branch moves the session to another chat. `e` is the SessionStart event.
+async function chatIds($, e) {
   try {
-    S.home = slash((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '')
-    S.cwd = slash(await $.session.cwd())
+    S.cwd = slash((e && e.cwd) || (await $.session.cwd()))
   } catch {
     // no folder: no plan is picked by folder
   }
   try {
-    S.sid = String((await $.session.id()) || '')
+    S.sid = String((e && e.session_id) || (await $.session.id()) || '')
   } catch {
     // no id: a generated plan's name goes without it
   }
+}
+
+async function init($) {
+  try {
+    S.home = slash((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '')
+  } catch {
+    // no home: no generated plans
+  }
+  await chatIds($)
   const [p, t, u, m, v] = await Promise.all([
     kept(() => $.state.get(PLAN_REF)),
     kept(() => $.state.get(TASKS_REF)),
@@ -499,7 +536,12 @@ export function generatedText(steps, { cwd, session, replaces }) {
 // observe ticked the old plan with the old list before this list replaced it.
 async function maybeGenerate($, e, prev) {
   if (!Array.isArray(e.items) || ui.off) return false
-  const gen = !!plan && isGenerated(plan.path)
+  let gen = !!plan && isGenerated(plan.path)
+  // A generated plan whose file is gone (restored by a resume, say) is no plan
+  if (gen && (await readOr($, plan.path)) === null) {
+    await dropPlan($, false, { ticked: true })
+    gen = false
+  }
   if (plan && !gen) {
     // A plan with items stays the plan; one without (a plan mode plan in
     // prose) or one that cannot be read any more is replaced
@@ -700,8 +742,9 @@ const WHY = {
 }
 
 // The note a fresh or cleared chat starts with, or null with nothing open
-async function startNote($, source) {
+async function startNote($, source, e) {
   await ready($)
+  await chatIds($, e)
   if (source === 'clear') {
     // What the old chat completed ticks before its list goes
     await tick($)
@@ -715,6 +758,8 @@ async function startNote($, source) {
     else if (plan) await dropPlan($, false)
     if (plan) text = await readOr($, plan.path)
   }
+  // /clear empties what lasts with the transcript: the plan goes in again
+  if (source === 'clear') await savePlan($)
   await refresh($, text === null ? undefined : text)
   const o = text !== null && openItems(text)
   if (!o) return null
@@ -1086,6 +1131,18 @@ export function register(on, options) {
     }
   })
 
+  // The engine bringing a kept plan back, ahead of session.start in a new
+  // process; the plan's own writes are the module's, and already known
+  on('state.set', { plugin: 'plan-keeper', key: 'plan' }, async ($, e, next) => {
+    const r = await next(e)
+    try {
+      if (next.origin && next.origin.plugin === 'engine') await adoptKept($, e.value)
+    } catch {
+      // the plan stays as it was
+    }
+    return r
+  })
+
   // The task list ended with plan items open: Claude reads that once, with the
   // results of the batch that ended it
   on('classic.PostToolBatch', async ($, e, next) => {
@@ -1102,25 +1159,31 @@ export function register(on, options) {
 
   // A fresh chat, or one /clear emptied: the open items go in with it
   on('classic.SessionStart', { source: ['startup', 'clear'] }, async ($, e, next) => {
+    await takeFirst($)
     const r = await next(e)
     let note = null
     try {
-      note = await startNote($, e.source)
+      note = await startNote($, e.source, e)
     } catch {
       // no note: the chat starts as it would
     }
     return note ? { ...r, additionalContext: [...((r && r.additionalContext) || []), note] } : r
   })
 
-  // /resume and /branch go on in this process with another chat: its plan is
-  // not known, so none is active until it writes or names one
+  // A new process that resumes or forks a chat: its kept plan is put back by
+  // the engine after this event and before session.start, so the plan is
+  // neither read nor let go here. /resume and /branch inside a running process
+  // go on with another chat: its plan is not known, so none is active until it
+  // writes or names one.
   on('classic.SessionStart', { source: ['resume', 'fork'] }, async ($, e, next) => {
+    const first = await takeFirst($)
     try {
       await ready($)
+      await chatIds($, e)
       // The list goes first, so letting the plan go ticks nothing
       await forgetTasks($)
       ui = { ...ui, hidden: false }
-      await dropPlan($, false)
+      if (!first) await dropPlan($, false)
     } catch {
       // kept as it was
     }

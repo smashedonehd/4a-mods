@@ -60,6 +60,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const hs = []
   register((name, a, b) => hs.push({ name, filter: b ? a : null, fn: b || a }), options)
   const toasts = []
+  const sets = [] // every $.state.set: its key and options
   const panes = new Set()
   let draws = 0
   const $ = {
@@ -72,7 +73,10 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
         if (refuse.includes(ref.key)) throw new Error('refused ' + ref.key)
         return Promise.resolve({ value: state.get(ref.key) })
       },
-      set: async (ref, v) => void state.set(ref.key, JSON.parse(JSON.stringify(v))),
+      set: async (ref, v, opts) => {
+        sets.push({ key: ref.key, opts })
+        state.set(ref.key, JSON.parse(JSON.stringify(v)))
+      },
     },
     ui: {
       toast: (t) => void toasts.push(t),
@@ -86,9 +90,11 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   }
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   // below: what next(e) resolves to
-  const fire = async (name, e, below = {}) => {
+  const fire = async (name, e, below = {}, origin) => {
     let out
-    for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, async () => below)
+    const nx = async () => below
+    if (origin) nx.origin = origin
+    for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, nx)
     return out
   }
   await fire('session.start', { cwd, surface: 'desktop', isInteractive: true })
@@ -96,6 +102,12 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   return {
     toasts,
     state,
+    sets,
+    // The engine putting a kept value back (a resume, a fork, a rewind)
+    restore: async (key, value) => {
+      state.set(key, JSON.parse(JSON.stringify(value)))
+      await fire('state.set', { plugin: 'plan-keeper', key, value }, {}, { plugin: 'engine', tier: 'core' })
+    },
     start: async (source = 'startup') => {
       const r = await fire('classic.SessionStart', { source }, { additionalContext: ['other'] })
       return r.additionalContext.length > 1 ? r.additionalContext[1] : undefined
@@ -117,6 +129,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     draws: () => draws,
     ui: $.ui,
     render: (e, below) => fire('ui.render', e, below),
+    fire,
     turnEnd: (agentId) => fire('turn.complete', { turnId: 't', answer: '', durationMs: 1, isAborted: false, reason: 'answer', ...(agentId && { agentId }) }),
   }
 }
@@ -1062,6 +1075,168 @@ test('/resume with a plan tracked ticks nothing: the list of the chat left is go
   await s.start('resume')
   assert.deepEqual(disk.writes, [])
   assert.equal(s.state.get('plan'), null)
+})
+
+test('the plan is kept with the transcript, and written again when /clear empties it', async () => {
+  const s = await boot(small())
+  await s.start()
+  const plans = () => s.sets.filter((x) => x.key === 'plan')
+  assert.ok(plans().length && plans().every((x) => x.opts && x.opts.lasts === 'transcript'), 'every write of the plan lasts')
+  s.sets.length = 0
+  await s.start('clear')
+  assert.equal(plans().length, 1, 'the cleared chat saves the plan once more')
+  assert.equal(plans()[0].opts.lasts, 'transcript')
+  assert.match(s.state.get('plan').path, /s\.md$/)
+})
+
+test('new process + restored value: the plan is active and stays in state for the next handoff', async () => {
+  for (const [source, restoredFirst] of [['resume', false], ['fork', false], ['resume', true]]) {
+    const disk = small()
+    const s = await boot(disk)
+    const kept = { path: PLANS + '/s.md', why: 'named' }
+    // The engine puts the value back after SessionStart (restoredFirst: before it, should the order differ):
+    // the start neither lets the plan go nor writes one
+    if (restoredFirst) await s.restore('plan', kept)
+    s.sets.length = 0
+    await s.start(source)
+    assert.ok(!s.sets.some((x) => x.key === 'plan'), source + ': the start writes no plan')
+    if (!restoredFirst) await s.restore('plan', kept)
+    assert.deepEqual(s.state.get('plan'), kept, source + ': PLAN_REF holds the restored plan')
+    assert.match(flat(await s.band()), /0\/3/, source + ': the band shows it')
+    assert.match(flat(await s.pane()), /s\.md/)
+    assert.deepEqual(s.state.get('tasks'), [], 'the old task list is forgotten')
+    // A tick goes to that plan
+    await s.call('TodoWrite', done('Write the README'))
+    await s.call('Bash', { command: 'cd x && gh pr merge 5 --merge' })
+    assert.match(disk.text(PLANS + '/s.md'), /\[x\] Write the README/)
+  }
+})
+
+test('a switch to another chat inside the same process leaves the old chat\'s plan inactive', async () => {
+  const s = await boot(small())
+  await s.start()
+  assert.match(s.state.get('plan').path, /s\.md$/)
+  await s.start('resume')
+  assert.equal(s.state.get('plan'), null, 'not in PLAN_REF')
+  assert.match(flat(await s.pane()), /No plan is active in this chat/)
+  await s.start('fork')
+  assert.equal(s.state.get('plan'), null)
+  // A kept plan the engine brings for the chat switched to is its own
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  assert.match(flat(await s.band()), /0\/3/)
+})
+
+test('the chat\'s id and folder are read again at each start', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 'old-chat' })
+  await s.start()
+  await s.fire('classic.SessionStart', { source: 'resume', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  const path = disk.writes.find((p) => /plans\/other-/.test(k(p)))
+  assert.ok(path, 'the plan goes under the new folder')
+  assert.match(path, /newchat9\.md$/)
+})
+
+test('a /clear names the new chat\'s plan after the cleared chat, not the one before', async () => {
+  const d = makeFs({})
+  const s = await boot(d, { sid: 'old-chat' })
+  await s.start()
+  await s.fire('classic.SessionStart', { source: 'clear', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  assert.match(d.writes[0] || '', /plans\/other-.*newchat9\.md$/)
+})
+
+test('only the engine restores the plan: another plugin\'s write or the module\'s own changes nothing', async () => {
+  const s = await boot(small())
+  await s.start()
+  await s.fire('state.set', { plugin: 'plan-keeper', key: 'plan', value: null }, {}, { plugin: 'plan-keeper', tier: 'user' })
+  assert.match(flat(await s.band()), /0\/3/)
+})
+
+test('a restored plan replaces the active one, a null restore lets it go, and the band follows', async () => {
+  const d = makeFs({ [PLANS + '/s.md']: SMALL, [PLANS + '/t.md']: '- [ ] Only\n', [CWD + '/src/x.js']: '' })
+  const s = await boot(d)
+  await s.start()
+  await s.band()
+  await s.restore('plan', { path: PLANS + '/t.md', why: 'named' })
+  assert.match(flat(await s.band()), /0\/1/)
+  await s.restore('plan', null)
+  assert.equal(await s.band(), null)
+})
+
+test('a reload keeps the chat: a switch to another chat after it leaves no plan active', async () => {
+  const disk = small()
+  const state = new Map()
+  const s = await boot(disk, { state })
+  await s.start()
+  assert.match(s.state.get('plan').path, /s\.md$/)
+  const again = await boot(disk, { state })
+  await again.start('resume')
+  assert.equal(again.state.get('plan'), null)
+  assert.match(flat(await again.pane()), /No plan is active in this chat/)
+  // The marker is not kept with the transcript: a new process must start without it
+  assert.ok(s.sets.some((x) => x.key === 'started' && !x.opts), 'started is written without lasts')
+})
+
+test('a restored generated plan whose file is gone does not block the next plan', async () => {
+  const state = new Map()
+  const first = makeFs({})
+  const s = await boot(first, { state })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  const gone = s.state.get('plan').path
+  const empty = makeFs({})
+  const t = await boot(empty, { state })
+  await t.call(UP, { items: items('X one', 'Y two', 'Z three'), scope: 'first_task' })
+  const path = genPath(empty)
+  assert.ok(path && k(path) !== k(gone), 'a new plan is written')
+  assert.equal(t.state.get('plan').path, path)
+})
+
+test('a switch that empties the state like /clear leaves the old plan inactive and unticked', async () => {
+  const d = small()
+  const s = await boot(d)
+  await s.start()
+  s.state.clear()
+  await s.start('resume')
+  await s.call('TodoWrite', done('Write the README'))
+  await s.turnEnd()
+  assert.match(flat(await s.pane()), /No plan is active/)
+  assert.deepEqual(d.writes, [])
+})
+
+test('/clear sets the started marker again, so a later switch drops the plan', async () => {
+  const s = await boot(small())
+  await s.start()
+  s.state.clear()
+  await s.start('clear')
+  assert.equal(s.state.get('started'), true)
+  await (await boot(small(), { state: s.state })).start('resume')
+  assert.equal(s.state.get('plan'), null)
+})
+
+test('a resume or fork start sets the started marker', async () => {
+  for (const source of ['resume', 'fork']) {
+    const s = await boot(small())
+    await s.start(source)
+    assert.equal(s.state.get('started'), true, source)
+  }
+})
+
+test('a resumed process, then a switch inside it, drops the restored plan', async () => {
+  const s = await boot(small())
+  await s.start('resume')
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  await s.start('resume')
+  assert.equal(s.state.get('plan'), null)
+})
+
+test('a gone generated plan: a continuation list writes a new one', async () => {
+  const d = makeFs({})
+  const s = await boot(d)
+  await s.start('resume')
+  await s.restore('plan', { path: HOME + '/.claude/mods-data/plan-keeper/plans/app-x/g.md', why: 'generated' })
+  await s.call(UP, { items: items('X one', 'Y two', 'Z three'), scope: 'continuation' })
+  assert.equal(d.writes.length, 1)
 })
 
 // ---- plans written from the task list

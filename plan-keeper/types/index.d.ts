@@ -1,17 +1,20 @@
-// Plan Keeper's session state, kept across a /reload-plugins: the active plan
-// file and why it is the active one, the session's task list as the task-list
-// tools last left it, the completed steps already held against the plan, the
-// completed steps that named no single item of it, and what the person chose
-// for this chat (the band hidden, tracking stopped) with the last tick's time
-// and the finished task list the closing note last went out for.
+// Plan Keeper's session state, kept across a /reload-plugins (the active plan
+// also lasts with the transcript: a resume or a fork brings it back, a /clear
+// does not): the active plan file and why it is the active one, the session's
+// task list as the task-list tools last left it, the completed steps already
+// held against the plan, the completed steps that named no single item of it,
+// and what the person chose for this chat (the band hidden, tracking stopped)
+// with the last tick's time and the finished task list the closing note last
+// went out for.
 export type PlanKeeperPlan = { path: string; why: 'named' | 'written' | 'folder' | 'generated' | 'handoff' } | null
 export type PlanKeeperTasks = { id?: string; text: string; status: string }[]
+export type PlanKeeperStarted = boolean // set at every SessionStart, never kept with the transcript
 export type PlanKeeperUsed = string[]
 export type PlanKeeperUnmatched = string[]
 export type PlanKeeperPrefs = { hidden: boolean; off: boolean; tickedAt: number; noted: string }
 
 declare module 'claude-code' {
   interface PluginState {
-    'plan-keeper': { plan: PlanKeeperPlan; tasks: PlanKeeperTasks; used: PlanKeeperUsed; unmatched: PlanKeeperUnmatched; prefs: PlanKeeperPrefs }
+    'plan-keeper': { plan: PlanKeeperPlan; tasks: PlanKeeperTasks; used: PlanKeeperUsed; unmatched: PlanKeeperUnmatched; prefs: PlanKeeperPrefs; started: PlanKeeperStarted }
   }
 }
