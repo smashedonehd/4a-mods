@@ -375,12 +375,16 @@ const saveUi = ($) => $.state.set(PREFS_REF, ui).catch(() => {})
 // True at the first SessionStart of a process: a resume or a fork there is
 // followed by the engine putting the chat's kept plan back (adoptKept), unlike
 // a switch of chats inside a running process. Told by a value kept WITHOUT
-// lasts: a reload keeps it, a new process and a /clear start without it, so
-// every start sets it again.
+// lasts (a reload keeps it, a new process and a /clear start without it, so
+// every start sets it again) and by a flag of this module load, for a switch
+// that empties the state as /clear does.
+let seen = false
 async function takeFirst($) {
   const was = await kept(() => $.state.get(STARTED_REF))
   await $.state.set(STARTED_REF, true).catch(() => {})
-  return !was
+  const first = !was && !seen
+  seen = true
+  return first
 }
 
 // The engine put a kept plan back (a resume, a fork or a rewind): it is the active one

@@ -1192,6 +1192,53 @@ test('a restored generated plan whose file is gone does not block the next plan'
   assert.equal(t.state.get('plan').path, path)
 })
 
+test('a switch that empties the state like /clear leaves the old plan inactive and unticked', async () => {
+  const d = small()
+  const s = await boot(d)
+  await s.start()
+  s.state.clear()
+  await s.start('resume')
+  await s.call('TodoWrite', done('Write the README'))
+  await s.turnEnd()
+  assert.match(flat(await s.pane()), /No plan is active/)
+  assert.deepEqual(d.writes, [])
+})
+
+test('/clear sets the started marker again, so a later switch drops the plan', async () => {
+  const s = await boot(small())
+  await s.start()
+  s.state.clear()
+  await s.start('clear')
+  assert.equal(s.state.get('started'), true)
+  await (await boot(small(), { state: s.state })).start('resume')
+  assert.equal(s.state.get('plan'), null)
+})
+
+test('a resume or fork start sets the started marker', async () => {
+  for (const source of ['resume', 'fork']) {
+    const s = await boot(small())
+    await s.start(source)
+    assert.equal(s.state.get('started'), true, source)
+  }
+})
+
+test('a resumed process, then a switch inside it, drops the restored plan', async () => {
+  const s = await boot(small())
+  await s.start('resume')
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  await s.start('resume')
+  assert.equal(s.state.get('plan'), null)
+})
+
+test('a gone generated plan: a continuation list writes a new one', async () => {
+  const d = makeFs({})
+  const s = await boot(d)
+  await s.start('resume')
+  await s.restore('plan', { path: HOME + '/.claude/mods-data/plan-keeper/plans/app-x/g.md', why: 'generated' })
+  await s.call(UP, { items: items('X one', 'Y two', 'Z three'), scope: 'continuation' })
+  assert.equal(d.writes.length, 1)
+})
+
 // ---- plans written from the task list
 
 const { djb2, slugOf, planRowSvg } = await import('../hooks/register.mjs?helpers')
