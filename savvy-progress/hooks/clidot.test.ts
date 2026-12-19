@@ -138,31 +138,31 @@ test('clidot: a prompt not typed by the user, a meta prompt and a slash command 
   for (const e of entered) expect(e.context ?? []).toEqual([])
 })
 
-test('clidot: /cli-workers is registered, and flips the flag and the status both ways, with a toast', async ($, on) => {
+test('clidot: /cli-workers is registered, and flips the flag both ways, with a toast and no status line', async ($, on) => {
   const { commands, flag, status, toasts } = session(on, 'P')
   await $.session.start(start as never)
   expect(commands).toContain('cli-workers')
-  expect(status).toEqual([])
   await cliWorkers($)
   expect(flag.isOn).toBe(true)
   await cliWorkers($)
   expect(flag.isOn).toBe(false)
-  expect(status).toEqual(['● CLI workers', undefined])
+  expect(status).toEqual([undefined])
   expect(toasts).toEqual(['CLI workers on.', 'CLI workers off.'])
 })
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`clidot: ${surface}: the pane button flips the flag and the status both ways`, async ($, on) => {
+  test(`clidot: ${surface}: the pane badge flips the flag both ways, lit while on`, async ($, on) => {
     const { flag, status } = session(on, 'P')
     await $.session.start(start as never)
     const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
-    expect((await ui.find({ key: 'cli' } as never))?.props.label).toBe('○ CLI')
+    await expectBadge(ui as never, false)
     await ui.press({ key: 'cli' } as never)
     expect(flag.isOn).toBe(true)
-    expect((await ui.find({ key: 'cli' } as never))?.props.label).toBe('● CLI')
+    await expectBadge(ui as never, true)
     await ui.press({ key: 'cli' } as never)
     expect(flag.isOn).toBe(false)
-    expect(status).toEqual(['● CLI workers', undefined])
+    await expectBadge(ui as never, false)
+    expect(status).toEqual([undefined])
     // The compact toggle beside it still works
     expect(await ui.find({ key: 'compact' } as never)).toBeDefined()
     await ui.unmount()
@@ -186,23 +186,26 @@ test('clidot: the flag survives the /clear hook', async ($, on) => {
   await cliWorkers($)
   await cleared($)
   expect(flag.isOn).toBe(true)
-  expect(status.at(-1)).toBe('● CLI workers')
+  expect(status).toEqual([undefined])
   await submit($, {})
   expect(entered[0]?.context?.length).toBe(1)
 })
 
-// The engine may hand the new session its state anew: the status line must not stay lit then
-test('clidot: a /clear that finds the flag off clears the status line', async ($, on) => {
+// The status line an older version lit outlives a reload: the start clears it, once
+test('clidot: a session start clears the old status line once, a /clear leaves it be', async ($, on) => {
   const { status } = session(on, 'P')
   await $.session.start(start as never)
   await cleared($)
   expect(status).toEqual([undefined])
 })
 
-test('clidot: a session start with the flag already on lights the status again', async ($, on) => {
+test('clidot: a session start with the flag already on lights the badge, not a status line', async ($, on) => {
   const { status, store } = session(on, 'P', {}, true)
   await $.session.start(start as never)
-  expect(status).toEqual(['● CLI workers'])
+  expect(status).toEqual([undefined])
+  const foot = await $.ui.mount({ ...FOOT, surface: 'desktop' })
+  await expectBadge(foot as never, true)
+  await foot.unmount()
   // Turned on before the store kept it: the next /clear must find it
   expect(store.has('mode/P')).toBe(true)
 })
@@ -210,30 +213,39 @@ test('clidot: a session start with the flag already on lights the status again',
 // ---- the footer ----
 
 const FOOT = { plugin: PLUGIN, component: 'SessionMode', props: { modes: [] } } as const
-const labelOf = async (ui: { find: (q: never) => Promise<{ props: Record<string, unknown> } | undefined> }) => (await ui.find({ key: 'cli' } as never))?.props.label
+const ON = 'CLI workers on.'
+const OFF = 'CLI workers off.'
+type Found = { find: (q: never) => Promise<{ props: Record<string, unknown> } | undefined> }
+const labelOf = async (ui: Found) => (await ui.find({ key: 'cli' } as never))?.props.label
+// `>_` in either state: lit (the accent, bold) while on, dim while off, and the name says which
+async function expectBadge(ui: Found, isOn: boolean) {
+  expect((await ui.find({ key: 'cli' } as never))?.props).toMatchObject({ label: isOn ? ON : OFF, dimColor: !isOn })
+  const badge = (await ui.find({ type: 'Text', text: /^>_$/ } as never))?.props
+  expect(badge?.color).toBe(isOn ? '#8f8cf4' : undefined)
+  expect(Boolean(badge?.bold)).toBe(isOn)
+}
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`clidot: ${surface}: the footer dot and the pane button follow one flag, whichever is pressed`, async ($, on) => {
+  test(`clidot: ${surface}: the footer badge and the pane badge follow one flag, whichever is pressed`, async ($, on) => {
     const { flag, status } = session(on, 'P')
     await $.session.start(start as never)
     const foot = await $.ui.mount({ ...FOOT, surface })
     const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
-    expect((await foot.find({ key: 'cli' }))?.props).toMatchObject({ label: '○ CLI', dimColor: true })
+    await expectBadge(foot as never, false)
     await foot.press({ key: 'cli' })
     expect(flag.isOn).toBe(true)
-    expect((await foot.find({ key: 'cli' }))?.props).toMatchObject({ label: '● CLI', dimColor: false })
-    expect((await foot.find({ type: 'Text', text: /^●$/ }))?.props.color).toBe('#8f8cf4')
-    expect(await labelOf(ui as never)).toBe('● CLI')
+    await expectBadge(foot as never, true)
+    await expectBadge(ui as never, true)
     await ui.press({ key: 'cli' } as never)
-    expect(await labelOf(foot as never)).toBe('○ CLI')
+    await expectBadge(foot as never, false)
     await cliWorkers($)
-    expect(await labelOf(foot as never)).toBe('● CLI')
-    expect(status).toEqual(['● CLI workers', undefined, '● CLI workers'])
+    await expectBadge(foot as never, true)
+    expect(status).toEqual([undefined])
     await Promise.all([foot.unmount(), ui.unmount()])
   })
 }
 
-test('clidot: a narrow terminal draws the dot alone, the desktop never does', async ($, on) => {
+test('clidot: the footer draws `>_` alone at any width', async ($, on) => {
   session(on, 'P')
   await $.session.start(start as never)
   const text = async (surface: 'terminal' | 'desktop', columns: number) => {
@@ -242,9 +254,7 @@ test('clidot: a narrow terminal draws the dot alone, the desktop never does', as
     await ui.unmount()
     return button?.text
   }
-  expect(await text('terminal', 79)).toBe('○')
-  expect(await text('terminal', 80)).toBe('○ CLI')
-  expect(await text('desktop', 60)).toBe('○ CLI')
+  for (const [surface, columns] of [['terminal', 40], ['terminal', 80], ['desktop', 60]] as const) expect(await text(surface, columns)).toBe('>_')
 })
 
 // The other two mods, as they draw in the footer: an inline plugin closes over nothing, so each is a copy of the shared rule
@@ -307,8 +317,8 @@ for (const [outer, inner] of CHAINS) {
 
 // ---- the flag past a /clear or a reload ----
 
-test('clidot: on, then a /clear that drops the state: still on, in the footer, the status and the brief', async ($, on) => {
-  const { flag, status, entered, clear, store } = session(on, 'P')
+test('clidot: on, then a /clear that drops the state: still on, in the footer and the brief', async ($, on) => {
+  const { flag, entered, clear, store } = session(on, 'P')
   await $.session.start(start as never)
   const foot = await $.ui.mount({ ...FOOT, surface: 'desktop' })
   await foot.press({ key: 'cli' })
@@ -316,8 +326,7 @@ test('clidot: on, then a /clear that drops the state: still on, in the footer, t
   for (let i = 0; i < 2; i++) {
     await clear($)
     expect(flag.isOn).toBe(true)
-    expect(status.at(-1)).toBe('● CLI workers')
-    expect(await labelOf(foot as never)).toBe('● CLI')
+    expect(await labelOf(foot as never)).toBe(ON)
   }
   await submit($, {})
   expect(entered[0]?.context?.length).toBe(1)
@@ -332,7 +341,7 @@ test('clidot: turned off again, a /clear leaves it off', async ($, on) => {
   expect(store.has('mode/P')).toBe(false)
   await clear($)
   expect(flag.isOn).toBe(false)
-  expect(status.at(-1)).toBeUndefined()
+  expect(status).toEqual([undefined])
   await submit($, {})
   expect(entered[0]?.context ?? []).toEqual([])
 })
@@ -348,9 +357,9 @@ for (const [name, id, env, entries, isOn] of [
   test(`clidot: ${name} ${isOn ? 'finds' : 'does not get'} the kept flag`, async ($, on) => {
     const { status } = session(on, id, env, false, entries)
     await $.session.start(start as never)
-    expect(status).toEqual(isOn ? ['● CLI workers'] : [])
+    expect(status).toEqual([undefined])
     const foot = await $.ui.mount({ ...FOOT, surface: 'desktop' })
-    expect(await labelOf(foot as never)).toBe(isOn ? '● CLI' : '○ CLI')
+    expect(await labelOf(foot as never)).toBe(isOn ? ON : OFF)
     await foot.unmount()
   })
 

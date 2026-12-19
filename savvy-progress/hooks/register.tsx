@@ -95,7 +95,7 @@ const STRINGS = {
     isPlanned: 'planned',
     opened: 'Agents panel opened.',
     closed: 'Agents panel closed.',
-    cli: { status: '● CLI workers', on: 'CLI workers on.', off: 'CLI workers off.' },
+    cli: { on: 'CLI workers on.', off: 'CLI workers off.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -125,7 +125,7 @@ const STRINGS = {
     isPlanned: 'запланирована',
     opened: 'Панель агентов открыта.',
     closed: 'Панель агентов закрыта.',
-    cli: { status: '● CLI-воркеры', on: 'CLI-воркеры включены.', off: 'CLI-воркеры выключены.' },
+    cli: { on: 'CLI-воркеры включены.', off: 'CLI-воркеры выключены.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -155,7 +155,7 @@ const STRINGS = {
     isPlanned: 'מתוכנן',
     opened: 'חלונית הסוכנים נפתחה.',
     closed: 'חלונית הסוכנים נסגרה.',
-    cli: { status: '● עובדי CLI', on: 'עובדי CLI הופעלו.', off: 'עובדי CLI כובו.' },
+    cli: { on: 'עובדי CLI הופעלו.', off: 'עובדי CLI כובו.' },
     ctx: 'הקשר',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
     effort: { low: 'נמוך', medium: 'בינוני', high: 'גבוה', xhigh: 'גבוה מאוד', max: 'מקסימלי' },
@@ -1533,7 +1533,6 @@ async function togglePane($: EngineInterface): Promise<boolean> {
 // Flips CLI workers mode for the footer and pane buttons and /cli-workers; true when it ends up on.
 async function flipCli($: EngineInterface, selfId: string): Promise<boolean> {
   const isOn = await update($, cliMode, v => !v)
-  await $.ui.status(isOn ? tr().cli.status : undefined)
   await keepCli($, selfId, isOn)
   return isOn
 }
@@ -1700,8 +1699,9 @@ export const register: Register = (on, options) => {
         await update($, now, () => at)
       })()
     })
-    // A reload keeps the state but not the status line
-    if (await restoreCli($, selfId)) await $.ui.status(tr().cli.status)
+    await restoreCli($, selfId)
+    // An older version may have left its status line lit
+    await $.ui.status(undefined)
     return started
   })
 
@@ -1847,7 +1847,7 @@ export const register: Register = (on, options) => {
     for (const info of await listedAgents($)) {
       if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '')
     }
-    await $.ui.status((await restoreCli($, selfId)) ? tr().cli.status : undefined)
+    await restoreCli($, selfId)
     return next(e)
   })
 
@@ -1997,11 +1997,16 @@ export const register: Register = (on, options) => {
         onPress={() => update($, panel, prev => ({ ...prev, isCompact: !prev.isCompact }))}
       />
     )
+    const isCli = await read($, cliMode)
     // One row, so the desktop grid's row count stays as it was
     const controls = (
       <Box key="controls" flexDirection="row" gap={1}>
         {toggleCompact}
-        <Button key="cli" label={(await read($, cliMode)) ? '● CLI' : '○ CLI'} plain onPress={() => flipCli($, selfId)} />
+        <Button key="cli" label={isCli ? s.cli.on : s.cli.off} plain dimColor={!isCli} onPress={() => flipCli($, selfId)}>
+          <Text color={isCli ? ACCENT : undefined} bold={isCli} dimColor={!isCli}>
+            {'>_'}
+          </Text>
+        </Button>
       </Box>
     )
     const toggleDone = (
@@ -2185,18 +2190,14 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const [drawn, isOn] = await Promise.all([next(e), read($, cliMode)])
-    const dot = isOn ? '●' : '○'
-    // shortcut: the slot reports no width of its own, so a terminal under 80 columns gets the dot alone; use the slot's width once it has one
-    const isNarrow = e.surface === 'terminal' && (e.viewport?.columns ?? 80) < 80
     return (
       <Box key="footer" gap={1}>
         {footerRow(
           drawn,
-          <Button key="cli" label={`${dot} CLI`} dimColor={!isOn} onPress={() => flipCli($, selfId)}>
-            <Text color={isOn ? ACCENT : undefined} dimColor={!isOn}>
-              {dot}
+          <Button key="cli" label={isOn ? tr().cli.on : tr().cli.off} dimColor={!isOn} onPress={() => flipCli($, selfId)}>
+            <Text color={isOn ? ACCENT : undefined} bold={isOn} dimColor={!isOn}>
+              {'>_'}
             </Text>
-            {isNarrow ? '' : ' CLI'}
           </Button>,
         )}
       </Box>

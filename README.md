@@ -64,7 +64,7 @@ Prices come from the Claude API price list. On a subscription plan they show up 
 
 Every skill, plugin and MCP server that is on takes context in every turn, whether Claude uses it or not. Toggles shows what each one costs and switches it from one pane.
 
-- **`/toggles`**, or the `⚙ Toggles` button beside the mode hint, opens the pane. It has five tabs: Profiles, Plugins, Skills, MCP and Mods. With Savvy Progress and Prompt Translate installed the footer reads `● CLI`, `⚙ Toggles`, `🌐 EN`, whatever order the mods load in (0.7.0).
+- **`/toggles`**, or the `⚙ Toggles` button beside the mode hint, opens the pane. It has five tabs: Profiles, Plugins, Skills, MCP and Mods. With Savvy Progress and Prompt Translate installed the footer reads `>_`, `⚙ Toggles`, `🌐 EN`, whatever order the mods load in (0.7.0).
 - **The bar** at the top shows how many tokens of the tab are in every turn, one coloured segment per source, counted the way `/context` counts this chat. A `~` marks an estimate from the files where the chat has no count yet.
 - **Your own skills** get a four-way switch: On lists the skill with its description, Name lists it by name alone, User hides it from Claude but keeps `/name` for you, and Off hides it from both. A plugin's skills switch with their plugin, and their row leads to it. A warning shows when skills don't fit the listing budget.
 - **Plugins and MCP servers** switch On or Off. Point at a row to see what it adds. MCP switches apply to the current project, as `/mcp` switches them; reconnect with `/mcp`.
