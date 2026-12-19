@@ -23,7 +23,7 @@
     {
       "name": "prompt-translate",
       "source": "./prompt-translate",
-      "description": "An EN button above the prompt (or /translate) that has Haiku translate your draft into English in place, without sending it"
+      "description": "An EN button by the prompt (or /translate) that has Haiku translate your draft into English in place, without sending it"
     },
     {
       "name": "savvy-progress",
