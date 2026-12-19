@@ -1710,7 +1710,8 @@ test('a removal leaves the file clean, is toasted with the undo, and is kept in 
   assert.match(s.toasts.at(-1), /removed "Verify the fix" from .*\/plan-keeper undo/)
   assert.deepEqual(s.state.get('removed'), [{ path, items: ['Verify the fix'], said: false }])
   assert.deepEqual(s.sets.findLast((x) => x.key === 'removed').opts, { lasts: 'transcript' })
-  // /clear empties what lasts with the transcript: it goes in again
+  // /clear empties what lasts with the transcript: it goes in again, said or not
+  await s.batch()
   const n = s.sets.length
   s.state.delete('removed')
   await s.start('clear')
@@ -1818,7 +1819,7 @@ test('a removal rides along with the open items of both notes', async () => {
 
 test('an undone removal is never said', async () => {
   const { s } = await dropped()
-  await s.cmd('undo')
+  assert.match(await s.cmd('undo'), /back as open/)
   assert.doesNotMatch((await s.batch()) || '', /removed from the plan/)
   assert.doesNotMatch((await s.start('clear')) || '', /removed from the plan/)
 })
