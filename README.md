@@ -10,6 +10,7 @@ Claude Code mods by 4AM. Mods are plugins that run inside Claude Code: they can 
 | [Plan Keeper](#plan-keeper) | `/plan-keeper` | Writes a plan from a task list of three or more steps, ticks a plan file's checkbox items once the task-list step of the same text is done, shows the plan's progress above the prompt and in a pane, and tells Claude when a task list ends with plan items open |
 | [Savvy Progress](#savvy-progress) | `/agents-info` | A live panel of every subagent: model, effort, progress, context, estimated cost and time. By johnnyvizz |
 | [Filetree](#filetree) | `/filetree` | An IDE-style file tree pane: the files Claude reads, writes and commits, with git status, diffs, search, previews and guarded paths. By Kurt Buhler |
+| [CLI Agents](#cli-agents) | `/cli-agents` | Shows a terminal `claude` worker (Code Mode included) like a subagent: its transcript in a pane and a box to message it. Needs Savvy Progress |
 | [Connector Trim](#connector-trim) | `/connector-trim` | Shortens big JSON results of MCP connectors by code before Claude reads them and saves the full result to a file; redacts nothing, and calls a helper model only if you turn it on |
 
 ## Requirements
@@ -31,11 +32,12 @@ claude plugin install prompt-translate@4a-mods
 claude plugin install savvy-progress@4a-mods
 claude plugin install filetree@4a-mods
 claude plugin install connector-trim@4a-mods
+claude plugin install cli-agents@4a-mods
 ```
 
 Then open a new chat. A mod loads when a chat starts, and `/reload-plugins` does not reload it.
 
-**Update:** run `claude plugin marketplace update 4a-mods`, then `claude plugin update <mod>@4a-mods` for each mod you have (`cache-keeper`, `plugin-toggles`, `plan-keeper`, `prompt-translate`, `connector-trim`), then open a new chat.
+**Update:** run `claude plugin marketplace update 4a-mods`, then `claude plugin update <mod>@4a-mods` for each mod you have (`cache-keeper`, `plugin-toggles`, `plan-keeper`, `prompt-translate`, `connector-trim`, `savvy-progress`, `cli-agents`), then open a new chat.
 
 **Remove:** `claude plugin uninstall <mod>@4a-mods`, for example `claude plugin uninstall connector-trim@4a-mods`.
 
@@ -99,7 +101,7 @@ Not checked in a running app: the tests drive the module against a fake host, an
 
 ## Savvy Progress
 
-By [johnnyvizz](https://github.com/johnnyvizz), MIT, copied from [johnnyvizz/claude-kit](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-progress) (version 1.2.1), plus one 4A-Mods change in 1.3.0: the progress bar draws by itself once two or more subagents run, even when nothing reported a plan, and since 1.7.0, with three subagents or fewer, it counts their own steps in one coloured part per subagent. Since 1.8.0 workers started as their own `claude` process (`claude -p`, terminal workers) show too. Details in [savvy-progress/README.md](savvy-progress/README.md).
+By [johnnyvizz](https://github.com/johnnyvizz), MIT, copied from [johnnyvizz/claude-kit](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-progress) (version 1.2.1), plus one 4A-Mods change in 1.3.0: the progress bar draws by itself once two or more subagents run, even when nothing reported a plan, and since 1.7.0, with three subagents or fewer, it counts their own steps in one coloured part per subagent. Since 1.8.0 workers started as their own `claude` process (`claude -p`, terminal workers) show too, and since 1.9.0 their rows open their transcript in [CLI Agents](#cli-agents). Details in [savvy-progress/README.md](savvy-progress/README.md).
 
 - **Agents panel** (`/agents-info`): running, finished and planned subagents with model, effort, task progress, context fill, estimated cost and time.
 - **Progress bar** above the prompt, for the [savvy-flow](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-flow) skill. That skill and its `savvy-*` agents are not part of 4A-Mods.
@@ -116,6 +118,15 @@ By [Kurt Buhler](https://github.com/data-goblin), MIT, copied from [data-goblin/
 - It needs Claude Code 2.1.306 or later (upstream's requirement; on 2.1.282 it does not load).
 - On Windows the image, PDF and Word previews do not draw.
 - Three defaults change where a chat works or what opens: the pane opens with every chat, and the chat moves with `/cd` when you jump to a folder or when Claude works in another repository (two writes there are enough). To install with them off: `claude plugin install filetree@4a-mods --config start=off --config jump=tree --config work=off`.
+
+## CLI Agents
+
+Code Mode runs only in an interactive `claude` in a terminal, never in the Desktop app or a subagent. CLI Agents shows such a terminal session, started as a worker of the chat, the way the chat shows a subagent. Details in [cli-agents/README.md](cli-agents/README.md).
+
+- **Pane** (`/cli-agents`): the chat's CLI workers, and the shown one's transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
+- **Message this agent:** a box under the transcript sends the worker a message, as SendMessage does.
+- **From Savvy Progress:** each CLI row in its panel has a `Transcript ›` button that opens the pane on that worker. Needs Savvy Progress 1.9.0 or later.
+- Not a real Background tasks row: the Desktop app draws those only for its own subagents. The worker is started in a terminal with `SAVVY_PROGRESS_PARENT` set to the chat's id.
 
 ## Connector Trim
 
