@@ -88,6 +88,7 @@ const H = {
   path: '',
   fid: '', // id of the latest-*.json entry this handoff came from or went to
   file: '', // that entry's file: it is marked used there, whatever id this chat has by then
+  plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
   at: 0, // when it was made
   fromDisk: false, // loaded from latest-*.json, not made in this chat
   continuing: false,
@@ -347,8 +348,9 @@ function latestPath() {
 }
 
 // The dated file and the latest copy are written independently: one failing
-// must not lose the other. Never throws.
-async function saveHandoff($, name, text) {
+// must not lose the other. plan: the path of Plan Keeper's active plan, '' for none:
+// it travels with the handoff. Never throws.
+async function saveHandoff($, name, text, plan) {
   let path = handoffFile(name + '.md')
   try {
     await $.fs.write(path, text + '\n')
@@ -360,13 +362,13 @@ async function saveHandoff($, name, text) {
   const file = latestPath()
   if (file) {
     try {
-      await $.fs.write(file, JSON.stringify({ at: now, fid, path, text }))
+      await $.fs.write(file, JSON.stringify({ at: now, fid, path, text, plan }))
       latest = true
     } catch {
       latest = false
     }
   }
-  return { path, fid: latest ? fid : '', latest, file: latest ? file : '' }
+  return { path, fid: latest ? fid : '', latest, file: latest ? file : '', plan }
 }
 
 // Marks a latest handoff as used. file and fid are the entry the caller holds
@@ -431,6 +433,7 @@ async function loadLatestHandoff($) {
   H.path = ''
   H.fid = ''
   H.file = ''
+  H.plan = null
   H.fromDisk = false
   if (!pick) return others.length ? 'The last handoff was already used or is out of date.' : 'No handoff is saved for this folder.'
   if (!saved || !saved.at) return 'The last handoff was already used or is out of date.'
@@ -441,6 +444,7 @@ async function loadLatestHandoff($) {
   H.path = saved.path || ''
   H.fid = saved.fid || ''
   H.file = pick.file
+  H.plan = typeof saved.plan === 'string' ? saved.plan : null
   H.at = saved.at
   H.fromDisk = true
   H.kept = false
@@ -610,13 +614,13 @@ async function runPipeline($, after = 'ask') {
         await saveDraft($, name, text + '\n')
         throw new Error('the handoff lacks ' + missing.map((h) => `"${h.replace(/^#+\s*/, '')}"`).join(', '))
       }
-      const out = await saveHandoff($, name, text)
+      const out = await saveHandoff($, name, text, (facts.plan && facts.plan.path) || '')
       if (!out.path) throw new Error('the handoff file could not be written')
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, at: now, fromDisk: false, kept: false })
+    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, plan: saved.plan, at: now, fromDisk: false, kept: false })
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.latest ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
@@ -820,6 +824,16 @@ async function activePlan($) {
   }
 }
 
+// The plan a handoff recorded, as planFacts reads it now; null when the path is
+// empty, the file is gone or it holds no checkbox item
+async function recordedPlan($, path) {
+  try {
+    return path ? planFacts(path, await $.fs.read(path)) : null
+  } catch {
+    return null
+  }
+}
+
 // Whether there is a handoff to send now; toasts why not. A handoff loaded from
 // disk may have been used or aged out since: the band button comes here without
 // going through continueRequest.
@@ -878,7 +892,8 @@ async function clearAndSend($) {
   const live = liveState($).catch(() => '')
   // Read before /clear takes the goal off and the chat gets a new transcript
   const goal = await activeGoal($)
-  const plan = await activePlan($)
+  // A handoff from disk carries its own plan, not the sender's
+  const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
   const head = continuationHead(plan, goal)
   const headUnsent = goal ? continuationHead(plan, goal, false) : head
   const body = H.text
@@ -896,6 +911,7 @@ async function clearAndSend($) {
   H.path = ''
   H.fid = ''
   H.file = ''
+  H.plan = null
   H.fromDisk = false
   P.phase = ''
   const rest = [await live, body]
@@ -1987,6 +2003,7 @@ async function tick($) {
     H.path = ''
     H.fid = ''
     H.file = ''
+    H.plan = null
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
@@ -2151,6 +2168,7 @@ export function register(on, options) {
       H.path = ''
       H.fid = ''
       H.file = ''
+      H.plan = null
       cancelAutoClear()
       if (P.phase === 'ready') P.phase = ''
       // What the countdown held goes on, after this hook: so after the typed

@@ -561,6 +561,51 @@ await check('Plan Keeper\'s active plan: in the facts the fork reads, and on its
   states.delete('pk000001-0:plan')
 })
 
+await check('the plan travels with the handoff: recorded at save, used on pickup from disk, never the sender plan', async () => {
+  const dir = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/pk-2/'
+  const [p1, p2] = [dir + 'one.md', dir + 'two.md']
+  files.set(p1, '# One\n\n- [ ] Step A\n')
+  files.set(p2, '# Two\n\n- [ ] Step B\n')
+  states.set('pw000001-0:plan', { value: { path: p1, why: 'generated' }, version: 1 })
+  const a = await boot('/w/pw', 'pw000001-0', {})
+  await a.run('handoff', 'keep')
+  assert.equal(JSON.parse(files.get(latestKey())).plan, p1, 'the record names the plan')
+  // The sender has another plan active
+  states.set('pw000002-0:plan', { value: { path: p2, why: 'generated' }, version: 1 })
+  const head = async (id) => {
+    const s = await boot('/w/pw', id, {})
+    await s.run('handoff', 'continue')
+    return s.sent[0].text.split('\n\n')[0]
+  }
+  const record = latestKey()
+  const saved = files.get(record)
+  assert.match(await head('pw000002-0'), new RegExp('\\nPlan: ' + p1.replace(/[.]/g, '\\.') + '$', 'm'))
+  // Recorded file gone, or no checkbox item in it: no Plan line
+  files.set(record, saved)
+  files.delete(p1)
+  assert.ok(!/\nPlan: /.test(await head('pw000003-0')))
+  files.set(record, saved)
+  files.set(p1, '# prose only\n')
+  assert.ok(!/\nPlan: /.test(await head('pw000004-0')))
+  // A handoff recorded with no plan: the sender's plan is not put in
+  files.set(p1, '# One\n\n- [ ] Step A\n')
+  files.set(record, JSON.stringify({ ...JSON.parse(saved), plan: '' }))
+  assert.ok(!/\nPlan: /.test(await head('pw000002-0')))
+  // A record without the field (1.15.1): the sender's plan, as before
+  const { plan: _gone, ...old } = JSON.parse(saved)
+  files.set(record, JSON.stringify(old))
+  assert.match(await head('pw000002-0'), new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  // A handoff this chat wrote and sends itself: its active plan at that moment, as before
+  const own = await boot('/w/pw5', 'pw000005-0', {})
+  states.set('pw000005-0:plan', { value: { path: p1, why: 'generated' }, version: 1 })
+  await own.run('handoff', 'keep')
+  states.set('pw000005-0:plan', { value: { path: p2, why: 'generated' }, version: 2 })
+  await own.press('ck-ho-clear')
+  assert.match(own.sent[0].text.split('\n\n')[0], new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  for (const k of [p1, p2]) files.delete(k)
+  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0']) states.delete(k + ':plan')
+})
+
 await check('planFacts counts items outside code blocks and lists at most 8 open ones; the draft names the plan first', async () => {
   assert.equal(planFacts('p.md', '# none\n'), null)
   const many = Array.from({ length: 10 }, (_, i) => `- [ ] item ${i}`).join('\n')
