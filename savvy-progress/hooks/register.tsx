@@ -50,6 +50,8 @@ const stepCount = (v: unknown, last = 0): number => {
 }
 // Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
+// The lit >_ badge sits on a dark chip, where ACCENT is too dark to read
+const BADGE_ON = '#d4d2ff'
 // Top to bottom above the prompt; every other mod's row comes after these
 const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
 // The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
@@ -325,7 +327,7 @@ const segsOf = (r: Row): Seg[] =>
   r.agents <= STEP_MAX ? Array.from({ length: r.agents }, (_, i) => segOf(r.runs[i])) : [{ fill: r.done / r.total, isMarked: false }]
 
 const countOf = (r: Row): string => `${r.done}/${r.total} ${tr().stepsCount}`
-// Rounded down, so a last step not yet done never reads 100%
+// Rounded down, so a step not yet done never reads 100%; an agent that reported its last step reads full while it ends
 const percentOf = (r: Row): string => `${Math.floor((100 * r.done) / r.total)}%`
 
 // The one text at the right: an unresponsive worker, else failed runs, else a
@@ -2027,7 +2029,7 @@ export const register: Register = (on, options) => {
       <Box key="controls" flexDirection="row" gap={1}>
         {toggleCompact}
         <Button key="cli" label={isCli ? s.cli.on : s.cli.off} plain dimColor={!isCli} onPress={() => flipCli($, selfId)}>
-          <Text color={isCli ? ACCENT : undefined} bold={isCli} dimColor={!isCli}>
+          <Text color={isCli ? BADGE_ON : undefined} bold={isCli} dimColor={!isCli}>
             {'>_'}
           </Text>
         </Button>
@@ -2219,7 +2221,7 @@ export const register: Register = (on, options) => {
         {footerRow(
           drawn,
           <Button key="cli" label={isOn ? tr().cli.on : tr().cli.off} dimColor={!isOn} onPress={() => flipCli($, selfId)}>
-            <Text color={isOn ? ACCENT : undefined} bold={isOn} dimColor={!isOn}>
+            <Text color={isOn ? BADGE_ON : undefined} bold={isOn} dimColor={!isOn}>
               {'>_'}
             </Text>
           </Button>,
