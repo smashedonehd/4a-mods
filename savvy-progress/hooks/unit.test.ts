@@ -48,7 +48,7 @@ async function count($: Engine) {
   const ui = await drawn($)
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
   await ui.unmount()
-  return texts.map(t => /^(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
+  return texts.map(t => /^(\d+\/\d+)(?: steps)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
 const dismiss = async ($: Engine) => {
@@ -88,18 +88,34 @@ test('unit: a second round of a task is one more run, and the panel plans the sa
   expect(await panel($)).toContain('Planned · 1')
 })
 
-test('unit: two workers at 5/8 and 2/5 read 0/2, a fourth keeps the unit, the last end reads all', async ($, on) => {
+test('unit: two workers at 5/8 and 2/5 read 7/13, two unreported add 0/1 each, the last end reads all', async ($, on) => {
   session(on)
   await spawn($, 'a')
   await spawn($, 'b')
   await $.tool.call({ tool: STEP, agentId: 'a', total: 8, done: 5 } as never)
   await $.tool.call({ tool: STEP, agentId: 'b', total: 5, done: 2 } as never)
-  expect(await count($)).toBe('0/2')
+  expect(await count($)).toBe('7/13')
   await spawn($, 'c')
   await spawn($, 'd')
-  expect(await count($)).toBe('0/4')
+  expect(await count($)).toBe('7/15')
+  // An ended run counts all of its total, an unreported one 1/1
   for (const id of ['a', 'b', 'c', 'd']) await finish($, id)
-  expect(await count($)).toBe('4/4')
+  expect(await count($)).toBe('15/15')
+})
+
+test('unit: a step report with done over total, or junk, is clamped', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 4, done: 9 } as never)
+  expect(await count($)).toBe('4/5')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 'many', done: 'x' } as never)
+  // Junk keeps the last report
+  expect(await count($)).toBe('4/5')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 1e12, done: -3 } as never)
+  expect(await count($)).toBe('0/1000')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 8, done: 2.6 } as never)
+  expect(await count($)).toBe('3/9')
 })
 
 test('unit: a failed run is counted', async ($, on) => {
@@ -655,17 +671,17 @@ for (const [name, isOld] of [['as the 1.10.0 description asked', true], ['with t
     rows.push(await alt($))
     expect(rows).toEqual([
       null,
-      'Agents: 0/2 agents, 0%, 1 running, 1 waiting',
-      'Agents: 1/2 agents, 50%',
-      'Agents: 1/2 agents, 50%',
-      'Agents: 1/3 agents, 33%',
-      'Agents: 1/3 agents, 33%, 1 running, 1 waiting',
-      'Agents: 2/3 agents, 66%',
-      'Agents: 2/3 agents, 66%, 1 running',
-      'Agents: 3/3 agents, 100%, ended',
-      'Agents: 3/3 agents, 100%, ended',
-      'Agents: 3/3 agents, 100%, ended',
-      'Agents: 3/3 agents, 100%, ended',
+      'Agents: 0/2 steps, 0%, 1 running, 1 waiting',
+      'Agents: 1/2 steps, 50%',
+      'Agents: 1/2 steps, 50%',
+      'Agents: 1/3 steps, 33%',
+      'Agents: 1/3 steps, 33%, 1 running, 1 waiting',
+      'Agents: 2/3 steps, 66%',
+      'Agents: 2/3 steps, 66%, 1 running',
+      'Agents: 3/3 steps, 100%, ended',
+      'Agents: 3/3 steps, 100%, ended',
+      'Agents: 3/3 steps, 100%, ended',
+      'Agents: 3/3 steps, 100%, ended',
     ])
   })
 }
@@ -679,7 +695,7 @@ test('unit: junk in the dropped fields answers ok, stores nothing and changes no
   const row = await alt($)
   const texts = await panel($)
   const flow = writes.at(-1)
-  expect(row).toBe('Agents: 1/3 agents, 33%')
+  expect(row).toBe('Agents: 1/3 steps, 33%')
   expect(texts).toContain('Planned · 2')
   for (const input of [
     { total: -5, done: -5 },
@@ -707,12 +723,12 @@ for (const [name, extra] of [['with', { total: 1, done: 1, phase: 'close' }], ['
     expect(await panel($)).toContain('Planned · 3')
     for (const id of ['1', '2']) await spawn($, id)
     for (const id of ['1', '2']) await finish($, id)
-    expect(await alt($)).toBe('Agents: 2/3 agents, 66%')
+    expect(await alt($)).toBe('Agents: 2/3 steps, 66%')
     await turnEnd($)
-    expect(await alt($)).toBe('Agents: 2/2 agents, 100%, ended')
+    expect(await alt($)).toBe('Agents: 2/2 steps, 100%, ended')
     expect(await panel($)).not.toContain('Planned')
     await progress($, { title: 'Plan', tasks: titles(3) })
-    expect(await alt($)).toBe('Agents: 2/3 agents, 66%')
+    expect(await alt($)).toBe('Agents: 2/3 steps, 66%')
     // The old keys linger through every later write, read by nothing
     expect(writes.at(-1)).toMatchObject(extra)
   })

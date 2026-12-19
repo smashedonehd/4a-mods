@@ -28,7 +28,7 @@
     {
       "name": "savvy-progress",
       "source": "./savvy-progress",
-      "description": "A live panel of every subagent (/agents-info): model, effort, progress, context, estimated cost and time, plus a progress bar that counts ended subagent runs out of runs handed out. By johnnyvizz, MIT, copied from johnnyvizz/claude-kit"
+      "description": "A live panel of every subagent (/agents-info): model, effort, progress, context, estimated cost and time, plus a progress bar that counts the steps subagents report out of the steps they plan. By johnnyvizz, MIT, copied from johnnyvizz/claude-kit"
     },
     {
       "name": "filetree",

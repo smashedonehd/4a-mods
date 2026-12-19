@@ -42,6 +42,12 @@ const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light'
 const MAX_TASKS = 200
 const MAX_AFTER = 20
 const MAX_TITLE = 120
+const MAX_STEPS = 999
+// A `step` report's number: a whole count up to MAX_STEPS; junk keeps the last one
+const stepCount = (v: unknown, last = 0): number => {
+  const n = Math.round(Number(v ?? last))
+  return Number.isFinite(n) ? Math.min(MAX_STEPS, Math.max(0, n)) : last
+}
 // Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
 // The lit >_ badge sits on a dark chip, where ACCENT is too dark to read
@@ -92,6 +98,7 @@ const STRINGS = {
     after: 'after',
     tokensWord: 'tokens',
     agentsCount: 'agents',
+    stepsCount: 'steps',
     isRunning: 'running',
     isFinished: 'finished',
     isPlanned: 'planned',
@@ -122,6 +129,7 @@ const STRINGS = {
     after: 'после',
     tokensWord: 'токенов',
     agentsCount: 'агентов',
+    stepsCount: 'шагов',
     isRunning: 'работает',
     isFinished: 'завершён',
     isPlanned: 'запланирована',
@@ -152,6 +160,7 @@ const STRINGS = {
     after: 'אחרי',
     tokensWord: 'טוקנים',
     agentsCount: 'סוכנים',
+    stepsCount: 'צעדים',
     isRunning: 'פועל',
     isFinished: 'הסתיים',
     isPlanned: 'מתוכנן',
@@ -296,17 +305,29 @@ const fitText = (s: string, size: number, maxW: number): string => {
 // it is marked, as a failed run and an unresponsive worker are
 type Seg = { fill: number; isMarked: boolean }
 
-// A run's segment; a waiting task's (no run) is empty
+// One agent's steps on the row, done of total: a running run its report (none, 0/1);
+// an ended run all of its total (none, 1/1); a waiting task (no run) 0/1. An
+// unresponsive worker is running, so it keeps its last report. A CLI worker's
+// record comes from another process, so its numbers are checked here too.
+const shareOf = (a: AgentRun | undefined): [done: number, total: number] => {
+  const total = a && Number.isFinite(a.stepTotal) && a.stepTotal! >= 1 ? Math.min(MAX_STEPS, Math.round(a.stepTotal!)) : 0
+  if (!a) return [0, 1]
+  if (a.status !== 'running') return [total || 1, total || 1]
+  const done = Number.isFinite(a.stepDone) ? Math.round(a.stepDone!) : 0
+  return total ? [Math.min(total, Math.max(0, done)), total] : [0, 1]
+}
+
+// A run's segment, filled to its share; a waiting task's (no run) is empty
 const segOf = (a: AgentRun | undefined): Seg => {
-  if (!a) return { fill: 0, isMarked: false }
-  return { fill: a.status === 'running' ? (progressOf(a) ?? 0) : 1, isMarked: a.status === 'failed' || !!a.unresponsive }
+  const [done, total] = shareOf(a)
+  return { fill: done / total, isMarked: !!a && (a.status === 'failed' || !!a.unresponsive) }
 }
 
 const segsOf = (r: Row): Seg[] =>
-  r.total <= STEP_MAX ? Array.from({ length: r.total }, (_, i) => segOf(r.runs[i])) : [{ fill: r.done / r.total, isMarked: false }]
+  r.agents <= STEP_MAX ? Array.from({ length: r.agents }, (_, i) => segOf(r.runs[i])) : [{ fill: r.done / r.total, isMarked: false }]
 
-const countOf = (r: Row): string => `${r.done}/${r.total} ${tr().agentsCount}`
-// Rounded down: 100% is for the last end alone
+const countOf = (r: Row): string => `${r.done}/${r.total} ${tr().stepsCount}`
+// Rounded down, so a step not yet done never reads 100%; an agent that reported its last step reads full while it ends
 const percentOf = (r: Row): string => `${Math.floor((100 * r.done) / r.total)}%`
 
 // The one text at the right: an unresponsive worker, else failed runs, else a
@@ -325,10 +346,10 @@ const noteOf = (r: Row): { text: string; name: string; tail: string; isWarn: boo
   const failed = r.runs.filter(a => a.status === 'failed').length
   if (failed) return said(`${failed} ${s.failed}`, true)
   const running = r.runs.filter(a => a.status === 'running')
-  const waiting = r.total - r.runs.length
+  const waiting = r.agents - r.runs.length
   if (!running.length) return said(waiting ? '' : s.ended)
-  const stepped = r.total <= STEP_MAX ? running.find(a => a.stepTotal) : undefined
-  if (stepped) return said(`: ${s.step} ${stepped.stepDone ?? 0}/${stepped.stepTotal}`, false, nameOf(stepped))
+  const stepped = r.agents <= STEP_MAX ? running.find(a => (a.stepTotal ?? 0) >= 1) : undefined
+  if (stepped) return said(`: ${s.step} ${shareOf(stepped).join('/')}`, false, nameOf(stepped))
   return said([`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', '))
 }
 
@@ -398,9 +419,9 @@ const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): strin
   const boxes = spans.map(p => `<rect x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}" rx="${BAR_H / 2}"/>`).join('')
   const dense = spans.map(p => (p.isMarked ? '' : denseDots(p.x, p.head).join(''))).join('')
   const marks = spans.map(p => (p.isMarked ? `<rect class="w" x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}"/>` : '')).join('')
-  // The plain bar's ticks: one per agent, past the fill and clear of the note
+  // The plain bar's ticks: one per step, past the fill and clear of the note
   const ticks: string[] = []
-  if (r.total > STEP_MAX && BAR_W / r.total >= 6) {
+  if (r.agents > STEP_MAX && BAR_W / r.total >= 6) {
     for (let i = 1; i < r.total; i++) {
       const x = Math.round((BAR_W * i) / r.total)
       if (x > head + 4 && !(noteW && x > noteX - 6 && x < noteX + noteW + 6)) ticks.push(`<rect x="${bx(x, 1.5)}" y="${BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
@@ -858,15 +879,18 @@ const countedRuns = (f: Flow | null, list: AgentRun[]): { runs: AgentRun[]; isWa
   return { runs: waveOf(list), isWave: true }
 }
 
-// The one unit: ended runs out of runs handed out (the counted runs and, in an open
-// list, the tasks none of them carries). Nothing the model reports moves it. The ✕
-// hides a wave; a reported list it drops.
-type Row = { runs: AgentRun[]; done: number; total: number }
+// The one unit: steps done out of steps, summed over the agents handed out (the
+// counted runs and, in an open list, the tasks none of them carries), each its
+// `shareOf`. Only engine events and `step` reports move it, nothing sent through
+// `progress`. The ✕ hides a wave; a reported list it drops.
+type Row = { runs: AgentRun[]; agents: number; done: number; total: number }
 
 const rowOf = (f: Flow | null, list: AgentRun[], hidden: string): Row | null => {
   const { runs, isWave } = countedRuns(f, list)
   if (!runs.length || (isWave && runs.some(a => a.id === hidden))) return null
-  return { runs, done: runs.filter(a => a.status !== 'running').length, total: runs.length + plannedOf(f, runs).length }
+  const agents = runs.length + plannedOf(f, runs).length
+  const shares = Array.from({ length: agents }, (_, i) => shareOf(runs[i]))
+  return { runs, agents, done: shares.reduce((n, s) => n + s[0], 0), total: shares.reduce((n, s) => n + s[1], 0) }
 }
 
 const totals = (list: AgentRun[], at: number) => {
@@ -1771,8 +1795,8 @@ export const register: Register = (on, options) => {
       const model = await $.session.model()
       w.isOn = true
       await cliSet($, w, r => {
-        const total = Math.max(0, Math.round(input.total ?? r.stepTotal ?? 0))
-        const done = Math.max(0, Math.round(input.done ?? r.stepDone ?? 0))
+        const total = stepCount(input.total, r.stepTotal)
+        const done = stepCount(input.done, r.stepDone)
         return {
           ...r,
           title: (task || r.title || cliTask || 'CLI worker').slice(0, MAX_TITLE),
@@ -1790,8 +1814,8 @@ export const register: Register = (on, options) => {
       list.map(a => {
         if (a.agentId !== agentId) return a
         matched = true
-        const total = Math.max(0, Math.round(input.total ?? a.stepTotal ?? 0))
-        const done = Math.max(0, Math.round(input.done ?? a.stepDone ?? 0))
+        const total = stepCount(input.total, a.stepTotal)
+        const done = stepCount(input.done, a.stepDone)
         return { ...a, stepTotal: total, stepDone: total ? Math.min(total, done) : done, stepNote: input.note?.trim() || undefined }
       }),
     )
