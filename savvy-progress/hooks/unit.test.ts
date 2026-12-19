@@ -609,12 +609,16 @@ const alt = async ($: Engine) => {
   return svg ? String(svg.props.alt) : null
 }
 
-// Every value written to the flow, as stored
-function stored(on: On) {
+// Every value written to the flow, as stored; `seed` goes into the first one only
+function stored(on: On, seed?: object) {
   const writes: Record<string, unknown>[] = []
   on('state.set', async (_$, e, next) => {
-    if ((e as { key: string }).key === 'flow') writes.push((e as { value: Record<string, unknown> }).value)
-    return next(e)
+    const write = e as unknown as { key: string; value: Record<string, unknown> }
+    if (write.key !== 'flow') return next(e)
+    const value = { ...write.value, ...seed }
+    seed = undefined
+    writes.push(value)
+    return next({ ...write, value } as never)
   })
   return writes
 }
@@ -698,16 +702,7 @@ for (const [name, extra] of [['with', { total: 1, done: 1, phase: 'close' }], ['
   test(`unit: a flow stored ${name} the 1.10.0 keys gives the same row, list end and reopen`, async ($, on) => {
     session(on)
     // The flow as 1.10.0 left it in the state: today's, plus the old keys on its first write
-    let isSeeded = false
-    const writes: unknown[] = []
-    on('state.set', async (_$, e, next) => {
-      const write = e as unknown as { key: string; value: object }
-      if (write.key !== 'flow') return next(e)
-      const value = isSeeded ? write.value : { ...write.value, ...extra }
-      isSeeded = true
-      writes.push(value)
-      return next({ ...write, value } as never)
-    })
+    const writes = stored(on, extra)
     await plan($, 3)
     expect(await panel($)).toContain('Planned · 3')
     for (const id of ['1', '2']) await spawn($, id)
