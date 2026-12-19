@@ -62,6 +62,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const toasts = []
   const sets = [] // every $.state.set: its key and options
   const panes = new Set()
+  const commands = []
   let draws = 0
   const $ = {
     clock: { now: async () => T },
@@ -86,7 +87,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
       open: async ({ id }) => void panes.add(id),
       close: async ({ id }) => void panes.delete(id),
     },
-    command: { register: async () => {} },
+    command: { register: async (c) => void commands.push(c) },
   }
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   // below: what next(e) resolves to
@@ -103,6 +104,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     toasts,
     state,
     sets,
+    commands,
     // The engine putting a kept value back (a resume, a fork, a rewind)
     restore: async (key, value) => {
       state.set(key, JSON.parse(JSON.stringify(value)))
@@ -1182,11 +1184,11 @@ test('a restored generated plan whose file is gone does not block the next plan'
   const state = new Map()
   const first = makeFs({})
   const s = await boot(first, { state })
-  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  await s.call(UP, { intro: 'First', items: items('A one', 'B two', 'C three') })
   const gone = s.state.get('plan').path
   const empty = makeFs({})
   const t = await boot(empty, { state })
-  await t.call(UP, { items: items('X one', 'Y two', 'Z three'), scope: 'first_task' })
+  await t.call(UP, { intro: 'Second', items: items('X one', 'Y two', 'Z three'), scope: 'first_task' })
   const path = genPath(empty)
   assert.ok(path && k(path) !== k(gone), 'a new plan is written')
   assert.equal(t.state.get('plan').path, path)
@@ -1256,7 +1258,7 @@ test('a task list of three steps gets a plan written for it; two steps get none'
 
   const disk = makeFs({})
   const s = await boot(disk, { sid: 'abcdef1234' })
-  await s.call(UP, { items: items('Read the code', 'Write the fix', 'Run the tests'), scope: 'first_task' })
+  await s.call(UP, { intro: 'Read the code', items: items('Read the code', 'Write the fix', 'Run the tests'), scope: 'first_task' })
   const path = genPath(disk)
   assert.ok(path, 'a plan file is written under the generated plans folder')
   assert.match(path, /\/2026-11-01-\d{4}-read-the-code-abcdef12\.md$/)
@@ -1283,7 +1285,7 @@ test('the generated plan ticks as its steps complete', async () => {
 test('steps already completed are written ticked; a continuation adds new steps; a new task starts a new plan', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })
-  await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, ...items('Fix A', 'Test A')] })
+  await s.call(UP, { intro: 'Look around', items: [{ content: 'Look around', status: 'completed' }, ...items('Fix A', 'Test A')] })
   const first = genPath(disk)
   assert.match(disk.text(first), /- \[x\] Look around\n- \[ \] Fix A/)
   // The band names a generated plan by its title, not its dated file name
@@ -1293,7 +1295,7 @@ test('steps already completed are written ticked; a continuation adds new steps;
   await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, ...items('Fix A', 'Test A', 'Ship A')], scope: 'continuation' })
   assert.match(disk.text(first), /- \[ \] Test A\n- \[ \] Ship A\n$/)
   assert.equal((disk.text(first).match(/Fix A/g) || []).length, 1)
-  await s.call(UP, { items: items('Plan B', 'Build B', 'Check B'), scope: 'new_task' })
+  await s.call(UP, { intro: 'Plan B', items: items('Plan B', 'Build B', 'Check B'), scope: 'new_task' })
   const plan = s.state.get('plan')
   assert.notEqual(k(plan.path), k(first))
   assert.match(disk.text(plan.path), /# Plan B/)
@@ -1444,7 +1446,7 @@ test('a fresh chat\'s first task does not grow a plan picked from an earlier cha
   const fresh = await boot(disk, { sid: 'new1' })
   await fresh.start()
   assert.equal(fresh.state.get('plan').path, old)
-  await fresh.call(UP, { items: items('New X', 'New Y', 'New Z'), scope: 'first_task' })
+  await fresh.call(UP, { intro: 'New X', items: items('New X', 'New Y', 'New Z'), scope: 'first_task' })
   assert.ok(!disk.text(old).includes('New X'))
   assert.match(disk.text(fresh.state.get('plan').path), /# New X/)
   const back = await boot(disk, { sid: 'new3' })
@@ -1501,11 +1503,11 @@ test('a continuation keeps the line endings of a CRLF plan when it deletes an it
 test('a step listed twice is written once; a name taken in the same minute gets a number; a failed write toasts', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })
-  await s.call(UP, { items: [...items('Run tests', 'Fix', 'Ship'), { content: 'run tests', status: 'completed' }] })
+  await s.call(UP, { intro: 'Run tests', items: [...items('Run tests', 'Fix', 'Ship'), { content: 'run tests', status: 'completed' }] })
   const first = genPath(disk)
   assert.equal((disk.text(first).match(/run tests/gi) || []).length, 2, 'the title and one item')
   assert.match(disk.text(first), /- \[x\] Run tests\n- \[ \] Fix\n- \[ \] Ship\n$/)
-  await s.call(UP, { items: items('Run tests', 'Fix', 'Ship'), scope: 'new_task' })
+  await s.call(UP, { intro: 'Run tests', items: items('Run tests', 'Fix', 'Ship'), scope: 'new_task' })
   assert.match(s.state.get('plan').path, /-s1-2\.md$/)
 
   const bad = makeFs({})
@@ -1530,7 +1532,7 @@ test('a TodoWrite list that replaces one ticks what the old list completed first
 test('on the desktop the band is one drawn row: name, count pill, next item, percent', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })
-  await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, ...items('Fix A & B', 'Test A')] })
+  await s.call(UP, { intro: 'Look around', items: [{ content: 'Look around', status: 'completed' }, ...items('Fix A & B', 'Test A')] })
   const tree = await s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
   const svg = tree.props.children.find((c) => c.type === 'Svg')
   assert.ok(svg, 'an Svg row')
@@ -1584,6 +1586,297 @@ test('slugs and hashes are stable and plain', () => {
   assert.equal(djb2('d:/work/app'), djb2('d:/work/app'))
   assert.match(djb2('x'), /^[0-9a-f]{8}$/)
 })
+
+// ---- the title and the Goal line
+
+const STEPS = () => items('Read the code', 'Write the fix', 'Run the tests')
+// The title and the whole text of the plan a first list gets after these prompts
+async function planned(prompts, intro) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  for (const p of prompts) await s.prompt(p)
+  await s.call(UP, { items: STEPS(), ...(intro !== undefined && { intro }) })
+  const path = genPath(disk)
+  const text = disk.text(path)
+  return { title: text.match(/^# (.*)$/m)[1], text, path, s, disk }
+}
+
+test("a generated plan's title is the list's intro, else the goal prompt's first line, else Task list", async () => {
+  const goal = 'Make the importer survive a broken row\nDetails: it dies on line 7.'
+  assert.equal((await planned([goal], 'Harden the\n  importer')).title, 'Harden the importer')
+  assert.equal((await planned([goal])).title, 'Make the importer survive a broken row')
+  assert.equal((await planned([goal], '   ')).title, 'Make the importer survive a broken row')
+  assert.equal((await planned([])).title, 'Task list')
+  assert.equal((await planned([], 'x'.repeat(150))).title, 'x'.repeat(99) + '…')
+  assert.equal((await planned(['y'.repeat(150)])).title, 'y'.repeat(99) + '…')
+})
+
+test('one Goal line under the title holds the goal prompt, clipped; none without a prompt', async () => {
+  const p = await planned(['Make the importer survive a broken row\nDetails: it dies on line 7.'], 'Importer')
+  assert.match(p.text, /\n# Importer\n\nGoal: Make the importer survive a broken row Details: it dies on line 7\.\n\n- \[ \] Read the code\n/)
+  assert.match((await planned(['z'.repeat(300)])).text, new RegExp('\\nGoal: ' + 'z'.repeat(199) + '…\\n'))
+  assert.doesNotMatch((await planned([], 'Importer')).text, /Goal:/)
+})
+
+test('a short reply does not replace the goal prompt, and is it only when there is none', async () => {
+  const goal = 'Make the importer survive a broken row'
+  assert.equal((await planned([goal, 'ok, do it'])).title, goal)
+  assert.equal((await planned([goal, 'ano'])).title, goal)
+  assert.equal((await planned(['ok, do it'])).title, 'ok, do it')
+  assert.equal((await planned(['ano', 'go ahead'])).title, 'ano')
+  // Short means both: under 6 words AND under 40 characters
+  const long = 'aaaaaaaaaaaaaaaaaa bbbbbbbbbb cccccccccc' // 3 words, 40 characters
+  assert.equal(long.length, 40)
+  assert.equal((await planned([goal, long])).title, long)
+  assert.equal((await planned([goal, long.slice(1)])).title, goal)
+  assert.equal((await planned([goal, 'do it all for me now'])).title, 'do it all for me now')
+  assert.equal((await planned([goal, 'do it all for me'])).title, goal)
+})
+
+test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is; a reload keeps it, /clear does not', async () => {
+  const goal = 'Make the importer survive a broken row'
+  assert.equal((await planned([goal, '/code-review high and look at all of it please'])).title, goal)
+  assert.equal((await planned(['/home/u/x.log shows where the importer dies today'])).title, '/home/u/x.log shows where the importer dies today')
+
+  const pickup = 'Handoff from my previous session. Continue with the next open step.'
+  const from = { kind: 'plugin', name: 'cache-keeper' }
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.promptFrom(pickup, from)
+  await s.call(UP, { items: STEPS() })
+  assert.match(disk.text(genPath(disk)), /\n# Task list\n\n- \[ \]/)
+
+  const state = new Map()
+  const d2 = makeFs({})
+  const t = await boot(d2, { sid: 's1', state })
+  await t.prompt(goal, 'bridge')
+  await t.promptFrom(pickup, from)
+  const reloaded = await boot(d2, { sid: 's1', state })
+  await reloaded.call(UP, { items: STEPS() })
+  assert.match(d2.text(genPath(d2)), new RegExp('\\n# ' + goal + '\\n'))
+
+  const d3 = makeFs({})
+  const c = await boot(d3, { sid: 's1' })
+  await c.prompt(goal)
+  await c.start('clear')
+  await c.call(UP, { items: STEPS() })
+  assert.match(d3.text(genPath(d3)), /\n# Task list\n/)
+})
+
+test("the file name follows the title", async () => {
+  assert.match((await planned([], 'Harden the importer')).path, /\/2026-11-01-\d{4}-harden-the-importer-s1\.md$/)
+  assert.match((await planned(['Přidat ověření do API'])).path, /-pridat-overeni-do-api-s1\.md$/)
+})
+
+test('a list added to a plan changes neither title, Goal line nor name; an older plan stays as it is', async () => {
+  const p = await planned(['Make the importer survive a broken row'], 'Importer')
+  await p.s.prompt('Now also write the documentation for the importer')
+  await p.s.call(UP, { intro: 'Docs', items: items('Read the code', 'Write the docs'), scope: 'continuation' })
+  assert.deepEqual(p.s.state.get('plan'), { path: p.path, why: 'generated' })
+  assert.match(p.disk.text(p.path), /\n# Importer\n\nGoal: Make the importer survive a broken row\n\n- \[ \] Read the code\n- \[ \] Write the docs\n$/)
+  assert.equal(p.disk.writes.filter((w) => w !== p.path).length, 0)
+
+  const old = GEN + '/2026-10-30-1000-read-the-code-s1.md'
+  const disk = makeFs({ [old]: '<!-- plan-keeper {"v":1} -->\n# Read the code\n\n- [ ] Read the code\n- [ ] Write the fix\n' })
+  const s = await boot(disk, { sid: 's1' })
+  await s.cmd(old)
+  await s.call(UP, { items: items('Read the code', 'Write the fix', 'Run the tests'), intro: 'Other', scope: 'continuation' })
+  await s.call(UP, { done: [1] })
+  await s.turnEnd()
+  assert.equal(disk.text(old), '<!-- plan-keeper {"v":1} -->\n# Read the code\n\n- [x] Read the code\n- [ ] Write the fix\n- [ ] Run the tests\n')
+  assert.match(flat(await s.band()), /▣ Read the code/)
+})
+
+// ---- removals
+
+const THREE = () => items('Alpha', 'Beta', 'Verify the fix')
+// A list at 2 of 3 whose next list drops "Verify the fix": 2 of 2
+async function dropped(opts) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1', ...opts })
+  await s.call(UP, { intro: 'Fix it', items: THREE() })
+  const path = genPath(disk)
+  await s.call(UP, { done: [1, 2] })
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r', blocked: 'x' })
+  await s.turnEnd()
+  await s.call(UP, { items: [{ content: 'Alpha', status: 'completed' }, { content: 'Beta', status: 'completed' }], scope: 'continuation' })
+  return { disk, s, path }
+}
+const BACK = /- \[x\] Alpha\n- \[x\] Beta\n- \[ \] Verify the fix\n$/
+
+test('a removal leaves the file clean, is toasted with the undo, and is kept in state with the transcript', async () => {
+  const { disk, s, path } = await dropped()
+  assert.match(disk.text(path), /\n# Fix it\n\n- \[x\] Alpha\n- \[x\] Beta\n$/)
+  assert.match(s.toasts.at(-1), /removed "Verify the fix" from .*\/plan-keeper undo/)
+  assert.deepEqual(s.state.get('removed'), [{ path, items: ['Verify the fix'], said: false }])
+  assert.deepEqual(s.sets.findLast((x) => x.key === 'removed').opts, { lasts: 'transcript' })
+  // /clear empties what lasts with the transcript: it goes in again
+  const n = s.sets.length
+  s.state.delete('removed')
+  await s.start('clear')
+  assert.ok(s.sets.slice(n).some((x) => x.key === 'removed' && x.opts?.lasts === 'transcript'))
+  assert.equal(s.state.get('removed').length, 1)
+})
+
+test('/plan-keeper undo puts the last removal back as open items and forgets it', async () => {
+  const { disk, s, path } = await dropped()
+  assert.match(s.commands[0].description, /\bundo\b/)
+  assert.match(s.commands[0].argumentHint, /\bundo\b/)
+  assert.match(await s.cmd('undo'), /put "Verify the fix" back/)
+  assert.match(disk.text(path), BACK)
+  assert.deepEqual(s.state.get('removed'), [])
+  assert.match(flat(await s.band()), /2\/3/)
+  assert.match(await s.cmd('undo'), /no removal to undo/)
+  assert.match(disk.text(path), BACK)
+
+  // Two removals: the later one comes back first
+  const d = makeFs({})
+  const t = await boot(d, { sid: 's1' })
+  await t.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  const p = genPath(d)
+  await t.call(UP, { items: items('Alpha', 'Beta'), scope: 'continuation' })
+  await t.call(UP, { items: items('Alpha'), scope: 'continuation' })
+  await t.cmd('undo')
+  assert.match(d.text(p), /- \[ \] Alpha\n- \[ \] Beta\n$/)
+  await t.cmd('undo')
+  assert.match(d.text(p), /- \[ \] Alpha\n- \[ \] Beta\n- \[ \] Gamma\n$/)
+})
+
+test('undo doubles no item the plan holds again, keeps CRLF, and keeps the record when the write fails', async () => {
+  const { disk, s, path } = await dropped()
+  await s.call(UP, { items: items('Verify the fix'), scope: 'continuation' })
+  const had = disk.text(path)
+  await s.cmd('undo')
+  assert.equal(disk.text(path), had)
+  assert.deepEqual(s.state.get('removed'), [])
+
+  const b = await dropped()
+  await b.disk.fs.write(b.path, b.disk.text(b.path).replace(/\n/g, '\r\n'))
+  const write = b.disk.fs.write
+  b.disk.fs.write = async () => {
+    throw new Error('EACCES')
+  }
+  assert.match(await b.s.cmd('undo'), /nothing was put back/)
+  assert.equal(b.s.state.get('removed').length, 1)
+  b.disk.fs.write = write
+  await b.s.cmd('undo')
+  assert.match(b.disk.text(b.path), /- \[x\] Beta\r\n- \[ \] Verify the fix\r\n$/)
+})
+
+test('undo says it cannot when the plan file is gone', async () => {
+  const { disk, s, path } = await dropped()
+  const read = disk.fs.read
+  disk.fs.read = async (p) => {
+    if (k(p) === k(path)) throw new Error('ENOENT')
+    return read(p)
+  }
+  assert.match(await s.cmd('undo'), /cannot undo: .*"Verify the fix"/)
+  assert.match(s.toasts.at(-1), /cannot undo/)
+  assert.deepEqual(s.state.get('removed'), [])
+})
+
+test('the next closing note names a removal once, with nothing open', async () => {
+  const { s, path } = await dropped()
+  const note = await s.batch()
+  assert.match(note, /removed from the plan/)
+  assert.ok(note.includes(path + ': "Verify the fix"'))
+  assert.match(note, /\/plan-keeper undo/)
+  assert.equal(await s.batch(), undefined)
+  assert.equal(await s.start('clear'), undefined, 'said once: the start note does not repeat it')
+  // Said, not forgotten: it can still be undone
+  assert.match(await s.cmd('undo'), /back as open/)
+})
+
+test('a clear at once after a removal: the start note names it, and no closing note repeats it', async () => {
+  const { s, path } = await dropped()
+  const note = await s.start('clear')
+  assert.ok(note.includes(path + ': "Verify the fix"'))
+  assert.match(note, /\/plan-keeper undo/)
+  await s.call('TodoWrite', { todos: [{ content: 'Alpha', status: 'completed' }] })
+  assert.equal(await s.batch(), undefined)
+  assert.equal(await s.start('clear'), undefined)
+})
+
+test('a removal rides along with the open items of both notes', async () => {
+  const run = async () => {
+    const disk = makeFs({})
+    const s = await boot(disk, { sid: 's1' })
+    await s.call(UP, { items: THREE() })
+    await s.call(UP, { items: [{ content: 'Alpha', status: 'completed' }, { content: 'Beta', status: 'completed' }], scope: 'continuation' })
+    // Beta unticked by hand: one item stays open
+    await s.turnEnd()
+    const path = genPath(disk)
+    await disk.fs.write(path, disk.text(path).replace('- [x] Beta', '- [ ] Beta'))
+    await s.turnEnd()
+    return s
+  }
+  for (const note of [await (await run()).batch(), await (await run()).start('clear')]) {
+    assert.match(note, /- \[ \] Beta\n/)
+    assert.match(note, /"Verify the fix"/)
+  }
+})
+
+test('an undone removal is never said', async () => {
+  const { s } = await dropped()
+  await s.cmd('undo')
+  assert.doesNotMatch((await s.batch()) || '', /removed from the plan/)
+  assert.doesNotMatch((await s.start('clear')) || '', /removed from the plan/)
+})
+
+test('a removal outlives the finished plan being let go, and undo takes the plan up again', async () => {
+  const { disk, s, path } = await dropped()
+  await s.prompt('and now something quite different, please')
+  assert.equal(s.state.get('plan'), null)
+  assert.match(await s.start('clear'), /"Verify the fix"/)
+  await s.cmd('undo')
+  assert.match(disk.text(path), BACK)
+  assert.deepEqual(s.state.get('plan'), { path, why: 'generated' })
+
+  // Tracking stopped by hand stays stopped
+  const b = await dropped()
+  await b.s.cmd('off')
+  await b.s.cmd('undo')
+  assert.match(b.disk.text(b.path), BACK)
+  assert.equal(b.s.state.get('plan'), null)
+})
+
+test('removals come back with a resume and go with a switch to another chat', async () => {
+  const { disk, s, path } = await dropped()
+  const kept = s.state.get('removed')
+  const fresh = await boot(disk)
+  await fresh.start('resume')
+  await fresh.restore('removed', kept)
+  assert.match(await fresh.cmd('undo'), /back as open/)
+  assert.match(disk.text(path), BACK)
+
+  await s.start('resume') // the first start of this process
+  assert.equal(s.state.get('removed').length, 1)
+  await s.start('resume') // a switch inside it
+  assert.deepEqual(s.state.get('removed'), [])
+  assert.match(await s.cmd('undo'), /no removal/)
+})
+
+// ---- a step that names no single item
+
+const TWINS = '# P\n\n- [ ] Write docs\n- [ ] Write docs\n- [ ] Ship\n'
+const list3 = (status) => ({ todos: ['Ship', 'Nothing like it', 'Write docs'].map((content) => ({ content, status })) })
+for (const [path, run] of [
+  ['a turn end', async (s) => (await s.call('TodoWrite', list3('completed')), await s.turnEnd())],
+  ['a wrap-up', async (s) => (await s.call('TodoWrite', list3('in_progress')), await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' }))],
+  ['a PR merge', async (s) => (await s.call('TodoWrite', list3('completed')), await s.call('Bash', { command: 'gh pr merge 3 --merge' }))],
+  ['a clear', async (s) => (await s.call('TodoWrite', list3('completed')), await s.start('clear'))],
+  ['the closing note', async (s) => (await s.call('TodoWrite', list3('completed')), await s.batch())],
+]) {
+  test(path + ' ticks nothing for a step that names no item, or two', async () => {
+    const file = PLANS + '/t.md'
+    const disk = makeFs({ [file]: TWINS })
+    const s = await boot(disk)
+    await s.cmd(file)
+    await run(s)
+    assert.equal(disk.text(file), TWINS.replace('- [ ] Ship', '- [x] Ship'))
+    assert.deepEqual(s.state.get('unmatched') ?? [], path === 'a clear' ? [] : ['Nothing like it', 'Write docs'])
+  })
+}
 
 let failed = 0
 for (const [name, fn] of tests) {
