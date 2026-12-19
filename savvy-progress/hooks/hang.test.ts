@@ -68,7 +68,7 @@ async function label($: Engine) {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
   await ui.unmount()
-  return texts.map(t => /^(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
+  return texts.map(t => /^(\d+\/\d+)(?: steps)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
 const count = (s: string, ch: string) => s.split(ch).length - 1
@@ -366,7 +366,7 @@ test('hang: an unresponsive worker is named ahead of a failed run, in the warnin
   await finish($, 'a', 'error')
   await clock.advance(200_000)
   const row = await rowOf($)
-  expect(row.alt).toBe('Agents: 1/2 agents, 50%, Quiet one unresponsive')
+  expect(row.alt).toBe('Agents: 1/2 steps, 50%, Quiet one unresponsive')
   expect(row.source).toMatch(/<text class="w"[^>]*>Quiet one unresponsive</)
   expect(row.source.match(/<rect class="w"/g)?.length).toBe(2)
 })
@@ -375,7 +375,7 @@ test('hang: two unresponsive workers are counted', async ($, on) => {
   const { clock } = session(on, 'P', { 'cli/P/W': record, 'cli/P/X': { ...record, title: 'Another' } })
   await $.session.start(start as never)
   await clock.advance(200_000)
-  expect((await rowOf($)).alt).toBe('Agents: 0/2 agents, 0%, 2 unresponsive')
+  expect((await rowOf($)).alt).toBe('Agents: 0/2 steps, 0%, 2 unresponsive')
 })
 
 test('hang: an unresponsive worker has its own section on the desktop', async ($, on) => {
@@ -412,7 +412,27 @@ test('hang: an unresponsive worker is told ahead of another run’s step', async
   await spawn($, 'a')
   await $.tool.call({ tool: 'mcp__savvy-progress__step', agentId: 'a', total: 8, done: 5 } as never)
   await clock.advance(200_000)
-  expect((await rowOf($)).alt).toBe('Agents: 0/2 agents, 0%, Quiet one unresponsive')
+  expect((await rowOf($)).alt).toBe('Agents: 5/9 steps, 55%, Quiet one unresponsive')
+})
+
+test('hang: an unresponsive worker keeps the steps it last reported, not counted ended', async ($, on) => {
+  const { clock } = session(on, 'P', { 'cli/P/W': { ...record, stepDone: 3, stepTotal: 8 } })
+  await $.session.start(start as never)
+  await clock.advance(200_000)
+  const row = await rowOf($)
+  expect(row.alt).toBe('Agents: 3/8 steps, 37%, Quiet one unresponsive')
+  expect(row.source).toContain('>3/8 steps</text>')
+})
+
+test('hang: a worker record’s steps over its total, or junk, are clamped on the row', async ($, on) => {
+  const { clock } = session(on, 'P', {
+    'cli/P/W': { ...record, stepDone: 99, stepTotal: 8 },
+    'cli/P/X': { ...record, title: 'Another', stepDone: 'y', stepTotal: 'x' },
+  })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  // 8/8 and an unreadable report's 0/1; the step text agrees with the pill
+  expect((await rowOf($)).alt).toBe('Agents: 8/9 steps, 88%, Quiet one: step 8/8')
 })
 
 for (const [lang, word] of [

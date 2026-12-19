@@ -62,18 +62,18 @@ const noteOf = (source: string) => {
 
 // ---- name, unit, what the row is not ----
 
-test('row: it is named Agents and counts agents, never the flow’s title', async ($, on) => {
+test('row: it is named Agents and counts steps, never the flow’s title', async ($, on) => {
   session(on)
   await plan($, 2)
   await spawn($, '1')
   const d = await desktop($)
-  expect(d?.alt).toBe('Agents: 0/2 agents, 0%, 1 running, 1 waiting')
+  expect(d?.alt).toBe('Agents: 0/2 steps, 0%, 1 running, 1 waiting')
   expect(d?.source).toContain('>Agents</text>')
-  expect(d?.source).toContain('>0/2 agents</text>')
+  expect(d?.source).toContain('>0/2 steps</text>')
   expect(d?.source).not.toContain('Ship it')
   const t = await terminal($)
   expect(t.all).toContain('Agents')
-  expect(t.all).toContain('0/2 agents')
+  expect(t.all).toContain('0/2 steps')
   expect(t.all.join(' ')).not.toMatch(/Ship it|Tasks|Steps|Subagents/)
   // The crew button is gone, the dismiss stays
   expect(t.button).toBeUndefined()
@@ -116,10 +116,14 @@ test('row: more than three agents draw one plain bar, filled to done of total', 
   await finish($, 'a')
   const t = await terminal($)
   expect(t.segs.length).toBe(1)
-  expect(Math.abs((t.filled[0] ?? 0) - 0.25)).toBeLessThan(0.05)
-  const source = (await desktop($))?.source ?? ''
+  // Steps: a ended 1/1, b at 1/2, c and d unreported 0/1 each
+  expect(Math.abs((t.filled[0] ?? 0) - 0.4)).toBeLessThan(0.05)
+  expect(t.all).toContain('2/5 steps')
+  const d = await desktop($)
+  expect(d?.alt).toBe('Agents: 2/5 steps, 40%, 3 running')
+  const source = d?.source ?? ''
   expect(boxes(source).length).toBe(1)
-  // One tick per agent past the fill
+  // One tick per step past the fill
   expect((/<g class="tk">(.*?)<\/g>/.exec(source)?.[1]?.match(/<rect/g) ?? []).length).toBeGreaterThan(0)
 })
 
@@ -142,13 +146,14 @@ test('row: a running worker’s step with segments, the counts with the plain ba
   session(on)
   await spawn($, 'a', 'reviewer')
   await spawn($, 'b')
-  expect((await desktop($))?.alt).toBe('Agents: 0/2 agents, 0%, 2 running')
+  expect((await desktop($))?.alt).toBe('Agents: 0/2 steps, 0%, 2 running')
   await report($, 'a', 5, 8)
-  expect((await desktop($))?.alt).toBe('Agents: 0/2 agents, 0%, reviewer: step 5/8')
+  expect((await desktop($))?.alt).toBe('Agents: 5/9 steps, 55%, reviewer: step 5/8')
   expect((await terminal($)).all).toContain('· reviewer: step 5/8')
   await plan($, 8)
   await report($, 'a', 6, 8)
-  expect((await desktop($))?.alt).toBe('Agents: 0/10 agents, 0%, 2 running, 8 waiting')
+  // 6/8, the unreported run 0/1, eight waiting tasks 0/1 each
+  expect((await desktop($))?.alt).toBe('Agents: 6/17 steps, 35%, 2 running, 8 waiting')
 })
 
 test('row: a failed run is told ahead of the step, in the warning colour', async ($, on) => {
@@ -167,10 +172,10 @@ test('row: ended when all ended clean; nothing when nothing works and tasks wait
   await plan($, 3)
   await spawn($, '1')
   await finish($, '1')
-  expect((await desktop($))?.alt).toBe('Agents: 1/3 agents, 33%')
+  expect((await desktop($))?.alt).toBe('Agents: 1/3 steps, 33%')
   await ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok' })
   const d = await desktop($)
-  expect(d?.alt).toBe('Agents: 1/1 agents, 100%, ended')
+  expect(d?.alt).toBe('Agents: 1/1 steps, 100%, ended')
   expect(noteOf(d?.source ?? '')).toMatchObject({ text: 'ended', isWarn: false })
 })
 
@@ -229,8 +234,8 @@ test('row: 100% is for the last end alone', async ($, on) => {
 // ---- languages ----
 
 for (const [lang, unit, running, ended] of [
-  ['ru_RU.UTF-8', '1/2 агентов', '1 в работе', 'завершено'],
-  ['he_IL.UTF-8', '1/2 סוכנים', '1 בעבודה', 'הסתיים'],
+  ['ru_RU.UTF-8', '1/2 шагов', '1 в работе', 'завершено'],
+  ['he_IL.UTF-8', '1/2 צעדים', '1 בעבודה', 'הסתיים'],
 ] as const) {
   test(`row: every word is in the language (${lang})`, async ($, on) => {
     session(on)
@@ -291,7 +296,7 @@ test('row: a long name is clipped, and a narrow desktop row cuts it, never the s
   await spawn($, 'a', LONG)
   await report($, 'a', 5, 8)
   // The panel's name, clipped to 24
-  expect((await desktop($))?.alt).toBe('Agents: 0/1 agents, 0%, Independent review of t…: step 5/8')
+  expect((await desktop($))?.alt).toBe('Agents: 5/8 steps, 62%, Independent review of t…: step 5/8')
   for (const cols of [60, 80]) {
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(cols) })
     const note = noteOf(String((await ui.find({ type: 'Svg' }))?.props.source))?.text
@@ -330,8 +335,8 @@ test('row: a bar narrower than the pill drops the unit', async ($, on) => {
   const source = String((await ui.find({ type: 'Svg' }))?.props.source)
   await ui.unmount()
   expect(source).toContain('>0/1</text>')
-  expect(source).not.toContain('0/1 agents')
-  expect((await desktop($))?.source).toContain('>0/1 agents</text>')
+  expect(source).not.toContain('0/1 steps')
+  expect((await desktop($))?.source).toContain('>0/1 steps</text>')
 })
 
 test('row: the desktop has no crew button either', async ($, on) => {
@@ -390,7 +395,7 @@ test('row: on a very narrow desktop row the text never runs over the percent', a
   // The mod's own width estimate, at the note's 11px
   const width = (s: string) => [...s].reduce((w, ch) => w + 11 * (/[\s.,:;'|!il1()[\]]/.test(ch) ? 0.3 : /[A-Zmw%]/.test(ch) ? 0.72 : ch === '…' ? 0.56 : 0.56), 0)
   const said: string[] = []
-  for (const cols of [44, 40, 36, 30]) {
+  for (const cols of [48, 44, 36, 30]) {
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(cols) })
     const source = String((await ui.find({ type: 'Svg' }))?.props.source)
     await ui.unmount()
@@ -398,11 +403,12 @@ test('row: on a very narrow desktop row the text never runs over the percent', a
     said.push(note?.text ?? '')
     if (!note) continue
     const barX = Number(/<g transform="translate\(([\d.]+),/.exec(source)?.[1])
-    // The percent is right-anchored at its x; "0%" is 2 characters at 12.5px
-    const percent = Number(/<text class="m" x="([\d.]+)"[^>]*text-anchor="end"/.exec(source)?.[1]) - 16
+    // The percent is right-anchored at its x; "62%" is 3 characters at 12.5px
+    const percent = Number(/<text class="m" x="([\d.]+)"[^>]*text-anchor="end"/.exec(source)?.[1]) - width('62%') * (12.5 / 11)
     expect(barX + note.x + width(note.text ?? '')).toBeLessThanOrEqual(percent)
   }
   // The name goes first, then the whole text
+  expect(said[0]).toMatch(/^I.*…: step 5\/8$/)
   expect(said[1]).toBe('…: step 5/8')
   expect(said[3]).toBe('')
 })
@@ -430,4 +436,59 @@ test('row: a run that ended short of its steps fills its segment', async ($, on)
   await report($, 'a', 1, 8)
   await finish($, 'a')
   expect((await terminal($)).filled[0]).toBe(1)
+})
+
+// ---- the steps ----
+
+test('row: one agent at step 5 of 8 and one unreported read 5/9 steps, the same in the alt, the pill and the terminal', async ($, on) => {
+  session(on)
+  await spawn($, 'a', 'reviewer')
+  await spawn($, 'b')
+  await report($, 'a', 5, 8)
+  const d = await desktop($)
+  // Rounded down: 5/9 is 55.6%
+  expect(d?.alt).toBe('Agents: 5/9 steps, 55%, reviewer: step 5/8')
+  expect(d?.source).toContain('>5/9 steps</text>')
+  expect(d?.source).toContain('>55%</text>')
+  const t = await terminal($)
+  expect(t.all).toContain('5/9 steps')
+  expect(t.all).toContain('55%')
+  expect(t.all).toContain('· reviewer: step 5/8')
+})
+
+test('row: a run that ended without a report counts 1/1', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await report($, 'b', 2, 4)
+  await finish($, 'a')
+  expect((await desktop($))?.alt).toBe('Agents: 3/5 steps, 60%, Task b: step 2/4')
+  expect((await terminal($)).all).toContain('3/5 steps')
+})
+
+test('row: a failed run counts all of its steps and stays amber', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await report($, 'a', 2, 6)
+  await finish($, 'a', 'error')
+  const d = await desktop($)
+  expect(d?.alt).toBe('Agents: 6/7 steps, 85%, 1 failed')
+  expect(noteOf(d?.source ?? '')).toMatchObject({ text: '1 failed', isWarn: true })
+  const [first] = boxes(d?.source ?? '')
+  expect(d?.source).toContain(`<rect class="w" x="${first?.x}" width="${first?.w}"`)
+  const t = await terminal($)
+  expect(t.segs[0]).toMatchObject({ color: 'yellow' })
+  expect(t.all).toContain('6/7 steps')
+})
+
+test('row: when every agent ended the row reads full, whatever they reported', async ($, on) => {
+  session(on)
+  for (const id of ['a', 'b', 'c', 'd']) await spawn($, id)
+  await report($, 'a', 1, 8)
+  await report($, 'b', 3, 3)
+  for (const id of ['a', 'b', 'c', 'd']) await finish($, id)
+  // 8 + 3 + 1 + 1
+  expect((await desktop($))?.alt).toBe('Agents: 13/13 steps, 100%, ended')
+  expect((await terminal($)).filled).toEqual([1])
 })
