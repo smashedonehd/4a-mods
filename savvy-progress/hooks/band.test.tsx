@@ -30,6 +30,25 @@ test('terminal: the row draws the title, bar and label as text, not an Svg', asy
   expect(await band($, 'terminal')).toEqual({ svg: 0, title: 1, label: 1 })
 })
 
+// Rows in load order, and as the band stacks them; ponytail stands for a mod that knows nothing of these
+for (const [loaded, stacked] of [
+  [['cache-keeper', 'plan-keeper', 'ponytail', 'savvy-progress'], ['cache-keeper', 'plan-keeper', 'savvy-progress', 'ponytail']],
+  [['savvy-progress', 'prompt-translate', 'ponytail', 'plan-keeper', 'cache-keeper'], ['cache-keeper', 'plan-keeper', 'savvy-progress', 'prompt-translate', 'ponytail']],
+  [['ponytail@x', 'savvy-progress@4a-mods', 'plan-keeper@4a-mods'], ['plan-keeper@4a-mods', 'savvy-progress@4a-mods', 'ponytail@x']],
+  [['ponytail', 'savvy-progress'], ['savvy-progress', 'ponytail']],
+  [['ponytail', 'plan-keeper'], ['plan-keeper', 'ponytail']],
+])
+  test(`the band stacks ${loaded?.join(', ')} with Agents right under Tasks`, async ($, on) => {
+    on('ui.render', { component: 'AbovePromptList' }, ($, e) => {
+      const { Box } = $.ui.resolve(e)
+      return <Box flexDirection="column">{e.props.rows.map(r => r.tree)}</Box>
+    })
+    const rows = loaded?.map(plugin => ({ plugin, tree: { type: 'Text', children: [plugin] } }))
+    const ui = await $.ui.mount({ plugin: 'savvy-progress', surface: 'desktop', component: 'AbovePromptList', props: { ...BAND.props, rows } as never })
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(stacked)
+    await ui.unmount()
+  })
+
 test('desktop: the row is still one Svg', async ($, on) => {
   await session($, on)
   expect(await band($, 'desktop')).toEqual({ svg: 1, title: 0, label: 0 })

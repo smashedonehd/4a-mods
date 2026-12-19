@@ -1282,6 +1282,15 @@ function pendingBanner($: any, e: any, count: number, canReload: boolean) {
   )
 }
 
+// The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
+// what has no such key (the engine's mode labels) first. Same rule in plugin-toggles, prompt-translate and savvy-progress: change all three.
+const FOOTER = ['cli', 'open', 'translate']
+const footerRow = (drawn: any, mine: any): any[] => {
+  const at = (c: any) => FOOTER.indexOf(c?.props?.key)
+  const row = drawn?.props?.key === 'footer' ? (drawn.children ?? []) : [drawn]
+  return [...row, mine].sort((a, b) => at(a) - at(b))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1298,16 +1307,18 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button } = $.ui.resolve(e)
-    const hint = await next(e)
+    const drawn = await next(e)
     const pending = await read($, dirty)
     return (
-      <Box>
-        {hint}
-        <Button
-          key="open"
-          label={pending > 0 ? `⚙ Toggles · ${pending} pending` : '⚙ Toggles'}
-          onPress={() => $.ui.open({ id: PANE, title: 'Toggles' })}
-        />
+      <Box key="footer" gap={1}>
+        {footerRow(
+          drawn,
+          <Button
+            key="open"
+            label={pending > 0 ? `⚙ Toggles · ${pending} pending` : '⚙ Toggles'}
+            onPress={() => $.ui.open({ id: PANE, title: 'Toggles' })}
+          />,
+        )}
       </Box>
     )
   })

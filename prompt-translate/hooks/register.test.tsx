@@ -1,3 +1,4 @@
+import type { Plugin } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
 
 const BAND = {
@@ -161,62 +162,119 @@ for (const [name, beneath] of [
     await ui.unmount()
   })
 
-const BESIDE = {
+const FOOT = {
   plugin: 'prompt-translate',
-  component: 'BesidePrompt',
+  component: 'SessionMode',
   surface: 'desktop',
-  props: { maxColumns: 20, floatRows: 0, floatColumns: 0, isWorking: false },
+  props: { modes: [] },
+  viewport: { columns: 100, rows: 40 },
 } as any
 
-// On the desktop EN is a cell beside the message box, pressed with the pointer,
-// and the line above the prompt goes.
-test('desktop: EN sits beside the prompt, a click translates, no line above', async ($, on) => {
+// On the desktop EN is a button in the footer, and the line above the prompt goes.
+test('desktop: EN sits in the footer, a press translates, no line above', async ($, on) => {
   const { filled } = box(on, ['Ahoj'], ok('Hello'))
-  const cell: any = await $.ui.mount(BESIDE) // `pointer` is missing from some builds' Mounted type
-  expect((await cell.find({ type: 'Client', key: 'translate' }))?.props.module).toMatch(/en\.tsx$/)
-  await cell.pointer({ type: 'up', x: 1, y: 0, button: 'left' })
+  const foot = await $.ui.mount(FOOT)
+  expect((await foot.find({ type: 'Button', key: 'translate' }))?.props).toMatchObject({ label: '🌐 EN', dimColor: false })
+  await foot.press({ key: 'translate' })
   expect(filled).toEqual([{ text: 'Hello', mode: 'replace' }])
   const band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Button', key: 'translate' })).toBeFalsy()
-  await band.unmount()
-  // A gutter too narrow for EN: no cell, and the line above comes back.
-  const narrow = await $.ui.mount({ ...BESIDE, props: { ...BESIDE.props, maxColumns: 3 } })
-  expect(await narrow.find({ type: 'Client', key: 'translate' })).toBeFalsy()
-  const back = await $.ui.mount(BAND)
-  expect((await back.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
-  await Promise.all([cell.unmount(), narrow.unmount(), back.unmount()])
+  await Promise.all([foot.unmount(), band.unmount()])
 })
 
-test('a right click, a pointer down or a post that is no press translates nothing', async ($, on) => {
-  const { asked } = box(on, ['Ahoj'], ok('Hello'))
-  const cell: any = await $.ui.mount(BESIDE) // `pointer` is missing from some builds' Mounted type
-  await cell.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
-  await cell.pointer({ type: 'up', x: 1, y: 0, button: 'right' })
-  await cell.post({ other: true })
-  expect(asked.length).toBe(0)
-  await cell.unmount()
+test('desktop: EN in the footer is dim while a translation runs', async ($, on) => {
+  let release = () => {}
+  const held = new Promise<void>(r => (release = r))
+  box(on, ['Ahoj'], async () => {
+    await held
+    return ok('Hello')
+  })
+  const foot = await $.ui.mount(FOOT)
+  const press = foot.press({ key: 'translate' })
+  const dim = async () => (await foot.find({ key: 'translate' }))?.props.dimColor
+  for (let i = 0; i < 50 && !(await dim()); i++);
+  expect(await dim()).toBe(true)
+  release()
+  await press
+  expect(await dim()).toBe(false)
+  await foot.unmount()
 })
 
-// A band already drawn redraws when the desktop cell starts or stops fitting.
-test('a desktop band already drawn drops EN once the cell fits, and takes it back', async ($, on) => {
+// A band already drawn redraws when the footer takes EN or gives it back.
+test('a desktop band already drawn drops EN once the footer has it, and takes it back when the chat is too narrow', async ($, on) => {
   box(on, ['Ahoj'], ok('Hello'))
   const band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Button', key: 'translate' })).toBeTruthy()
-  const cell = await $.ui.mount(BESIDE)
+  const foot = await $.ui.mount(FOOT)
   expect(await band.find({ type: 'Button', key: 'translate' })).toBeFalsy()
-  await cell.redraw({ ...BESIDE.props, maxColumns: 4 })
-  expect(await cell.find({ type: 'Client', key: 'translate' })).toBeFalsy()
-  expect(await band.find({ type: 'Button', key: 'translate' })).toBeTruthy()
-  await Promise.all([band.unmount(), cell.unmount()])
+  const narrow = await $.ui.mount({ ...FOOT, viewport: { columns: 59, rows: 40 } })
+  expect(await narrow.find({ key: 'translate' })).toBeFalsy()
+  expect((await band.find({ type: 'Button', key: 'translate' }))?.props.label).toBe('🌐 EN')
+  await Promise.all([band.unmount(), foot.unmount(), narrow.unmount()])
 })
 
-test('the terminal draws no cell beside the prompt and keeps EN above it', async ($, on) => {
+test('the terminal draws no EN in the footer and keeps it above the prompt', async ($, on) => {
   box(on, ['Ahoj'], ok('Hello'))
-  // Even with the desktop cell fitting at the same time.
-  const desk = await $.ui.mount(BESIDE)
-  const cell = await $.ui.mount({ ...BESIDE, surface: 'terminal' })
-  expect(await cell.find({ type: 'Client', key: 'translate' })).toBeFalsy()
+  // Even with the desktop's footer holding it at the same time.
+  const desk = await $.ui.mount(FOOT)
+  const foot = await $.ui.mount({ ...FOOT, surface: 'terminal' })
+  expect(await foot.find({ key: 'translate' })).toBeFalsy()
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await band.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
-  await Promise.all([desk.unmount(), cell.unmount(), band.unmount()])
+  await Promise.all([desk.unmount(), foot.unmount(), band.unmount()])
 })
+
+// The other two mods, as they draw in the footer: an inline plugin closes over nothing, so each is a copy of the shared rule
+const dot: Plugin = {
+  name: 'dot',
+  register(on) {
+    on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+      const { Box, Button } = $.ui.resolve(e)
+      const drawn = (await next(e)) as any
+      const at = (c: any) => ['cli', 'open', 'translate'].indexOf(c?.props?.key)
+      const row: any[] = drawn?.props?.key === 'footer' ? drawn.children : [drawn]
+      return Box({ key: 'footer', gap: 1, children: [...row, Button({ key: 'cli', label: 'CLI', onPress: () => $.ui.toast('CLI') })].sort((a, b) => at(a) - at(b)) })
+    })
+  },
+}
+const toggles: Plugin = {
+  name: 'toggles',
+  register(on) {
+    on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+      const { Box, Button } = $.ui.resolve(e)
+      const drawn = (await next(e)) as any
+      const at = (c: any) => ['cli', 'open', 'translate'].indexOf(c?.props?.key)
+      const row: any[] = drawn?.props?.key === 'footer' ? drawn.children : [drawn]
+      return Box({ key: 'footer', gap: 1, children: [...row, Button({ key: 'open', label: 'Toggles', onPress: () => $.ui.toast('Toggles') })].sort((a, b) => at(a) - at(b)) })
+    })
+  },
+}
+
+// This mod at each place in the chain, the others in both orders around it: all six nestings, then one or both missing
+const CHAINS: [outer: Plugin[], inner: Plugin[]][] = [
+  [[], [dot, toggles]],
+  [[], [toggles, dot]],
+  [[dot], [toggles]],
+  [[toggles], [dot]],
+  [[dot, toggles], []],
+  [[toggles, dot], []],
+  [[], [dot]],
+  [[dot], []],
+  [[], [toggles]],
+  [[toggles], []],
+  [[], []],
+]
+for (const [outer, inner] of CHAINS) {
+  const names = [...outer.map(p => p.name), 'translate', ...inner.map(p => p.name)]
+  const plugins = [...outer.map(p => ({ ...p, tier: 'prepend' as const })), ...inner.map(p => ({ ...p, tier: 'append' as const }))]
+  test(`footer order with ${names.join(' over ')}`, { plugins }, async ($, on) => {
+    const { filled } = box(on, ['Ahoj'], ok('Hello'))
+    const ui = await $.ui.mount(FOOT)
+    const rows = (await ui.findAll({ key: 'footer' })) as any[]
+    expect(rows.length).toBe(1)
+    expect(rows[0].children.map((c: any) => c.props?.key ?? 'modes')).toEqual(['modes', ...['cli', 'open', 'translate'].filter(k => k === 'translate' || plugins.some(p => p.name === (k === 'cli' ? 'dot' : 'toggles')))])
+    await ui.press({ key: 'translate' })
+    expect(filled.map(f => f.text)).toEqual(['Hello'])
+    await ui.unmount()
+  })
+}
