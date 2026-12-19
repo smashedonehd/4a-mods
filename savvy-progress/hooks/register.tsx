@@ -50,8 +50,8 @@ const stepCount = (v: unknown, last = 0): number => {
 }
 // Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
-// The lit >_ badge sits on a dark chip, where ACCENT is too dark to read
-const BADGE_ON = '#d4d2ff'
+// The lit >_ badge is green: violet on the dark chip was too hard to see
+const BADGE_ON = '#4ade80'
 // Top to bottom above the prompt; every other mod's row comes after these
 const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
 // The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,

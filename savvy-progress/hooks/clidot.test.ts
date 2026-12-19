@@ -221,7 +221,7 @@ const labelOf = async (ui: Found) => (await ui.find({ key: 'cli' } as never))?.p
 async function expectBadge(ui: Found, isOn: boolean) {
   expect((await ui.find({ key: 'cli' } as never))?.props).toMatchObject({ label: isOn ? ON : OFF, dimColor: !isOn })
   const badge = (await ui.find({ type: 'Text', text: /^>_$/ } as never))?.props
-  expect(badge?.color).toBe(isOn ? '#d4d2ff' : undefined)
+  expect(badge?.color).toBe(isOn ? '#4ade80' : undefined)
   expect(Boolean(badge?.bold)).toBe(isOn)
 }
 
