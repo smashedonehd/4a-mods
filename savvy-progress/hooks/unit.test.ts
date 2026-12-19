@@ -1,0 +1,321 @@
+import type { On } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+// The row counts one unit: ended runs out of runs handed out. Only the engine's
+// events (and the CLI records) move it.
+
+const PLUGIN = 'savvy-progress'
+const PROGRESS = 'mcp__savvy-progress__progress'
+const STEP = 'mcp__savvy-progress__step'
+const band = { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: 100, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
+
+function session(on: On, isDenied = false) {
+  const clock = { now: Date.parse('2026-12-19T10:00:00Z') }
+  on('clock.now', () => ({ value: clock.now }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
+  on('agent.spawn', (_$, e) => (isDenied ? { deny: 'no' } : { model: 'claude-opus-5-5', agentId: (e as { tool_use_id: string }).tool_use_id }) as never)
+  on('turn.complete', () => ({ text: '' }) as never)
+  on('turn.step', async function* () {
+    return { turnId: 'turn', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'claude-opus-5-5', input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never
+  })
+  return clock
+}
+
+const spawn = ($: Engine, id: string, description = `Task ${id}`) =>
+  $.agent.spawn({ tool_use_id: id, prompt: 'p', description, subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+
+const turnEnd = ($: Engine, agentId?: string, reason = 'answer') =>
+  ($.turn.complete as (e: unknown) => Promise<unknown>)({ ...(agentId ? { agentId } : {}), reason, answer: 'ok' })
+const finish = ($: Engine, id: string, reason?: string) => turnEnd($, id, reason)
+
+// One model request of a subagent: for a finished one, a follow-up sent to it
+const modelStep = async ($: Engine, id: string) => {
+  const stream = ($.turn.step as (e: unknown) => AsyncIterable<unknown>)({ turnId: 'turn', index: 0, model: 'claude-opus-5-5', messageCount: 1, agentId: id })
+  for await (const _ of stream) void _
+}
+
+const progress = ($: Engine, input: Record<string, unknown>) => $.tool.call({ tool: PROGRESS, ...input } as never)
+const titles = (n: number, from = 1) => Array.from({ length: n }, (_, i) => ({ title: `Task ${i + from}`, tier: 'light' }))
+const plan = ($: Engine, n: number, title = 'Plan') => progress($, { title, tasks: titles(n) })
+
+const drawn = ($: Engine) => $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+
+// The row's count, "1/3", or null when no row draws
+async function count($: Engine) {
+  const ui = await drawn($)
+  const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
+  await ui.unmount()
+  return texts.map(t => /^(?:Tasks )?(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
+}
+
+const dismiss = async ($: Engine) => {
+  const ui = await drawn($)
+  await ui.press({ key: 'savvy-dismiss' } as never)
+  await ui.unmount()
+}
+
+async function panel($: Engine) {
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
+  await ui.unmount()
+  return texts.join(' | ')
+}
+
+// ---- the number ----
+
+test('unit: eight tasks, one run ended and two at work, read 1/8 with five waiting', async ($, on) => {
+  session(on)
+  await plan($, 8)
+  for (const id of ['1', '2', '3']) await spawn($, id)
+  await finish($, '1')
+  expect(await count($)).toBe('1/8')
+  const texts = await panel($)
+  expect(texts).toContain('Planned · 5')
+  expect(texts).toContain('Plan')
+})
+
+test('unit: a second round of a task is one more run, and the panel plans the same one', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  for (const [id, title] of [['a', 'Task 1'], ['b', 'Task 1'], ['c', 'Task 2']] as const) {
+    await spawn($, id, title)
+    await finish($, id)
+  }
+  expect(await count($)).toBe('3/4')
+  expect(await panel($)).toContain('Planned · 1')
+})
+
+test('unit: two workers at 5/8 and 2/5 read 0/2, a fourth keeps the unit, the last end reads all', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 8, done: 5 } as never)
+  await $.tool.call({ tool: STEP, agentId: 'b', total: 5, done: 2 } as never)
+  expect(await count($)).toBe('0/2')
+  await spawn($, 'c')
+  await spawn($, 'd')
+  expect(await count($)).toBe('0/4')
+  for (const id of ['a', 'b', 'c', 'd']) await finish($, id)
+  expect(await count($)).toBe('4/4')
+})
+
+test('unit: a failed run is counted', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await finish($, 'a', 'error')
+  expect(await count($)).toBe('1/1')
+})
+
+test('unit: done, total and finished reported for a list never move its number', async ($, on) => {
+  session(on)
+  await plan($, 2)
+  await spawn($, '1')
+  await spawn($, '2')
+  await finish($, '1')
+  for (const input of [{ done: 2, total: 9 }, { done: 0, phase: 'review' }, { finished: true }]) {
+    await progress($, input)
+    expect(await count($)).toBe('1/2')
+  }
+})
+
+test('unit: nor the number of a wave with no list, a new title included', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await finish($, 'a')
+  for (const input of [{ title: 'Other', total: 9, done: 7 }, { done: 7, total: 9 }, { title: 'Third', finished: true }]) {
+    await progress($, input)
+    expect(await count($)).toBe('1/2')
+  }
+})
+
+test('unit: a legacy finished over waiting tasks ends the list, so they leave the total', async ($, on) => {
+  session(on)
+  await plan($, 8)
+  for (const id of ['1', '2', '3']) await spawn($, id)
+  await finish($, '1')
+  expect(await count($)).toBe('1/8')
+  await progress($, { finished: true })
+  expect(await count($)).toBe('1/3')
+})
+
+// ---- the list ----
+
+test('unit: tasks sent again under the same title, or none, keep the count', async ($, on) => {
+  session(on)
+  await plan($, 8)
+  for (const id of ['1', '2', '3']) await spawn($, id)
+  for (const id of ['1', '2', '3']) await finish($, id)
+  expect(await count($)).toBe('3/8')
+  await plan($, 8)
+  expect(await count($)).toBe('3/8')
+  await progress($, { tasks: titles(9) })
+  expect(await count($)).toBe('3/9')
+})
+
+test('unit: a new title starts a new list', async ($, on) => {
+  session(on)
+  await plan($, 8)
+  await spawn($, '1')
+  await finish($, '1')
+  await plan($, 2, 'Other')
+  // No run of it yet: no row
+  expect(await count($)).toBeNull()
+  await spawn($, 'x', 'Task 2')
+  expect(await count($)).toBe('0/2')
+})
+
+test('unit: a run that had ended before the list was reported is never counted', async ($, on) => {
+  session(on)
+  await spawn($, 'a', 'Task 1')
+  await finish($, 'a')
+  // No title: the runs of the list are not cleared
+  await progress($, { tasks: titles(2) })
+  expect(await count($)).toBeNull()
+  await spawn($, 'b', 'Task 2')
+  expect(await count($)).toBe('0/2')
+})
+
+test('unit: a run at work when the list arrives is counted', async ($, on) => {
+  session(on)
+  await spawn($, 'a', 'Task 1')
+  await plan($, 2)
+  expect(await count($)).toBe('0/2')
+  await finish($, 'a')
+  expect(await count($)).toBe('1/2')
+})
+
+test('unit: a run that ended before the list counts once a follow-up works it again', async ($, on) => {
+  const clock = session(on)
+  await spawn($, 'a')
+  await finish($, 'a')
+  await progress($, { tasks: titles(2) })
+  await modelStep($, 'a')
+  expect(await count($)).toBe('0/3')
+  clock.now += 1000
+  await finish($, 'a')
+  expect(await count($)).toBe('1/3')
+})
+
+test('unit: the list ends at a main turn end with no run at work, and later runs count as a wave', async ($, on) => {
+  const clock = session(on)
+  await plan($, 3)
+  for (const [id, want] of [['1', '1/3'], ['2', '2/3'], ['3', '3/3']] as const) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+    expect(await count($)).toBe(want)
+  }
+  await turnEnd($)
+  expect(await count($)).toBe('3/3')
+  clock.now += 1000
+  await spawn($, 'd')
+  expect(await count($)).toBe('0/1')
+  await finish($, 'd')
+  expect(await count($)).toBe('1/1')
+})
+
+test('unit: the tasks still waiting go with the list', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  await spawn($, '1')
+  await finish($, '1')
+  // The subagent's own turn end ended nothing
+  expect(await count($)).toBe('1/3')
+  await turnEnd($)
+  expect(await count($)).toBe('1/1')
+})
+
+test('unit: a run that ends while the main session idles holds the count until its next turn end', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  await spawn($, '1')
+  await turnEnd($)
+  expect(await count($)).toBe('0/3')
+  await finish($, '1')
+  expect(await count($)).toBe('1/3')
+  await turnEnd($)
+  expect(await count($)).toBe('1/1')
+})
+
+test('unit: a late done or finished leaves an ended list as it was', async ($, on) => {
+  const clock = session(on)
+  await plan($, 3)
+  for (const id of ['1', '2']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await turnEnd($)
+  await progress($, { done: 3 })
+  await progress($, { finished: true })
+  expect(await count($)).toBe('2/2')
+})
+
+test('unit: a follow-up to a run of an ended list keeps that list', async ($, on) => {
+  const clock = session(on)
+  await plan($, 2)
+  for (const id of ['1', '2']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await turnEnd($)
+  await modelStep($, '1')
+  expect(await count($)).toBe('1/2')
+})
+
+test('unit: tasks reported after a list ended start a new one', async ($, on) => {
+  session(on)
+  await plan($, 2)
+  await spawn($, '1')
+  await finish($, '1')
+  await turnEnd($)
+  await plan($, 2)
+  expect(await count($)).toBeNull()
+  await spawn($, 'b', 'Task 2')
+  expect(await count($)).toBe('0/2')
+})
+
+test('unit: a legacy finished: true ends the list, and a later run counts as a wave', async ($, on) => {
+  const clock = session(on)
+  await plan($, 3)
+  await spawn($, '1')
+  await progress($, { finished: true })
+  expect(await count($)).toBe('0/1')
+  clock.now += 1000
+  await spawn($, 'x')
+  expect(await count($)).toBe('0/2')
+  expect(await panel($)).not.toContain('Planned')
+})
+
+test('unit: the dismiss ends the list', async ($, on) => {
+  const clock = session(on)
+  await plan($, 3)
+  await spawn($, '1')
+  await dismiss($)
+  expect(await count($)).toBeNull()
+  await finish($, '1')
+  clock.now += 1000
+  await spawn($, 'b')
+  expect(await count($)).toBe('0/1')
+})
+
+// ---- the reports ----
+
+test('unit: every old shape of progress answers ok', async ($, on) => {
+  session(on)
+  for (const input of [{ done: 1 }, { total: 3 }, { phase: 'review' }, { finished: true }, { title: 'T' }, {}]) {
+    expect(await progress($, input)).toMatchObject({ result: 'ok' })
+  }
+})
+
+test('unit: a denied delegation leaves no run', async ($, on) => {
+  session(on, true)
+  await spawn($, 'a')
+  expect(await panel($)).toContain('No subagents yet.')
+  expect(await count($)).toBeNull()
+})

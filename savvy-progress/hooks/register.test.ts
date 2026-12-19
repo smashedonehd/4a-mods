@@ -25,16 +25,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
       return { value: { isPlaced: true } }
     })
 
-    const reported = await $.tool.call(plan as never)
-    expect(reported).toMatchObject({ result: 'ok: Tasks 0/2' })
+    expect(await $.tool.call(plan as never)).toMatchObject({ result: 'ok' })
 
-    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: band })
-    // Two planned tasks, none started: the crew button counts both.
-    expect((await ui.find({ key: 'savvy-agents' }))?.props.label).toBe('×2')
+    // A list with no run yet draws no row: the panel holds its two planned tasks
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
+    expect(await ui.find({ text: /Planned · 2/ })).toBeDefined()
 
     await $.tool.call({ tool: PROGRESS, done: 1 } as never)
     expect(opened).toEqual(['savvy-agents'])
-    expect(await $.tool.call({ tool: PROGRESS, finished: true } as never)).toMatchObject({ result: 'ok: Done' })
+    expect(await $.tool.call({ tool: PROGRESS, finished: true } as never)).toMatchObject({ result: 'ok' })
   })
 
   // The schema's enum and bounds are advice to the model: a call outside them must still draw.
@@ -46,10 +45,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       ...Array.from({ length: 500 }, (_, i) => ({ title: `Task ${i}`, tier: 'light' })),
     ]
     const reported = await $.tool.call({ tool: PROGRESS, title: 'Odd input', phase: 'delegate', tasks, total: 1e9 } as never)
-    expect(reported).toMatchObject({ result: 'ok: Tasks 0/200' })
-
-    const bar = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: band })
-    expect((await bar.find({ key: 'savvy-agents' }))?.props.label).toBe('×200')
+    expect(reported).toMatchObject({ result: 'ok' })
 
     const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
     expect(await ui.find({ text: /Planned · 200/ })).toBeDefined()
@@ -61,15 +57,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
   // The stored title is clipped, so the incoming one is clipped before the two are compared.
   test(`${surface}: a title past the cap is still the same flow`, async ($, on) => {
     on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('clock.now', () => ({ value: 0 }) as never)
+    on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a' }) as never)
     const long = 'L'.repeat(500)
+    const tasks = [{ title: 'One', tier: 'light' }, { title: 'Two', tier: 'light' }]
 
-    const first = await $.tool.call({ tool: PROGRESS, title: long, phase: 'delegate', total: 4, done: 2 } as never)
-    expect(first).toMatchObject({ result: 'ok: Tasks 2/4' })
+    await $.tool.call({ tool: PROGRESS, title: long, tasks } as never)
+    await $.agent.spawn({ tool_use_id: 'a', prompt: 'p', description: 'One', subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+    await $.tool.call({ tool: PROGRESS, title: long, tasks } as never)
 
-    // Repeating the long title keeps the counters instead of starting over at 0/0.
-    expect(await $.tool.call({ tool: PROGRESS, title: long } as never)).toMatchObject({ result: 'ok: Tasks 2/4' })
-
-    const started = await $.tool.call({ tool: PROGRESS, title: 'Another flow', phase: 'delegate', total: 3 } as never)
-    expect(started).toMatchObject({ result: 'ok: Tasks 0/3' })
+    // The same list, not a new one: its run stays in the panel and is not planned again
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
+    expect(await ui.find({ text: /Planned · 1/ })).toBeDefined()
   })
 }

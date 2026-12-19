@@ -14,6 +14,10 @@ export type Flow = {
   phase: Phase
   isFinished: boolean
   tasks: PlannedTask[]
+  /** Set once the flow has tasks, which makes it a list: the ends of runs that had happened by then, which it never counts. */
+  skip?: string[]
+  /** The runs an ended list counted. */
+  ran?: string[]
   /** Worked out at the drawing, never stored: the subagents' own parts of the bar when it counts their steps. */
   parts?: BarPart[]
   /** Some part has steps a worker reported: the label says Steps, not Tasks. */
@@ -69,7 +73,6 @@ declare module 'claude-code' {
   interface PluginState {
     'savvy-progress': {
       flow: Flow | null
-      kept: Flow | null
       agents: AgentRun[]
       panel: Panel
       now: number

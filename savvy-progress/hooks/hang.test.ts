@@ -63,12 +63,12 @@ async function panel($: Engine) {
   return texts.join(' | ')
 }
 
-// The band's label: its Tasks n/m or Done, null when no band draws
+// The band's count, "1/3", null when no band draws
 async function label($: Engine) {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
   await ui.unmount()
-  return texts.find(t => /^(Tasks \d+\/\d+|Done)$/.test(t)) ?? null
+  return texts.map(t => /^(?:Tasks )?(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
 const count = (s: string, ch: string) => s.split(ch).length - 1
@@ -169,17 +169,50 @@ test('hang: a CLI worker with no write for three beats is unresponsive, and a be
   expect(again).not.toContain('Not responding')
 })
 
-test('hang: an unresponsive worker is neither finished nor done for the band', async ($, on) => {
+const turnEnd = ($: Engine) => ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok' })
+const list = { tool: PROGRESS, title: 'Flow', tasks: [{ title: 'Quiet one', tier: 'light' }, { title: 'Task b', tier: 'light' }] }
+
+test('hang: an unresponsive worker is not counted ended, and holds its list open', async ($, on) => {
   const { clock } = session(on, 'P', { 'cli/P/W': record })
   await $.session.start(start as never)
-  await $.tool.call({ tool: PROGRESS, title: 'Flow', total: 1, phase: 'delegate', tasks: [{ title: 'Quiet one', tier: 'light' }] } as never)
+  await $.tool.call(list as never)
   await clock.advance(200_000)
   expect(await panel($)).toContain('Not responding · 1')
-  // Not counted accepted or ended: the plan is still open
-  expect(await label($)).toBe('Tasks 0/1')
-  await $.tool.call({ tool: PROGRESS, done: 1, finished: true } as never)
-  // A plan finished over a worker that has not ended: its wave shows, never Done
-  expect(await label($)).toBe('Tasks 0/1')
+  expect(await label($)).toBe('0/2')
+  await turnEnd($)
+  expect(await label($)).toBe('0/2')
+})
+
+test('hang: a CLI worker not read yet at the main turn end holds the list open', async ($, on) => {
+  const { clock, store } = session(on, 'P')
+  await $.session.start(start as never)
+  await $.tool.call(list as never)
+  store.set('cli/P/W', record)
+  await turnEnd($)
+  await clock.advance(5000)
+  expect(await label($)).toBe('0/2')
+})
+
+test('hang: a CLI worker that ended before the list but was not read yet is not counted', async ($, on) => {
+  const { clock, store } = session(on, 'P')
+  await $.session.start(start as never)
+  store.set('cli/P/W', { ...record, status: 'done', endedAt: T0 })
+  await $.tool.call(list as never)
+  await spawn($, 'b')
+  await clock.advance(5000)
+  expect(await label($)).toBe('0/2')
+})
+
+test('hang: a quiet worker at work when the list arrived stays counted once closed as failed', async ($, on) => {
+  // Written 29 minutes ago: closed a minute from now, its end set at that old write
+  const at = T0 - 29 * 60_000
+  const { clock } = session(on, 'P', { 'cli/P/W': { ...record, startedAt: at, at } })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  await $.tool.call(list as never)
+  expect(await label($)).toBe('0/2')
+  await clock.advance(61_000)
+  expect(await label($)).toBe('1/2')
 })
 
 test('hang: an unresponsive worker is failed once CLI_STALE_MS has passed', async ($, on) => {
@@ -277,6 +310,46 @@ test('hang: a listing still open is not asked for again', async ($, on) => {
   gate.p = null
   await clock.advance(5000)
   expect(state.asked).toBe(2)
+})
+
+test('hang: a run spawned again under its id while the listing is open stays running', async ($, on) => {
+  const { clock, state } = session(on, 'P')
+  await $.session.start(start as never)
+  await spawn($, 'a')
+  state.listing = ['a:completed']
+  let open = () => {}
+  gate.p = new Promise<void>(r => (open = r))
+  await clock.advance(5000)
+  expect(state.asked).toBe(1)
+  await clock.advance(1000)
+  await spawn($, 'a')
+  open()
+  gate.p = null
+  await clock.advance(1000)
+  expect(await panel($)).toContain('Running · 1')
+})
+
+test('hang: a listing that never answers is given up, and its late answer ends nothing', async ($, on) => {
+  const { clock, state } = session(on, 'P')
+  await $.session.start(start as never)
+  await spawn($, 'a')
+  state.listing = ['a']
+  let open = () => {}
+  gate.p = new Promise<void>(r => (open = r))
+  await clock.advance(5000)
+  gate.p = null
+  await clock.advance(25_000)
+  expect(state.asked).toBe(1)
+  // 30 s after it was asked
+  await clock.advance(5000)
+  expect(state.asked).toBe(2)
+  state.listing = ['a:completed']
+  open()
+  await clock.advance(1000)
+  expect(await panel($)).toContain('Running · 1')
+  // The next listing is heard again
+  await clock.advance(5000)
+  expect(await panel($)).toContain('Finished · 1')
 })
 
 test('hang: an unresponsive worker has its own section on the desktop', async ($, on) => {

@@ -16,16 +16,8 @@ const mainPose = atom({ plugin: 'savvy-progress', key: 'pose' } as const, 'wait'
 // The wave whose band was dismissed, by the id of the run that was its first: the
 // band without a reported plan stays away from every wave that run is in
 const dismissed = atom({ plugin: 'savvy-progress', key: 'dismissed' } as const, '')
-// An open plan from before a /clear, for the next call that goes on with it
-const kept = atom({ plugin: 'savvy-progress', key: 'kept' } as const, null)
 // The CLI worker whose transcript the person asked for (the cli-agents mod opens it)
 const cliView = atom({ plugin: 'savvy-progress', key: 'cliView' } as const, null)
-
-// The plan a call goes on with: the flow, else the one kept aside at a /clear
-const planOf = async ($: EngineInterface): Promise<Flow | null> => (await read($, flow)) ?? (await read($, kept))
-
-// The band's plan gone, the one kept aside with it
-const dropPlan = ($: EngineInterface) => Promise.all([update($, flow, () => null), update($, kept, () => null)])
 
 const TOOL = 'mcp__savvy-progress__progress'
 const STEP_TOOL = 'mcp__savvy-progress__step'
@@ -45,18 +37,8 @@ const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light'
 const MAX_TASKS = 200
 const MAX_AFTER = 20
 const MAX_TITLE = 120
-// Subagents in one wave before the band draws without a reported plan
-const AUTO_MIN = 2
 const ACCENT = '#8f8cf4'
 const DONE = '#5fbf8f'
-// Few enough subagents that the band counts their own steps instead of the
-// subagents (1.7.0). Three parts of the bar still read at a glance; with more,
-// each part gets too thin to tell its fill apart, and a count of agents says more.
-const STEP_MAX = 3
-// One colour per subagent's part of the bar, by its place: the accent, then a
-// teal and an orange, mid tones that read on the light and the dark track alike.
-const PART_COLORS = [ACCENT, '#36a9c4', '#e08a4f'] as const
-
 type ProgressInput = {
   title?: string
   total?: number
@@ -220,8 +202,22 @@ const blank = (): Flow => ({
   tasks: [],
 })
 
+// A finished flow takes a new list only from `tasks`: a late `done` or `finished` leaves it as it ended
 const isNewFlow = (prev: Flow | null, input: ProgressInput): boolean =>
-  !prev || prev.isFinished || (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title)
+  !prev ||
+  (prev.isFinished && !!input.tasks?.length) ||
+  (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title)
+
+// One end of one run: a follow-up that works again ends anew, under a new key
+const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
+const isSkipped = (f: Flow, a: AgentRun): boolean => !!f.skip?.includes(endKey(a))
+
+// A flow that ends; a task list keeps the runs it counted
+const closed = (f: Flow, list: AgentRun[]): Flow => ({
+  ...f,
+  isFinished: true,
+  ran: f.ran ?? (f.skip ? list.filter(a => !isSkipped(f, a)).map(a => a.id) : undefined),
+})
 
 // Only a known tier is kept: the name is later a key into the tier tables.
 const tierName = (v: string): string => {
@@ -239,22 +235,26 @@ const cleanTasks = (tasks: ProgressInput['tasks']): PlannedTask[] | undefined =>
       after: (t.after ?? []).filter(n => Number.isInteger(n) && n > 0).slice(0, MAX_AFTER),
     }))
 
-const merge = (prev: Flow | null, input: ProgressInput): Flow => {
+const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow => {
   // A new title means a new flow: never carry counters over from an earlier one.
   const base = isNewFlow(prev, input) || !prev ? blank() : { ...blank(), ...prev }
   const tasks = cleanTasks(input.tasks) ?? base.tasks
   const total = Math.min(MAX_TASKS, Math.max(0, Math.round(input.total ?? (input.tasks ? tasks.length : base.total))))
   const done = Math.min(total || Infinity, Math.max(0, Math.round(input.done ?? base.done)))
   const phase = input.phase && PHASES.includes(input.phase) ? input.phase : base.phase
-  return {
+  const isFinished = input.finished === true || base.isFinished
+  const next: Flow = {
     ...base,
     title: clip(input.title?.trim() || base.title, MAX_TITLE),
     total,
     done,
-    phase: input.finished ? 'close' : phase,
-    isFinished: input.finished === true,
+    phase: isFinished ? 'close' : phase,
+    isFinished,
     tasks,
+    // A list begins with its first tasks: a run that had ended by then is never counted
+    skip: base.skip ?? (tasks.length ? list.filter(a => a.status !== 'running').map(endKey) : undefined),
   }
+  return isFinished ? closed(next, list) : next
 }
 
 const label = (f: Flow): string => {
@@ -643,18 +643,23 @@ const ENGINE_END: Partial<Record<string, AgentStatus>> = { completed: 'done', fa
 // The engine is asked this often (in ticks) while a subagent runs: `turn.complete`
 // is the usual end, this is for a run whose end never came.
 const END_POLL_TICKS = 5
+// A listing unanswered for this many ticks is given up, and another is asked
+const LIST_GIVE_UP_TICKS = 30
 
 // Ends the runs the engine lists as ended. A list that fails, is empty or does not
 // name a run ends nothing. The list takes a moment: a run is ended only if it still
-// runs, with the steps it had when asked (a turn that ended it meanwhile, or woke it
-// again, has the last word).
-const endListed = async ($: EngineInterface, asked: AgentRun[]): Promise<void> => {
+// runs, is the run that was asked about (not one spawned again under its id) and
+// has the steps it had then (a turn that ended it meanwhile, or woke it again, has
+// the last word).
+const endListed = async ($: EngineInterface, asked: AgentRun[], isAwaited: () => boolean): Promise<void> => {
   const listed = await listedAgents($)
+  // Given up while it was out: its answer is too old to end anything
+  if (!isAwaited()) return
   const list = await read($, agents)
   for (const a of asked) {
     if (a.status !== 'running' || !a.agentId) continue
     const cur = list.find(r => r.id === a.id)
-    if (cur?.status !== 'running' || cur.steps !== a.steps) continue
+    if (cur?.status !== 'running' || cur.steps !== a.steps || cur.startedAt !== a.startedAt) continue
     const status = ENGINE_END[listed.find(i => i.id === a.agentId)?.status ?? '']
     if (status) await endRun($, a.agentId, status, await $.clock.now())
   }
@@ -776,6 +781,9 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
   return true
 }
 
+// The workers of session `id` read now; a worker itself passes '', it has none to read
+const readWorkers = ($: EngineInterface, id: string): Promise<boolean> => (id ? cliIngest($, id).catch(() => false) : Promise.resolve(false))
+
 // The current wave: the runs since the last moment none was running. A run begins
 // a wave when every run before it had ended by its start; one still running never
 // has. Worked out from the list at each draw, so nothing is kept per run.
@@ -789,71 +797,26 @@ const waveOf = (list: AgentRun[]): AgentRun[] => {
   return list.slice(from)
 }
 
-// The band when no open plan was reported: the current wave as a flow, finished
-// runs out of all of them. null below `min` runs (1 over a finished plan), or for
-// a wave the run `hidden` is in.
-const autoFlow = (list: AgentRun[], hidden: string, min: number): Flow | null => {
-  const crew = waveOf(list)
-  if (crew.length < min || crew.some(a => a.id === hidden)) return null
-  const running = crew.filter(a => a.status === 'running').length
-  const f: Flow = { ...blank(), title: tr().auto, total: crew.length, done: crew.length - running, running, phase: 'delegate', isFinished: running === 0 }
-  // Parts only while it runs: a finished wave is the one green Done bar
-  return crew.length <= STEP_MAX && running ? withSteps(f, crew) : f
-}
-
-// One subagent's part of the bar: its reported steps; 0/1 while it works without
-// a report and 1/1 once it ended without one. An ended run (failed too) is full,
-// as the wave counts it finished. A changed total is read as it stands now.
-const partOf = (a: AgentRun | undefined, isAccepted = false): Omit<BarPart, 'color'> => {
-  if (!a) return { done: isAccepted ? 1 : 0, total: 1, isRunning: false }
-  const total = Math.min(MAX_TASKS, a.stepTotal || 1)
-  const isRunning = a.status === 'running'
-  return { done: isRunning ? Math.min(total, a.stepTotal ? (a.stepDone ?? 0) : 0) : total, total, isRunning }
-}
-
-// The flow counted in steps: the parts' sums, each part with its colour. A slot
-// with no run is 0/1, or 1/1 when the plan counts it accepted.
-const withSteps = (f: Flow, runs: (AgentRun | undefined)[], accepted = 0): Flow => {
-  let left = accepted
-  const parts = runs.map((a, i) => ({ ...partOf(a, !a && left-- > 0), color: PART_COLORS[i] ?? ACCENT }))
-  return {
-    ...f,
-    total: parts.reduce((s, p) => s + p.total, 0),
-    done: parts.reduce((s, p) => s + p.done, 0),
-    parts,
-    isSteps: runs.some(a => a?.stepTotal),
+// The runs the row counts: an open list's runs since it began; an ended list's runs
+// until a run that is not one of them; else the current wave (`isWave`)
+const countedRuns = (f: Flow | null, list: AgentRun[]): { runs: AgentRun[]; isWave: boolean } => {
+  if (f?.skip) {
+    const ran = f.ran
+    if (!ran) return { runs: list.filter(a => !isSkipped(f, a)), isWave: false }
+    if (list.every(a => ran.includes(a.id) || isSkipped(f, a))) return { runs: list.filter(a => ran.includes(a.id)), isWave: false }
   }
+  return { runs: waveOf(list), isWave: true }
 }
 
-// An open plan of at most STEP_MAX tasks, counted in steps: each task is the
-// latest run of the wave that carries its title and no earlier task took, else a
-// run of the wave no task names. Only the wave: an ended run of an earlier round
-// with the same title is not this task's. Slots with no run fill from the plan's
-// accepted count. A bigger plan counts tasks.
-const planSteps = (f: Flow, list: AgentRun[]): Flow => {
-  if (f.total < 1 || f.total > STEP_MAX) return f
-  const wave = waveOf(list)
-  const runs: (AgentRun | undefined)[] = []
-  for (let i = 0; i < f.total; i++) {
-    const title = norm(f.tasks?.[i]?.title ?? '')
-    runs.push(title ? wave.findLast(a => norm(a.description) === title && !runs.includes(a)) : undefined)
-  }
-  const free = wave.filter(a => !runs.includes(a))
-  const slots = runs.map(a => a ?? free.shift())
-  const ended = slots.filter(a => a && a.status !== 'running').length
-  return withSteps(f, slots, f.done - ended)
-}
+// The one unit: ended runs out of runs handed out (the counted runs and, in an open
+// list, the tasks none of them carries). Nothing the model reports moves it. The ✕
+// hides a wave; a reported list it drops.
+type Row = { runs: AgentRun[]; done: number; total: number }
 
-// What the band draws: the reported plan or the wave, whichever is still open
-// (the plan first), else whichever finished (the plan first). A finished plan
-// lets a wave of one run show over it.
-const bandFlow = (list: AgentRun[], reported: Flow | null, hidden: string): Flow | null => {
-  if (reported && !reported.isFinished) return planSteps(reported, list)
-  const auto = autoFlow(list, hidden, reported ? 1 : AUTO_MIN)
-  if (auto && !auto.isFinished) return auto
-  // Never Done while a run works. A running run is always in the wave, so this
-  // only holds back a finished plan whose wave was dismissed, until it ends.
-  return list.some(a => a.status === 'running') ? null : (reported ?? auto)
+const rowOf = (f: Flow | null, list: AgentRun[], hidden: string): Row | null => {
+  const { runs, isWave } = countedRuns(f, list)
+  if (!runs.length || (isWave && runs.some(a => a.id === hidden))) return null
+  return { runs, done: runs.filter(a => a.status !== 'running').length, total: runs.length + plannedOf(f, runs).length }
 }
 
 const totals = (list: AgentRun[], at: number) => {
@@ -1536,8 +1499,11 @@ export const register: Register = (on, options) => {
   let isInteractive = true
   let ticks = 0
   let cliSeen = false
-  // A listing still pending is not asked for again
-  let isEnding = false
+  // A listing still pending is not asked for again: the number of the one awaited
+  // (0 when none) and the tick it was asked on
+  let listings = 0
+  let awaited = 0
+  let awaitedSince = 0
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1634,15 +1600,17 @@ export const register: Register = (on, options) => {
         ticks++
         // A worker beats; a parent reads each second while it has workers, else every fifth
         if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
-        if (!w.key && selfId && (cliSeen || ticks % 5 === 0)) cliSeen = await cliIngest($, selfId).catch(() => false)
+        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w.key ? '' : selfId)
+        if (awaited && ticks - awaitedSince >= LIST_GIVE_UP_TICKS) awaited = 0
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
-        if (!isEnding && ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) {
-          isEnding = true
+        if (!awaited && ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) {
+          const mine = (awaited = ++listings)
+          awaitedSince = ticks
           try {
-            await endListed($, list)
+            await endListed($, list, () => awaited === mine)
           } finally {
-            isEnding = false
+            if (awaited === mine) awaited = 0
           }
         }
         const at = await $.clock.now()
@@ -1669,16 +1637,17 @@ export const register: Register = (on, options) => {
     // and changes nothing, or any subagent could rename, finish or reset the flow.
     if (e.agentId) return { result: 'ignored: only the main session reports the flow' }
     const input = e as unknown as ProgressInput
-    // With no flow, a plan kept aside at a /clear is the one this call goes on
-    // with, unless it names another or the plan had finished (`merge` starts anew)
-    const from = await planOf($)
-    if (isNewFlow(from, input) && input.title !== undefined) {
-      // A new flow starts with a clean list; agents still running stay.
-      await update($, agents, list => list.filter(a => a.status === 'running'))
+    // A worker that ended just now, not read yet, ended before this list
+    if (input.tasks?.length) await readWorkers($, w.key ? '' : selfId)
+    const list = await read($, agents)
+    const from = await read($, flow)
+    const next = await update($, flow, p => merge(p, input, list))
+    if (input.tasks?.length) {
+      // A new flow starts the panel clean; agents still running stay.
+      if (input.title !== undefined && isNewFlow(from, input)) await update($, agents, l => l.filter(a => a.status === 'running'))
+      if (next) await autoOpen($, next.title)
     }
-    const next = await update($, flow, p => merge(p ?? from, input))
-    if (next && input.tasks?.length) await autoOpen($, next.title)
-    return { result: `ok: ${label(next ?? blank())}` }
+    return { result: 'ok' }
   })
 
   // A worker's own progress: the call runs in the worker's loop, so agentId names it.
@@ -1731,30 +1700,7 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // Safety net: worker launches move the faint layer even if the orchestrator forgets to report.
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    const type = String(e.subagent_type ?? '')
-    if (!type.startsWith('savvy-')) return next(e)
-
-    // With no flow, the plan kept aside at a /clear is the one this worker works for
-    const plan = await planOf($)
-    await update($, flow, prev => {
-      const p = prev ?? plan
-      const base = p && !p.isFinished ? { ...blank(), ...p } : blank()
-      return { ...base, running: base.running + 1, phase: base.phase === 'plan' ? 'delegate' : base.phase }
-    })
-    try {
-      return await next(e)
-    } finally {
-      await update($, flow, prev => (prev ? { ...prev, running: Math.max(0, prev.running - 1) } : prev))
-    }
-  })
-
-  // A /clear (a handoff's auto clear too) leaves none of the session's state, but
-  // the orchestrator often goes on with its plan and reports without a title. The
-  // open plan waits here from the old session's end to the new one's start, then
-  // in `kept`, which a reload of this code does not lose.
-  let carried: Flow | null = null
+  // A reported list is not carried over a /clear: the row is then the runs still at work.
   on('session.end', async ($, e, next) => {
     if (w.isOn && e.reason !== 'clear') {
       try {
@@ -1766,12 +1712,9 @@ export const register: Register = (on, options) => {
     }
     if (e.reason === 'clear') {
       try {
-        // A finished plan comes too: like any finished flow, nothing goes on with it
-        carried = await planOf($)
-        // The band goes with the conversation, as the engine's own clear takes it
-        await dropPlan($)
+        await update($, flow, () => null)
       } catch {
-        // The end's short bound ran out: the plan is not kept
+        // The end's short bound ran out: the engine's own clear takes the state
       }
     }
     return next(e)
@@ -1781,8 +1724,6 @@ export const register: Register = (on, options) => {
   // are not, and no `session.start` fires. The ones still at work get a run at
   // once, not at their next model request. Their model shows with that request.
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
-    const c = carried
-    carried = null
     // The id stays the old one (workers report to it); a reload must know it is ours
     if (!w.key && selfId) {
       try {
@@ -1792,7 +1733,6 @@ export const register: Register = (on, options) => {
       }
     }
 
-    if (c) await update($, kept, () => c)
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {
@@ -1894,7 +1834,14 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const agentId = e.agentId
-    if (!agentId) await setPose($, 'wait')
+    if (!agentId) {
+      await setPose($, 'wait')
+      // Nobody will start the waiting tasks now: with no run active the list ends. A
+      // worker just started and not read yet is active; an unresponsive one is too.
+      await readWorkers($, w.key ? '' : selfId)
+      const runs = await read($, agents)
+      if (!runs.some(a => a.status === 'running')) await update($, flow, f => (f?.skip && !f.isFinished ? closed(f, runs) : f))
+    }
     // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short
     if (!agentId && w.isOn && !isInteractive) {
       const at = await $.clock.now()
@@ -1919,7 +1866,7 @@ export const register: Register = (on, options) => {
     const running = list.filter(a => stateOf(a) === 'running').reverse()
     const quiet = list.filter(a => a.unresponsive).reverse()
     const finished = list.filter(a => a.status !== 'running').reverse()
-    const planned = plannedOf(f, list)
+    const planned = plannedOf(f, countedRuns(f, list).runs)
     const t = totals(list, at)
     // The pane's title says "Agents"; inside, only the flow's own name.
     const title = f && !f.isFinished ? f.title : ''
@@ -2112,8 +2059,9 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const [list, reported, hidden] = await Promise.all([read($, agents), read($, flow), read($, dismissed)])
-    const f = bandFlow(list, reported, hidden)
-    if (f === null || e.props.hasSurvey) return next(e)
+    const r = rowOf(reported, list, hidden)
+    if (r === null || e.props.hasSurvey) return next(e)
+    const f: Flow = { ...blank(), title: tr().auto, total: r.total, done: r.done, phase: 'delegate' }
     // Draw this row with the other mods' bands beneath it. Claude Code's own placeholder ({ type: 'engine' }) is
     // never nested: the desktop drops a band that nests it. Same rule in cache-keeper, plan-keeper,
     // prompt-translate and savvy-progress: change all four.
@@ -2122,7 +2070,7 @@ export const register: Register = (on, options) => {
 
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
-    const crew = list.length + plannedOf(f, list).length
+    const crew = list.length + plannedOf(reported, countedRuns(reported, list).runs).length
     const isWorking = list.some(a => a.status === 'running')
     const crewButton = (
       <Button key="savvy-agents" label={`×${crew}`} plain onPress={() => void togglePane($)} />
@@ -2135,7 +2083,7 @@ export const register: Register = (on, options) => {
         plain
         role="dismiss"
         onPress={async () => {
-          await dropPlan($)
+          await update($, flow, () => null)
           // Read at the press: a wave may have begun since this row was drawn
           const runs = await read($, agents)
           await update($, dismissed, () => waveOf(runs)[0]?.id ?? '')

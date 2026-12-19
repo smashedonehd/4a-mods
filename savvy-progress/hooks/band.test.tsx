@@ -9,15 +9,18 @@ async function session($: Engine, on: On) {
   mock.env(on, { LANG: 'en_US.UTF-8' })
   on('settings.read', async () => ({ value: {} }) as never)
   on('session.start', async () => ({ cwd: '/repo' }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a' }) as never)
   await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
-  await $.tool.call({ tool: 'mcp__savvy-progress__progress', title: 'Ship it', total: 4, done: 1, phase: 'delegate' } as never)
+  await $.tool.call({ tool: 'mcp__savvy-progress__progress', title: 'Ship it', tasks: [{ title: 'One', tier: 'light' }, { title: 'Two', tier: 'light' }] } as never)
+  await $.agent.spawn({ tool_use_id: 'a', prompt: 'p', description: 'One', subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
 }
 
 async function band($: Engine, surface: 'terminal' | 'desktop') {
   const ui = await $.ui.mount({ plugin: 'savvy-progress', surface, ...BAND })
   const svg = await ui.findAll({ type: 'Svg' })
-  const title = await ui.findAll({ type: 'Text', text: /^Ship it$/ })
-  const label = await ui.findAll({ type: 'Text', text: /^Tasks 1\/4$/ })
+  const title = await ui.findAll({ type: 'Text', text: /^Subagents$/ })
+  const label = await ui.findAll({ type: 'Text', text: /^Tasks 0\/2$/ })
   await ui.unmount()
   return { svg: svg.length, title: title.length, label: label.length }
 }
