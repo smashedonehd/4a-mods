@@ -153,6 +153,7 @@ async function boot(cwd, id, opts = {}) {
           id = opts.idAfterClear
           await fire('classic.SessionStart', { source: 'clear' })
         }
+        if (c.command === 'clear' && opts.onClear) await opts.onClear()
       },
     },
     turn: { abort: async (x) => void log.push('abort:' + x.turnId) },
@@ -216,7 +217,12 @@ async function boot(cwd, id, opts = {}) {
     await fire('turn.complete', { reason: 'answer', ...e })
     await settle()
   }
-  return { fire, run, step, render, press, end, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
+  // The person types /clear: the chat gets a new session id
+  const clearChat = async (newId) => {
+    id = newId
+    await fire('classic.SessionStart', { source: 'clear' })
+  }
+  return { fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
 }
 
 // Every string a drawn tree shows, joined
@@ -931,11 +937,13 @@ const folderHash = (cwd) => {
   for (const ch of cwd.toLowerCase()) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0
   return h.toString(16)
 }
+const latestFor = (cwd, id8) => [...files.keys()].find((k) => k.includes('/latest-' + folderHash(cwd) + '-' + id8))
 const sentText = (s) => (s.sent[0] || {}).text || ''
 
 await check('latest handoffs are per chat: two chats in one folder each get their own back', async () => {
   const a = await boot('/w/two', 'aa000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat A') }) })
   await a.run('handoff', 'keep')
+  T += 60e3 // B newer than A: "own first" is told from "newest first"
   const b = await boot('/w/two', 'bb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat B') }) })
   await b.run('handoff', 'keep')
   assert.equal([...files.keys()].filter((k) => k.includes('/latest-' + folderHash('/w/two'))).length, 2, 'one file per chat')
@@ -985,6 +993,77 @@ await check('a legacy folder slot (1.15.1) still loads as a candidate and is mar
   assert.equal(JSON.parse(files.get(slot)).at, 0)
   const again = await (await boot('/w/legacy', 'lg000002-0', {})).run('handoff', 'continue')
   assert.match(again.text, /already used/)
+})
+
+await check('a handoff loaded from disk stays the chat own after /clear, though another chat saved a newer one', async () => {
+  await (await boot('/w/held', 'ha000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HA') }) })).run('handoff', 'keep')
+  const a = await boot('/w/held', 'ha000001-0', {}) // a restart: it loads its own from disk
+  T += 60e3
+  await (await boot('/w/held', 'hb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HB') }) })).run('handoff', 'keep')
+  await a.clearChat('ha000002-0')
+  await a.run('handoff', 'continue')
+  assert.ok(sentText(a).includes('chat HA') && !sentText(a).includes('chat HB'), sentText(a).slice(0, 200))
+  assert.equal(JSON.parse(files.get(latestFor('/w/held', 'ha000001'))).at, 0, 'its own is used up')
+  assert.ok(JSON.parse(files.get(latestFor('/w/held', 'hb000001'))).at > 0, 'the other chat handoff stays')
+})
+
+await check('a failed send leaves the handoff the chat own pick, though another chat saved a newer one', async () => {
+  await (await boot('/w/failed', 'hf000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HF') }) })).run('handoff', 'keep')
+  const o = { idAfterClear: 'hf000002-0', submitFail: true }
+  const a = await boot('/w/failed', 'hf000001-0', o)
+  await a.run('handoff', 'continue')
+  assert.equal(a.sent.length, 0, 'the send failed')
+  T += 60e3
+  await (await boot('/w/failed', 'hg000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat HG') }) })).run('handoff', 'keep')
+  o.submitFail = false
+  await a.run('handoff', 'continue')
+  assert.ok(sentText(a).includes('chat HF') && !sentText(a).includes('chat HG'), sentText(a).slice(0, 200))
+  assert.equal(JSON.parse(files.get(latestFor('/w/failed', 'hf000001'))).at, 0, 'used up once sent')
+})
+
+await check('drop leaves a newer handoff written since alone (the fid guard)', async () => {
+  let who = 'chat FB1'
+  const b = await boot('/w/fid', 'fb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor(who) }) })
+  await b.run('handoff', 'keep')
+  T += 60e3
+  // chat B saves again while chat A clears for B's first one
+  const onClear = async () => {
+    T += 60e3
+    who = 'chat FB2'
+    await b.run('handoff', 'keep')
+  }
+  const a = await boot('/w/fid', 'fa000001-0', { idAfterClear: 'fa000002-0', onClear })
+  await a.run('handoff', 'continue')
+  await settle() // the clear waited for chat B's second save
+  assert.ok(sentText(a).includes('chat FB1'), sentText(a).slice(0, 200))
+  const saved = JSON.parse(files.get(latestFor('/w/fid', 'fb000001')))
+  assert.ok(saved.at > 0 && saved.text.includes('chat FB2'), 'the newer handoff is not marked used')
+})
+
+await check('an incomplete newest handoff of another chat does not hide an older good one', async () => {
+  await (await boot('/w/inc', 'ia000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat IA') }) })).run('handoff', 'keep')
+  T += 60e3
+  files.set(`/home/.claude/mods-data/cache-keeper/handoffs/latest-${folderHash('/w/inc')}-ib000001-0.json`, JSON.stringify({ at: T, fid: 'ib000001-0:' + T, path: '', text: 'cut off' }))
+  T += 60e3
+  const s = await boot('/w/inc', 'iz000001-0', {})
+  await s.run('handoff', 'continue')
+  assert.ok(sentText(s).includes('chat IA'), sentText(s).slice(0, 200))
+})
+
+await check('pruning on start: a used latest file goes, an unreadable one only by age', async () => {
+  const dir = '/home/.claude/mods-data/cache-keeper/handoffs'
+  const put = (n, body, m) => (files.set(`${dir}/${n}`, body), mtimes.set(`${dir}/${n}`, m))
+  put('latest-beef-zqa00001-0.json', JSON.stringify({ at: 0 }), T - HOUR) // used
+  put('latest-beef-zqb00001-0.json', JSON.stringify({ at: T }), T - HOUR) // fresh, unused
+  put('latest-beef-zqc00001-0.json', '{broken', T - HOUR) // unreadable, fresh
+  put('latest-beef-zqd00001-0.json', '{broken', T - 13 * HOUR) // unreadable, expired
+  const s = await boot('/w/prune2', 'pr000002-0', { proc: () => ({ exitCode: 0, stdout: '', stderr: '' }) })
+  const gone = s.ran.filter((a) => a[0] === 'rm').flatMap((a) => a.slice(3)).map((p) => p.split('/').pop())
+  assert.ok(gone.includes('latest-beef-zqa00001-0.json'), 'used goes')
+  assert.ok(gone.includes('latest-beef-zqd00001-0.json'), 'unreadable and expired goes')
+  assert.ok(!gone.includes('latest-beef-zqb00001-0.json'), 'fresh and unused stays')
+  assert.ok(!gone.includes('latest-beef-zqc00001-0.json'), 'unreadable but fresh stays')
+  for (const n of ['a', 'b', 'c', 'd']) files.delete(`${dir}/latest-beef-zq${n}00001-0.json`)
 })
 
 await check('continue: older than 12 hours, another folder, Claude still working', async () => {

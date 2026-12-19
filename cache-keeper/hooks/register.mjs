@@ -426,7 +426,11 @@ async function loadLatestHandoff($) {
   if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
   const { own, others, unreadable } = await latestEntries($)
   const unused = others.filter((e) => e.saved && e.saved.at).sort((a, b) => b.saved.at - a.saved.at)
-  const pick = own || unused[0] || null
+  // The id changed since this chat took its handoff (/clear, a failed send): that one is still its own
+  const held = H.file
+  // An incomplete newest one must not hide an older good one
+  const complete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
+  const pick = own || unused.find((e) => e.file === held) || unused.find(complete) || unused[0] || null
   if (!pick && unreadable) return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
   const saved = pick && pick.saved
   H.text = ''
@@ -910,7 +914,6 @@ async function clearAndSend($) {
   H.text = ''
   H.path = ''
   H.fid = ''
-  H.file = ''
   H.plan = null
   H.fromDisk = false
   P.phase = ''
@@ -922,6 +925,8 @@ async function clearAndSend($) {
     await $.prompt.submit({ text, asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
     await dropLatestHandoff($, fid, latest)
+    // H.file stays until now: a failed send keeps this file the chat's own pick
+    if (H.file === latest) H.file = ''
     // After the handoff: /goal starts Claude working, which needs the handoff read
     if (goal) setGoalAgain($, goal)
   } catch {
@@ -1241,14 +1246,14 @@ async function pruneHandoffs($) {
     const dir = handoffFile('').replace(/\/$/, '')
     const [entries, keys] = await Promise.all([$.fs.list(dir), $.store.keys()]) // no folder: list throws
     const live = [S.id, ...keys.filter((k) => k.startsWith('hb:')).map((k) => k.slice(3))]
-    // A latest file is used when its at is 0 (or when it cannot be read)
+    // A latest file is used when its at is 0
     const used = []
     for (const e of entries) {
       if (!e || e.kind !== 'file' || !latestName(e.name)) continue
       try {
         if (!JSON.parse(await $.fs.read(`${dir}/${e.name}`)).at) used.push(e.name)
       } catch {
-        used.push(e.name)
+        // unreadable: goes by age only, like any other latest file
       }
     }
     const doomed = pruneNames(entries, now, live, used).map((n) => `${dir}/${n}`)
