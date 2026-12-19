@@ -533,14 +533,32 @@ export function goalInTranscript(jsonl) {
 
 export const PRUNE_DAYS = 30
 
+// How long a saved latest handoff stays eligible for "continue", also after a restart
+export const LATEST_HOURS = 12
+
+// The latest-handoff files: latest-<folder hash>-<session id>.json per chat, and the
+// folder's single slot latest-<folder hash>.json an older version wrote (id: '')
+export function latestName(name) {
+  const m = /^latest-([0-9a-f]+)(?:-([A-Za-z0-9-]+))?\.json$/.exec(String(name))
+  return m ? { key: m[1], id: m[2] || '' } : null
+}
+
 // Only names the mod writes: <date>-...-<id8>[-<n>][.draft].md (-<n>: a second
 // handoff of one chat in the same minute)
 const HANDOFF_NAME = /^\d{4}-\d{2}-\d{2}-[A-Za-z0-9-]+-[0-9a-f]{8}(?:-\d+)?(?:\.draft)?\.md$/
 
-// The dated handoffs to delete: handoff files older than PRUNE_DAYS, except the
-// newest of each chat still open (liveIds: session ids, or their first 8 chars)
-export function pruneNames(entries, nowMs, liveIds) {
+// The handoff files to delete. Dated handoffs: older than PRUNE_DAYS, except the
+// newest of each chat still open (liveIds: session ids, or their first 8 chars).
+// Latest files: used (usedNames) or older than LATEST_HOURS, except a chat still
+// open's own; the old folder slot has no chat to spare.
+export function pruneNames(entries, nowMs, liveIds, usedNames = []) {
   const live = new Set([...liveIds].map((x) => String(x).slice(0, 8)))
+  const used = new Set(usedNames)
+  const latestCutoff = nowMs - LATEST_HOURS * 3600e3
+  const stale = (entries || [])
+    .filter((e) => e && e.kind === 'file' && latestName(e.name))
+    .filter((e) => (used.has(e.name) || e.mtimeMs < latestCutoff) && !live.has(latestName(e.name).id.slice(0, 8)))
+    .map((e) => e.name)
   const files = (entries || []).filter((e) => e && e.kind === 'file' && HANDOFF_NAME.test(e.name))
   const newest = new Map() // id8 -> name of its newest file
   for (const f of files) {
@@ -551,7 +569,7 @@ export function pruneNames(entries, nowMs, liveIds) {
   }
   const keep = new Set([...newest.values()].map((f) => f.name))
   const cutoff = nowMs - PRUNE_DAYS * 24 * 3600e3
-  return files.filter((f) => f.mtimeMs < cutoff && !keep.has(f.name)).map((f) => f.name)
+  return [...files.filter((f) => f.mtimeMs < cutoff && !keep.has(f.name)).map((f) => f.name), ...stale]
 }
 
 // ---- the offer threshold ----------------------------------------------------
