@@ -19,8 +19,8 @@ async function session($: Engine, on: On) {
 async function band($: Engine, surface: 'terminal' | 'desktop') {
   const ui = await $.ui.mount({ plugin: 'savvy-progress', surface, ...BAND })
   const svg = await ui.findAll({ type: 'Svg' })
-  const title = await ui.findAll({ type: 'Text', text: /^Subagents$/ })
-  const label = await ui.findAll({ type: 'Text', text: /^Tasks 0\/2$/ })
+  const title = await ui.findAll({ type: 'Text', text: /^Agents$/ })
+  const label = await ui.findAll({ type: 'Text', text: /^0\/2 agents$/ })
   await ui.unmount()
   return { svg: svg.length, title: title.length, label: label.length }
 }

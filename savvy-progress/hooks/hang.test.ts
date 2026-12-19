@@ -352,6 +352,32 @@ test('hang: a listing that never answers is given up, and its late answer ends n
   expect(await panel($)).toContain('Finished · 1')
 })
 
+const rowOf = async ($: Engine) => {
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: band })
+  const svg = await ui.find({ type: 'Svg' })
+  await ui.unmount()
+  return { alt: String(svg?.props.alt), source: String(svg?.props.source) }
+}
+
+test('hang: an unresponsive worker is named ahead of a failed run, in the warning colour, and marked', async ($, on) => {
+  const { clock } = session(on, 'P', { 'cli/P/W': record })
+  await $.session.start(start as never)
+  await spawn($, 'a')
+  await finish($, 'a', 'error')
+  await clock.advance(200_000)
+  const row = await rowOf($)
+  expect(row.alt).toBe('Agents: 1/2 agents, 50%, Quiet one unresponsive')
+  expect(row.source).toMatch(/<text class="w"[^>]*>Quiet one unresponsive</)
+  expect(row.source.match(/<rect class="w"/g)?.length).toBe(2)
+})
+
+test('hang: two unresponsive workers are counted', async ($, on) => {
+  const { clock } = session(on, 'P', { 'cli/P/W': record, 'cli/P/X': { ...record, title: 'Another' } })
+  await $.session.start(start as never)
+  await clock.advance(200_000)
+  expect((await rowOf($)).alt).toBe('Agents: 0/2 agents, 0%, 2 unresponsive')
+})
+
 test('hang: an unresponsive worker has its own section on the desktop', async ($, on) => {
   const { clock } = session(on, 'P', { 'cli/P/W': record })
   await $.session.start(start as never)

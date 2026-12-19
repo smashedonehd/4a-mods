@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRun, BarPart, Flow, Panel, Phase, PlannedTask } from '../types'
+import type { AgentRun, Flow, Panel, Phase, PlannedTask } from '../types'
 
 const flow = atom({ plugin: 'savvy-progress', key: 'flow' } as const, null)
 const agents = atom({ plugin: 'savvy-progress', key: 'agents' } as const, [])
@@ -37,8 +37,11 @@ const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light'
 const MAX_TASKS = 200
 const MAX_AFTER = 20
 const MAX_TITLE = 120
+// Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
-const DONE = '#5fbf8f'
+// Up to this many agents (runs and waiting tasks) each has its own segment of the
+// bar; with more they get too thin to tell apart, and one plain bar says more
+const STEP_MAX = 3
 type ProgressInput = {
   title?: string
   total?: number
@@ -58,7 +61,7 @@ const STRINGS = {
   en: {
     pose: { think: 'thinking', write: 'working', wait: 'waiting for you', delegate: 'handing out tasks' },
     pane: 'Agents',
-    auto: 'Subagents',
+    row: { unresponsive: 'unresponsive', failed: 'failed', running: 'running', waiting: 'waiting', step: 'step', ended: 'ended' },
     cost: 'Cost',
     tokens: 'Tokens',
     time: 'Time',
@@ -80,13 +83,6 @@ const STRINGS = {
     isPlanned: 'planned',
     opened: 'Agents panel opened.',
     closed: 'Agents panel closed.',
-    done: 'Done',
-    steps: 'Steps',
-    plan: 'Plan',
-    design: 'Design',
-    tasks: 'Tasks',
-    review: 'Review',
-    busy: 'running',
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -94,7 +90,7 @@ const STRINGS = {
   ru: {
     pose: { think: 'думает', write: 'работает', wait: 'ждёт тебя', delegate: 'раздаёт задачи' },
     pane: 'Агенты',
-    auto: 'Субагенты',
+    row: { unresponsive: 'без ответа', failed: 'с ошибкой', running: 'в работе', waiting: 'в очереди', step: 'шаг', ended: 'завершено' },
     cost: 'Стоимость',
     tokens: 'Токены',
     time: 'Время',
@@ -116,13 +112,6 @@ const STRINGS = {
     isPlanned: 'запланирована',
     opened: 'Панель агентов открыта.',
     closed: 'Панель агентов закрыта.',
-    done: 'Готово',
-    steps: 'Шаги',
-    plan: 'План',
-    design: 'Дизайн',
-    tasks: 'Задачи',
-    review: 'Ревью',
-    busy: 'в работе',
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -130,7 +119,7 @@ const STRINGS = {
   he: {
     pose: { think: 'חושב', write: 'עובד', wait: 'מחכה לך', delegate: 'מחלק משימות' },
     pane: 'סוכנים',
-    auto: 'תת-סוכנים',
+    row: { unresponsive: 'ללא תגובה', failed: 'עם שגיאה', running: 'בעבודה', waiting: 'בהמתנה', step: 'צעד', ended: 'הסתיים' },
     cost: 'עלות',
     tokens: 'טוקנים',
     time: 'זמן',
@@ -152,13 +141,6 @@ const STRINGS = {
     isPlanned: 'מתוכנן',
     opened: 'חלונית הסוכנים נפתחה.',
     closed: 'חלונית הסוכנים נסגרה.',
-    done: 'הושלם',
-    steps: 'צעדים',
-    plan: 'תכנון',
-    design: 'עיצוב',
-    tasks: 'משימות',
-    review: 'בדיקה',
-    busy: 'בעבודה',
     ctx: 'הקשר',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
     effort: { low: 'נמוך', medium: 'בינוני', high: 'גבוה', xhigh: 'גבוה מאוד', max: 'מקסימלי' },
@@ -196,7 +178,6 @@ const blank = (): Flow => ({
   title: 'savvy-flow',
   total: 0,
   done: 0,
-  running: 0,
   phase: 'plan',
   isFinished: false,
   tasks: [],
@@ -257,30 +238,6 @@ const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow 
   return isFinished ? closed(next, list) : next
 }
 
-const label = (f: Flow): string => {
-  const s = tr()
-  if (f.isFinished) return s.done
-  if (f.phase === 'plan') return s.plan
-  if (f.phase === 'design') return s.design
-  const count = f.total ? `${f.done}/${f.total}` : `${f.running} ${s.busy}`
-  return `${f.phase === 'review' ? s.review : f.isSteps ? s.steps : s.tasks} ${count}`
-}
-
-// Never full while the flow is open: 100% is the finished flow's alone, so a
-// worker that reported its last step and still works reads 99%.
-const ratio = (f: Flow): number => (f.isFinished ? 1 : f.total ? Math.min(0.99, f.done / f.total) : 0)
-
-// Where each part of the bar starts, ends and is filled to, in units of `w`
-const partSpans = (parts: BarPart[], total: number, w: number) => {
-  let sum = 0
-  return parts.map(p => {
-    const start = Math.round((w * sum) / total)
-    sum += p.total
-    const end = Math.round((w * sum) / total)
-    return { ...p, start, end, fill: start + Math.round(((end - start) * p.done) / p.total) }
-  })
-}
-
 // Deterministic noise so the dither does not shimmer between redraws.
 const noise = (x: number, y: number): number => {
   const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453
@@ -288,8 +245,9 @@ const noise = (x: number, y: number): number => {
 }
 
 // The whole row is one SVG: the desktop wraps sibling elements onto new lines,
-// so title, bar, percent and the crab live in one drawing; only the count and
-// the dismiss are Buttons beside it.
+// so name, bar, count, note, percent and the crab live in one drawing; only the
+// dismiss is a Button beside it. Laid out as Plan Keeper's row is, so the two read
+// as one family.
 const H = 22
 const BAR_H = 16
 const CRAB_W = 26
@@ -325,18 +283,78 @@ const fitText = (s: string, size: number, maxW: number): string => {
   return out + '…'
 }
 
-const rowSvg = (f: Flow, W: number, isWorking: boolean): string => {
-  // The title takes what it needs, up to 40% of the row; the bar takes the rest.
-  const title = fitText(f.title, 13, Math.max(60, W * 0.4))
-  const BAR_X = Math.round(16 + textWidth(title, 13) + 12)
-  const BAR_W = Math.max(60, W - BAR_X - 46 - CRAB_W)
-  const color = f.isFinished ? DONE : ACCENT
+// What one segment of the bar holds: how far it is filled (0 to 1), and whether
+// it is marked, as a failed run and an unresponsive worker are
+type Seg = { fill: number; isMarked: boolean }
+
+// A run's segment; a waiting task's (no run) is empty
+const segOf = (a: AgentRun | undefined): Seg => {
+  if (!a) return { fill: 0, isMarked: false }
+  const steps = a.stepTotal ? Math.min(1, (a.stepDone ?? 0) / a.stepTotal) : 0
+  return { fill: a.status === 'running' ? steps : 1, isMarked: a.status === 'failed' || !!a.unresponsive }
+}
+
+const segsOf = (r: Row): Seg[] =>
+  r.total <= STEP_MAX ? Array.from({ length: r.total }, (_, i) => segOf(r.runs[i])) : [{ fill: r.done / r.total, isMarked: false }]
+
+const countOf = (r: Row): string => `${r.done}/${r.total} ${tr().agentsCount}`
+// Rounded down: 100% is for the last end alone
+const percentOf = (r: Row): string => `${Math.floor((100 * r.done) / r.total)}%`
+
+// The one text at the right: an unresponsive worker, else failed runs, else a
+// running worker's step (with segments) or the counts, else `ended`. With nothing
+// at work and tasks still waiting it says nothing.
+const noteOf = (r: Row): { text: string; isWarn: boolean } => {
+  const s = tr().row
+  // The panel's name for a run, clipped
+  const nameOf = (a: AgentRun): string => clip(a.description || a.type, 24)
+  const quiet = r.runs.filter(a => a.unresponsive)
+  if (quiet.length) return { text: `${quiet.length > 1 ? quiet.length : quiet.map(nameOf).join()} ${s.unresponsive}`, isWarn: true }
+  const failed = r.runs.filter(a => a.status === 'failed').length
+  if (failed) return { text: `${failed} ${s.failed}`, isWarn: true }
+  const running = r.runs.filter(a => a.status === 'running')
+  const waiting = r.total - r.runs.length
+  if (!running.length) return { text: waiting ? '' : s.ended, isWarn: false }
+  const stepped = r.total <= STEP_MAX ? running.find(a => a.stepTotal) : undefined
+  const text = stepped
+    ? `${nameOf(stepped)}: ${s.step} ${stepped.stepDone ?? 0}/${stepped.stepTotal}`
+    : [`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', ')
+  return { text, isWarn: false }
+}
+
+// `isNested`: Plan Keeper's row is above this one
+const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): string => {
+  const name = fitText(tr().pane, 13, Math.max(60, W * 0.4))
+  const BAR_X = Math.round(16 + textWidth(name, 13) + 12)
+  const ROOM = Math.max(60, W - BAR_X - 46 - CRAB_W)
+  const count = countOf(r)
+  const pillW = Math.round(18 + count.length * 6.6)
+  const note = noteOf(r)
+  const noteText = note.text && fitText(note.text, 11, ROOM * 0.4)
+  const noteW = Math.round(textWidth(noteText, 11))
+  const segs = segsOf(r)
+  // Where each segment lies in a bar `w` wide, a gap between two, and where the
+  // pill and the note go. The pill rides the head of the fill; a mark is no fill.
+  const lay = (w: number) => {
+    const spans = segs.map((seg, i) => {
+      const x = Math.round((w * i) / segs.length) + (i ? 2 : 0)
+      const end = Math.round((w * (i + 1)) / segs.length) - (i < segs.length - 1 ? 2 : 0)
+      return { ...seg, x, end, head: x + Math.round((end - x) * seg.fill) }
+    })
+    const head = Math.max(0, ...spans.filter(p => !p.isMarked && p.head > p.x).map(p => p.head))
+    const pillX = Math.max(0, Math.min(w - pillW, head - pillW))
+    return { spans, head, pillX, noteX: pillX + pillW + 8 }
+  }
+  // The note is written into the bar's empty part; with no room there (a full bar,
+  // a gap between segments or a mark in the way) the bar gives up its end and the
+  // note follows it
+  const inside = lay(ROOM)
+  const noteEnd = inside.noteX + noteW + 6
+  const isOutside = noteW > 0 && (noteEnd > ROOM || inside.spans.some(p => (p.x > inside.noteX && p.x < noteEnd) || (p.isMarked && p.end > inside.noteX)))
+  const BAR_W = isOutside ? Math.max(60, ROOM - noteW - 10) : ROOM
+  const { spans, head, pillX, noteX: after } = isOutside ? lay(BAR_W) : inside
+  const noteX = isOutside ? BAR_W + 8 : after
   const y0 = (H - BAR_H) / 2
-  // An open flow with parts draws each in its colour; any other is one span: filled
-  // to its ratio, faint on to what is handed out.
-  const fillW = Math.round(BAR_W * ratio(f))
-  const runW = f.total ? Math.round((BAR_W * Math.min(f.total, f.done + f.running)) / f.total) : 0
-  const spans = f.parts ? partSpans(f.parts, f.total, BAR_W) : [{ color, isRunning: true, start: 0, fill: fillW, end: runW }]
   // Positions are worked out left to right; right to left mirrors each box
   // inside the bar (`bx`) and across the row (`rx`). Text is never mirrored.
   const rtl = isRtl()
@@ -351,87 +369,72 @@ const rowSvg = (f: Flow, W: number, isWorking: boolean): string => {
     for (let i = 0; i < n; i++) {
       const c = Math.floor(from / CELL) + i
       const density = 0.35 + 0.6 * Math.pow(i / Math.max(1, n), 1.2)
-      for (let r = 0; r < rows; r++) {
-        if (noise(c, r) < density) dots.push(`<rect class="t${Math.floor(noise(r, c) * 4)}" x="${bx(c * CELL + 1, 2)}" y="${r * CELL + 1}" width="2" height="2"/>`)
+      for (let row = 0; row < rows; row++) {
+        if (noise(c, row) < density) dots.push(`<rect class="t${Math.floor(noise(row, c) * 4)}" x="${bx(c * CELL + 1, 2)}" y="${row * CELL + 1}" width="2" height="2"/>`)
       }
     }
     return dots
   }
-  // Handed out, not yet done: a faint second layer.
-  const faintDots = (from: number, to: number) => {
-    const dots: string[] = []
-    for (let c = Math.ceil(from / CELL); c < Math.floor(to / CELL); c++) {
-      for (let r = 0; r < rows; r++) {
-        if (noise(c + 7, r + 3) < 0.2) dots.push(`<rect class="t${Math.floor(noise(r + 5, c) * 4)}" x="${bx(c * CELL + 1, 1.7)}" y="${r * CELL + 1}" width="1.7" height="1.7"/>`)
-      }
-    }
-    return dots
-  }
-  const group = (fill: string, dots: string[], extra = '') => (dots.length ? `<g fill="${fill}"${extra}>${dots.join('')}</g>` : '')
-  const dense = spans.map(p => group(p.color, denseDots(p.start, p.fill))).join('')
-  // A slot with no run yet has nothing handed out: bare track
-  const faint = spans.map(p => (p.isRunning ? group(p.color, faintDots(p.fill, p.end), ' opacity="0.45"') : '')).join('')
-  const isFilled = (x: number) => spans.some(p => x > p.start - 4 && x <= p.fill + 4)
-
-  // One tick per unit, where the bar is not filled; none when they would crowd.
+  const boxes = spans.map(p => `<rect x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}" rx="${BAR_H / 2}"/>`).join('')
+  const dense = spans.map(p => (p.isMarked ? '' : denseDots(p.x, p.head).join(''))).join('')
+  const marks = spans.map(p => (p.isMarked ? `<rect class="w" x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}"/>` : '')).join('')
+  // The plain bar's ticks: one per agent, past the fill and clear of the note
   const ticks: string[] = []
-  if (BAR_W / f.total >= 6) {
-    for (let i = 1; i < f.total; i++) {
-      const x = Math.round((BAR_W * i) / f.total)
-      if (!isFilled(x)) ticks.push(`<rect x="${bx(x, 1.5)}" y="${BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
+  if (r.total > STEP_MAX && BAR_W / r.total >= 6) {
+    for (let i = 1; i < r.total; i++) {
+      const x = Math.round((BAR_W * i) / r.total)
+      if (x > head + 4 && !(noteW && x > noteX - 6 && x < noteX + noteW + 6)) ticks.push(`<rect x="${bx(x, 1.5)}" y="${BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
     }
   }
-  // A gap of track between two parts
-  const gaps = spans.slice(1).map(p => `<rect class="k" x="${bx(p.start - 1, 2)}" width="2" height="${BAR_H}"/>`)
 
-  const text = label(f)
-  const pillW = Math.round(18 + text.length * 6.6)
-  // The pill rides the head of the fill, of the last part that has any, in that
-  // part's colour, so a short fill under it still reads as that part's.
-  const headPart = spans.findLast(p => p.fill > p.start)
-  const pillColor = headPart?.color ?? color
-  const pillX = bx(Math.max(0, Math.min(BAR_W - pillW, (headPart?.fill ?? 0) - pillW)), pillW)
-  const percent = `${Math.round(ratio(f) * 100)}%`
+  const isEnded = r.done === r.total
   // `direction="rtl"` puts Hebrew words and numbers in reading order; `start` is then the right edge.
   const titleAt = rtl ? `x="${W - 16}" direction="rtl" text-anchor="start"` : 'x="16"'
+  const noteAt = rtl ? `x="${BAR_W - noteX}" direction="rtl" text-anchor="start"` : `x="${noteX}"`
   const percentAt = rtl ? `x="${CRAB_W + 6}" y="${H / 2 + 4.5}"` : `x="${W - CRAB_W - 6}" y="${H / 2 + 4.5}" text-anchor="end"`
   const crabW = CRAB_BOX * 0.8
+  // Under Plan Keeper's row an arrow, alone a dot
+  const mark = isNested
+    ? `<text x="${rtl ? W - 11 : 0}" y="${H / 2 + 4}" font-family="${FONT}" font-size="13" font-weight="600" fill="${ACCENT}">${rtl ? '↲' : '↳'}</text>`
+    : `<circle cx="${rtl ? W - 5 : 5}" cy="${H / 2}" r="4" fill="${ACCENT}"/>`
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
 <style>
-.t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}
-@media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}}
-/* Pixels twinkle in four out-of-phase groups; a finished bar settles to a slow glow. */
-.t0,.t1,.t2,.t3{animation:tw ${f.isFinished ? 3.2 : 2.2}s ease-in-out infinite}
-.t1{animation-duration:${f.isFinished ? 3.8 : 2.8}s;animation-delay:-.7s}.t2{animation-duration:${f.isFinished ? 4.4 : 1.9}s;animation-delay:-1.3s}.t3{animation-duration:${f.isFinished ? 3.5 : 3.3}s;animation-delay:-.4s}
-@keyframes tw{0%,100%{opacity:1}50%{opacity:${f.isFinished ? 0.8 : 0.3}}}
+.t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}.w{fill:#a86200}
+@media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}.w{fill:#e0a23c}}
+/* Pixels twinkle in four out-of-phase groups; an ended bar settles to a slow glow. */
+.t0,.t1,.t2,.t3{animation:tw ${isEnded ? 3.2 : 2.2}s ease-in-out infinite}
+.t1{animation-duration:${isEnded ? 3.8 : 2.8}s;animation-delay:-.7s}.t2{animation-duration:${isEnded ? 4.4 : 1.9}s;animation-delay:-1.3s}.t3{animation-duration:${isEnded ? 3.5 : 3.3}s;animation-delay:-.4s}
+@keyframes tw{0%,100%{opacity:1}50%{opacity:${isEnded ? 0.8 : 0.3}}}
 @media (prefers-reduced-motion: reduce){.t0,.t1,.t2,.t3{animation:none}}
 </style>
-<defs><clipPath id="c"><rect x="0" y="0" width="${BAR_W}" height="${BAR_H}" rx="${BAR_H / 2}"/></clipPath></defs>
-<circle cx="${rtl ? W - 5 : 5}" cy="${H / 2}" r="4" fill="${color}"/>
-<text class="t" ${titleAt} y="${H / 2 + 4.5}" font-family="${FONT}" font-size="13" font-weight="500">${xml(title)}</text>
+<defs><clipPath id="sp">${boxes}</clipPath></defs>
+${mark}
+<text class="t" ${titleAt} y="${H / 2 + 4.5}" font-family="${FONT}" font-size="13" font-weight="500">${xml(name)}</text>
 <g transform="translate(${rx(BAR_X, BAR_W)},${y0})">
-<rect class="k" width="${BAR_W}" height="${BAR_H}" rx="${BAR_H / 2}"/>
-<g clip-path="url(#c)">
-${dense}
-${faint}
+<g class="k">${boxes}</g>
+<g clip-path="url(#sp)">
+<g fill="${ACCENT}">${dense}</g>
+${marks}
 <g class="tk">${ticks.join('')}</g>
-${gaps.join('')}
 </g>
-<rect x="${pillX}" width="${pillW}" height="${BAR_H}" rx="${BAR_H / 2}" fill="${pillColor}"/>
-<text x="${pillX + pillW / 2}" y="${BAR_H / 2 + 4}" text-anchor="middle"${rtl ? ' direction="rtl"' : ''} font-family="${FONT}" font-size="11" font-weight="600" fill="#ffffff">${xml(text)}</text>
+<rect x="${bx(pillX, pillW)}" width="${pillW}" height="${BAR_H}" rx="${BAR_H / 2}" fill="${ACCENT}"/>
+<text x="${bx(pillX, pillW) + pillW / 2}" y="${BAR_H / 2 + 4}" text-anchor="middle"${rtl ? ' direction="rtl"' : ''} font-family="${FONT}" font-size="11" font-weight="600" fill="#ffffff">${xml(count)}</text>
+${noteText ? `<text class="${note.isWarn ? 'w' : 'm'}" ${noteAt} y="${BAR_H / 2 + 4}" font-family="${FONT}" font-size="11">${xml(noteText)}</text>` : ''}
 </g>
-<text class="m" ${percentAt} font-family="${FONT}" font-size="12.5" font-variant-numeric="tabular-nums">${percent}</text>
+<text class="m" ${percentAt} font-family="${FONT}" font-size="12.5" font-variant-numeric="tabular-nums">${percentOf(r)}</text>
 ${CRAB_CSS}${crab(rx(W - CRAB_W + 1, crabW), 0, 'other', false, isWorking, 0.8, rtl)}
 </svg>`
 }
 
-// The terminal's bar: one coloured run of blocks, or one per part.
-const barText = (f: Flow, width: number): { text: string; color: string }[] => {
-  const spans = f.parts
-    ? partSpans(f.parts, f.total, width)
-    : [{ color: f.isFinished ? DONE : ACCENT, start: 0, fill: Math.round(width * ratio(f)), end: width }]
-  return spans.map(p => ({ text: '█'.repeat(p.fill - p.start) + '░'.repeat(p.end - p.fill), color: p.color })).filter(p => p.text)
+// The terminal's bar: one run of blocks per segment, a mark as crosses
+const barText = (r: Row, width: number): { text: string; color: string }[] => {
+  const segs = segsOf(r)
+  return segs.map((seg, i) => {
+    const w = Math.max(1, Math.round((width * (i + 1)) / segs.length) - Math.round((width * i) / segs.length))
+    const full = Math.round(w * seg.fill)
+    return seg.isMarked ? { text: '✕'.repeat(w), color: 'yellow' } : { text: '█'.repeat(full) + '░'.repeat(w - full), color: ACCENT }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -783,6 +786,28 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
 
 // The workers of session `id` read now; a worker itself passes '', it has none to read
 const readWorkers = ($: EngineInterface, id: string): Promise<boolean> => (id ? cliIngest($, id).catch(() => false) : Promise.resolve(false))
+
+// Plan Keeper's published state, read only: the mods share no code
+const PLAN_REF = { plugin: 'plan-keeper', key: 'plan' } as const
+const TASKS_REF = { plugin: 'plan-keeper', key: 'tasks' } as const
+const PREFS_REF = { plugin: 'plan-keeper', key: 'prefs' } as const
+// A checkbox item, as Plan Keeper counts them
+const PLAN_BOX = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s/m
+
+// Whether Plan Keeper draws its Tasks row above this one, as far as its state
+// tells; false when that cannot be read
+const hasPlanRow = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    const prefs = (await $.state.get(PREFS_REF as never)).value as { hidden?: boolean; off?: boolean; listGone?: boolean } | undefined
+    if (prefs?.hidden || prefs?.off) return false
+    const tasks: unknown = (await $.state.get(TASKS_REF as never)).value
+    if (Array.isArray(tasks) && tasks.length && !prefs?.listGone) return true
+    const path = ((await $.state.get(PLAN_REF as never)).value as { path?: unknown } | null | undefined)?.path
+    return typeof path === 'string' && PLAN_BOX.test(String(await $.fs.read(path)))
+  } catch {
+    return false
+  }
+}
 
 // The current wave: the runs since the last moment none was running. A run begins
 // a wave when every run before it had ended by its start; one still running never
@@ -2061,7 +2086,6 @@ export const register: Register = (on, options) => {
     const [list, reported, hidden] = await Promise.all([read($, agents), read($, flow), read($, dismissed)])
     const r = rowOf(reported, list, hidden)
     if (r === null || e.props.hasSurvey) return next(e)
-    const f: Flow = { ...blank(), title: tr().auto, total: r.total, done: r.done, phase: 'delegate' }
     // Draw this row with the other mods' bands beneath it. Claude Code's own placeholder ({ type: 'engine' }) is
     // never nested: the desktop drops a band that nests it. Same rule in cache-keeper, plan-keeper,
     // prompt-translate and savvy-progress: change all four.
@@ -2070,12 +2094,9 @@ export const register: Register = (on, options) => {
 
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
-    const crew = list.length + plannedOf(reported, countedRuns(reported, list).runs).length
     const isWorking = list.some(a => a.status === 'running')
-    const crewButton = (
-      <Button key="savvy-agents" label={`×${crew}`} plain onPress={() => void togglePane($)} />
-    )
-    const percent = `${Math.round(ratio(f) * 100)}%`
+    const isNested = await hasPlanRow($)
+    const note = noteOf(r)
     const dismiss = (
       <Button
         key="savvy-dismiss"
@@ -2094,14 +2115,14 @@ export const register: Register = (on, options) => {
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in ui) {
       const { Svg } = ui
-      // About 8 CSS px per reported column; the rest is the count, the dismiss
-      // and their gaps. No floor above the slot: a row wider than it would wrap.
-      const width = Math.max(180, Math.min(1600, (e.props.bodyColumns || 100) * 8 - 96))
+      // About 8 CSS px per reported column; the rest is the dismiss and its gap.
+      // No floor above the slot: a row wider than it would wrap.
+      const width = Math.max(180, Math.min(1600, (e.props.bodyColumns || 100) * 8 - 64))
+      const alt = [`${tr().pane}: ${countOf(r)}`, percentOf(r), ...(note.text ? [note.text] : [])].join(', ')
       return (
         <Box flexDirection="column">
           <Box flexDirection={isRtl() ? 'row-reverse' : 'row'} alignItems="center" gap={1}>
-            <Svg source={rowSvg(f, width, isWorking)} alt={`${f.title}: ${label(f)}, ${percent}`} width={width} height={H} />
-            {crewButton}
+            <Svg source={rowSvg(r, width, isWorking, isNested)} alt={alt} width={width} height={H} />
             {dismiss}
           </Box>
           {below}
@@ -2110,27 +2131,30 @@ export const register: Register = (on, options) => {
     }
 
     const cols = e.props.bodyColumns
-    const titleW = Math.max(8, Math.min(30, f.title.length + 2, Math.floor(cols / 3)))
-    const width = Math.max(6, Math.min(40, cols - titleW - 32))
+    const titleW = tr().pane.length + 4
+    const width = Math.max(6, Math.min(40, cols - titleW - 32 - note.text.length))
     return (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={2}>
           <Box width={titleW} flexShrink={0}>
-            <Text color={f.isFinished ? DONE : ACCENT}>● </Text>
-            <Text wrap="truncate-end">{f.title}</Text>
+            <Text color={ACCENT}>{isNested ? '↳ ' : '● '}</Text>
+            <Text wrap="truncate-end">{tr().pane}</Text>
           </Box>
-          {/* The parts sit flush: the row's gap would widen the bar by two columns a part */}
-          <Box key="bar" flexDirection="row" flexShrink={0}>
-            {barText(f, width).map((p, i) => (
+          <Box key="bar" flexDirection="row" flexShrink={0} gap={1}>
+            {barText(r, width).map((p, i) => (
               <Text key={`bar-${i}`} color={p.color}>
                 {p.text}
               </Text>
             ))}
           </Box>
-          <Text bold>{label(f)}</Text>
-          <Text dimColor>{percent}</Text>
+          <Text bold>{countOf(r)}</Text>
+          {note.text ? (
+            <Text color={note.isWarn ? 'yellow' : undefined} dimColor={!note.isWarn} wrap="truncate-end">
+              · {note.text}
+            </Text>
+          ) : null}
+          <Text dimColor>{percentOf(r)}</Text>
           <Text color={CLAY}>▣</Text>
-          {crewButton}
           {dismiss}
         </Box>
         {below}
