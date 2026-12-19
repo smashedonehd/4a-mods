@@ -2176,6 +2176,34 @@ test('a finished list reopened after its row went keeps its own intro', async ()
   assert.match(flat(await s.band()), /▣ VAT rounding━/)
 })
 
+test('a running list keeps its intro over a prompt and a resend', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.prompt('Look at the staging server')
+  await s.call(UP, { items: items('One', 'Two', 'x').slice(0, 2) })
+  assert.match(flat(await s.band()), /▣ VAT rounding━/)
+})
+
+test('`on` after a stop is kept over a reload', async () => {
+  const { s, disk } = await planned3()
+  const was = s.state.get('plan')
+  await s.cmd('off')
+  await s.restore('plan', was)
+  await s.cmd('on')
+  assert.ok(await (await boot(disk, { state: s.state })).band())
+})
+
+test('a gone row is kept over a reload: the next list is not named by its intro', async () => {
+  const state = new Map()
+  const s = await boot(makeFs({}), { state })
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('Look at the staging server')
+  const again = await boot(makeFs({}), { state })
+  await again.call(UP, { items: items('Three', 'Four') })
+  assert.match(flat(await again.band()), /▣ Look at the staging server━/)
+})
+
 test('on the narrowest row the pill drops its unit and stays inside the bar', () => {
   const row = { name: 'x'.repeat(40), done: 10, total: 12, next: '', state: 'run' }
   const svg = planRowSvg(row, 180)
