@@ -177,6 +177,8 @@ test('unit: a run that had ended before the list was reported is never counted',
   expect(await count($)).toBeNull()
   await spawn($, 'b', 'Task 2')
   expect(await count($)).toBe('0/2')
+  // Task 1's ended run is not the list's: the panel still plans it, as the row waits for it
+  expect(await panel($)).toContain('Planned · 1')
 })
 
 test('unit: a run at work when the list arrives is counted', async ($, on) => {
@@ -250,9 +252,10 @@ test('unit: a late done or finished leaves an ended list as it was', async ($, o
     await finish($, id)
   }
   await turnEnd($)
-  await progress($, { done: 3 })
-  await progress($, { finished: true })
-  expect(await count($)).toBe('2/2')
+  for (const input of [{ done: 3 }, { finished: true }]) {
+    await progress($, input)
+    expect(await count($)).toBe('2/2')
+  }
 })
 
 test('unit: a follow-up to a run of an ended list keeps that list', async ($, on) => {
@@ -302,6 +305,15 @@ test('unit: the dismiss ends the list', async ($, on) => {
   clock.now += 1000
   await spawn($, 'b')
   expect(await count($)).toBe('0/1')
+})
+
+test('unit: a list shows its run even from a wave the dismiss hid', async ($, on) => {
+  session(on)
+  await spawn($, 'a', 'Task 1')
+  await dismiss($)
+  expect(await count($)).toBeNull()
+  await plan($, 2)
+  expect(await count($)).toBe('0/2')
 })
 
 // ---- the reports ----

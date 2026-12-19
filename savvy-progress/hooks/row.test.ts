@@ -205,6 +205,8 @@ test('row: the text never lies over a marked segment', async ($, on) => {
   await finish($, 'c', 'error')
   const source = (await desktop($))?.source ?? ''
   expect(noteOf(source)?.x).toBeGreaterThan(barW(source))
+  // A mark is no fill: with nothing filled the pill stays at the start
+  expect(source).toMatch(/<rect x="0" width="\d+" height="16" rx="8" fill=/)
 })
 
 test('row: the pill rides the head of the fill', async ($, on) => {
