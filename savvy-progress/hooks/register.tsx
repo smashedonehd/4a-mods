@@ -645,16 +645,16 @@ const ENGINE_END: Partial<Record<string, AgentStatus>> = { completed: 'done', fa
 const END_POLL_TICKS = 5
 
 // Ends the runs the engine lists as ended. A list that fails, is empty or does not
-// name a run ends nothing.
-// The list takes a moment: a run is ended only if it still runs, with the steps it
-// had when asked (a turn that ended it meanwhile, or woke it again, has the last word).
+// name a run ends nothing. The list takes a moment: a run is ended only if it still
+// runs, with the steps it had when asked (a turn that ended it meanwhile, or woke it
+// again, has the last word).
 const endListed = async ($: EngineInterface, asked: AgentRun[]): Promise<void> => {
   const listed = await listedAgents($)
   const list = await read($, agents)
   for (const a of asked) {
     if (a.status !== 'running' || !a.agentId) continue
-    const now = list.find(r => r.id === a.id)
-    if (now?.status !== 'running' || now.steps !== a.steps) continue
+    const cur = list.find(r => r.id === a.id)
+    if (cur?.status !== 'running' || cur.steps !== a.steps) continue
     const status = ENGINE_END[listed.find(i => i.id === a.agentId)?.status ?? '']
     if (status) await endRun($, a.agentId, status, await $.clock.now())
   }
