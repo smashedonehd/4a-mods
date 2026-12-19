@@ -405,3 +405,57 @@ test('hang: the compact views show an unresponsive worker as quiet, not running'
   expect(terminal.text).toContain('◌')
   expect(terminal.text).not.toContain('●')
 })
+
+test('hang: an unresponsive worker is told ahead of another run’s step', async ($, on) => {
+  const { clock } = session(on, 'P', { 'cli/P/W': record })
+  await $.session.start(start as never)
+  await spawn($, 'a')
+  await $.tool.call({ tool: 'mcp__savvy-progress__step', agentId: 'a', total: 8, done: 5 } as never)
+  await clock.advance(200_000)
+  expect((await rowOf($)).alt).toBe('Agents: 0/2 agents, 0%, Quiet one unresponsive')
+})
+
+for (const [lang, word] of [
+  ['ru_RU.UTF-8', 'без ответа'],
+  ['he_IL.UTF-8', 'ללא תגובה'],
+] as const) {
+  test(`hang: unresponsive is in the language (${lang})`, async ($, on) => {
+    const { clock } = session(on, 'P', { 'cli/P/W': record })
+    on('settings.read', async () => ({ value: { language: lang.startsWith('he') ? 'he' : 'ru' } }) as never)
+    await $.session.start(start as never)
+    await clock.advance(200_000)
+    expect((await rowOf($)).alt).toContain(`Quiet one ${word}`)
+  })
+}
+
+for (const [name, title] of [['titled', { title: 'Flow' }], ['untitled', {}]] as const) {
+  test(`hang: a late end of a run the timer ended does not bring it into a later ${name} list`, async ($, on) => {
+    const { clock, state } = session(on, 'P')
+    await $.session.start(start as never)
+    await spawn($, 'a')
+    state.listing = ['a:completed']
+    await clock.advance(5000)
+    await $.tool.call({ tool: PROGRESS, tasks: list.tasks, ...title } as never)
+    await clock.advance(1000)
+    await finish($, 'a', 'answer', usage)
+    await spawn($, 'b')
+    expect(await label($)).toBe('0/2')
+  })
+}
+
+test('hang: a given-up listing that answers late leaves the newer one awaited', async ($, on) => {
+  const { clock, state } = session(on, 'P')
+  await $.session.start(start as never)
+  await spawn($, 'a')
+  state.listing = ['a']
+  let open = () => {}
+  gate.p = new Promise<void>(r => (open = r))
+  await clock.advance(5000)
+  // The next one hangs too
+  gate.p = new Promise<void>(() => {})
+  await clock.advance(30_000)
+  expect(state.asked).toBe(2)
+  open()
+  await clock.advance(10_000)
+  expect(state.asked).toBe(2)
+})

@@ -183,22 +183,19 @@ const blank = (): Flow => ({
   tasks: [],
 })
 
-// A finished flow takes a new list only from `tasks`: a late `done` or `finished` leaves it as it ended
-const isNewFlow = (prev: Flow | null, input: ProgressInput): boolean =>
+// A new title starts a new flow. So do tasks over an ended list whose row a new wave has
+// replaced (while the row still shows it, they reopen it), or over a finished flow with no list
+const isNewFlow = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): boolean =>
   !prev ||
-  (prev.isFinished && !!input.tasks?.length) ||
-  (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title)
+  (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title) ||
+  (!!input.tasks?.length && (prev.ran ? !isShown(prev, list) : prev.isFinished && !prev.skip))
 
 // One end of one run: a follow-up that works again ends anew, under a new key
 const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
 const isSkipped = (f: Flow, a: AgentRun): boolean => !!f.skip?.includes(endKey(a))
 
-// A flow that ends; a task list keeps the runs it counted
-const closed = (f: Flow, list: AgentRun[]): Flow => ({
-  ...f,
-  isFinished: true,
-  ran: f.ran ?? (f.skip ? list.filter(a => !isSkipped(f, a)).map(a => a.id) : undefined),
-})
+// No run since an ended list but its own: the row still shows it
+const isShown = (f: Flow, list: AgentRun[]): boolean => list.every(a => f.ran?.includes(a.id) || isSkipped(f, a))
 
 // Only a known tier is kept: the name is later a key into the tier tables.
 const tierName = (v: string): string => {
@@ -218,14 +215,16 @@ const cleanTasks = (tasks: ProgressInput['tasks']): PlannedTask[] | undefined =>
 
 const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow => {
   // A new title means a new flow: never carry counters over from an earlier one.
-  const base = isNewFlow(prev, input) || !prev ? blank() : { ...blank(), ...prev }
+  const base = isNewFlow(prev, input, list) || !prev ? blank() : { ...blank(), ...prev }
   const tasks = cleanTasks(input.tasks) ?? base.tasks
   const total = Math.min(MAX_TASKS, Math.max(0, Math.round(input.total ?? (input.tasks ? tasks.length : base.total))))
   const done = Math.min(total || Infinity, Math.max(0, Math.round(input.done ?? base.done)))
   const phase = input.phase && PHASES.includes(input.phase) ? input.phase : base.phase
-  const isFinished = input.finished === true || base.isFinished
-  const next: Flow = {
+  // Tasks reopen an ended list and take back a `finished`: there is work again
+  const isFinished = !input.tasks?.length && base.isFinished
+  return {
     ...base,
+    ran: input.tasks?.length ? undefined : base.ran,
     title: clip(input.title?.trim() || base.title, MAX_TITLE),
     total,
     done,
@@ -235,7 +234,6 @@ const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow 
     // A list begins with its first tasks: a run that had ended by then is never counted
     skip: base.skip ?? (tasks.length ? list.filter(a => a.status !== 'running').map(endKey) : undefined),
   }
-  return isFinished ? closed(next, list) : next
 }
 
 // Deterministic noise so the dither does not shimmer between redraws.
@@ -303,23 +301,25 @@ const percentOf = (r: Row): string => `${Math.floor((100 * r.done) / r.total)}%`
 
 // The one text at the right: an unresponsive worker, else failed runs, else a
 // running worker's step (with segments) or the counts, else `ended`. With nothing
-// at work and tasks still waiting it says nothing.
-const noteOf = (r: Row): { text: string; isWarn: boolean } => {
+// at work and tasks still waiting it says nothing. A run's `name` is apart: a narrow
+// row cuts it, never the `tail` after it.
+const noteOf = (r: Row): { text: string; name: string; tail: string; isWarn: boolean } => {
   const s = tr().row
   // The panel's name for a run, clipped
   const nameOf = (a: AgentRun): string => clip(a.description || a.type, 24)
-  const quiet = r.runs.filter(a => a.unresponsive)
-  if (quiet.length) return { text: `${quiet.length > 1 ? quiet.length : quiet.map(nameOf).join()} ${s.unresponsive}`, isWarn: true }
+  const said = (tail: string, isWarn = false, name = '') => ({ text: name + tail, name, tail, isWarn })
+  const [quiet, ...quieter] = r.runs.filter(a => a.unresponsive)
+  if (quiet) {
+    return quieter.length ? said(`${quieter.length + 1} ${s.unresponsive}`, true) : said(` ${s.unresponsive}`, true, nameOf(quiet))
+  }
   const failed = r.runs.filter(a => a.status === 'failed').length
-  if (failed) return { text: `${failed} ${s.failed}`, isWarn: true }
+  if (failed) return said(`${failed} ${s.failed}`, true)
   const running = r.runs.filter(a => a.status === 'running')
   const waiting = r.total - r.runs.length
-  if (!running.length) return { text: waiting ? '' : s.ended, isWarn: false }
+  if (!running.length) return said(waiting ? '' : s.ended)
   const stepped = r.total <= STEP_MAX ? running.find(a => a.stepTotal) : undefined
-  const text = stepped
-    ? `${nameOf(stepped)}: ${s.step} ${stepped.stepDone ?? 0}/${stepped.stepTotal}`
-    : [`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', ')
-  return { text, isWarn: false }
+  if (stepped) return said(`: ${s.step} ${stepped.stepDone ?? 0}/${stepped.stepTotal}`, false, nameOf(stepped))
+  return said([`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', '))
 }
 
 // `isNested`: Plan Keeper's row is above this one
@@ -327,15 +327,16 @@ const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): strin
   const name = fitText(tr().pane, 13, Math.max(60, W * 0.4))
   const BAR_X = Math.round(16 + textWidth(name, 13) + 12)
   const ROOM = Math.max(60, W - BAR_X - 46 - CRAB_W)
-  const count = countOf(r)
-  const pillW = Math.round(18 + count.length * 6.6)
   const note = noteOf(r)
-  const noteText = note.text && fitText(note.text, 11, ROOM * 0.4)
+  const noteRoom = ROOM * 0.4
+  const noteText = note.name
+    ? fitText(note.name, 11, noteRoom - textWidth(note.tail, 11)) + note.tail
+    : note.text && fitText(note.text, 11, noteRoom)
   const noteW = Math.round(textWidth(noteText, 11))
   const segs = segsOf(r)
   // Where each segment lies in a bar `w` wide, a gap between two, and where the
   // pill and the note go. The pill rides the head of the fill; a mark is no fill.
-  const lay = (w: number) => {
+  const lay = (w: number, pillW: number) => {
     const spans = segs.map((seg, i) => {
       const x = Math.round((w * i) / segs.length) + (i ? 2 : 0)
       const end = Math.round((w * (i + 1)) / segs.length) - (i < segs.length - 1 ? 2 : 0)
@@ -348,12 +349,18 @@ const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): strin
   // The note is written into the bar's empty part; with no room there (a full bar,
   // a gap between segments or a mark in the way) the bar gives up its end and the
   // note follows it
-  const inside = lay(ROOM)
-  const noteEnd = inside.noteX + noteW + 6
-  const isOutside = noteW > 0 && (noteEnd > ROOM || inside.spans.some(p => (p.x > inside.noteX && p.x < noteEnd) || (p.isMarked && p.end > inside.noteX)))
-  const BAR_W = isOutside ? Math.max(60, ROOM - noteW - 10) : ROOM
-  const { spans, head, pillX, noteX: after } = isOutside ? lay(BAR_W) : inside
-  const noteX = isOutside ? BAR_W + 8 : after
+  const place = (count: string) => {
+    const pillW = Math.round(18 + count.length * 6.6)
+    const inside = lay(ROOM, pillW)
+    const noteEnd = inside.noteX + noteW + 6
+    const isOutside = noteW > 0 && (noteEnd > ROOM || inside.spans.some(p => (p.x > inside.noteX && p.x < noteEnd) || (p.isMarked && p.end > inside.noteX)))
+    const BAR_W = isOutside ? Math.max(60, ROOM - noteW - 10) : ROOM
+    const laid = isOutside ? lay(BAR_W, pillW) : inside
+    return { ...laid, count, pillW, BAR_W, noteX: isOutside ? BAR_W + 8 : laid.noteX }
+  }
+  // A narrow bar drops the unit, as Plan Keeper's does: the pill never outgrows it
+  const whole = place(countOf(r))
+  const { spans, head, pillX, noteX, count, pillW, BAR_W } = whole.pillW > whole.BAR_W ? place(`${r.done}/${r.total}`) : whole
   const y0 = (H - BAR_H) / 2
   // Positions are worked out left to right; right to left mirrors each box
   // inside the bar (`bx`) and across the row (`rx`). Text is never mirrored.
@@ -557,7 +564,8 @@ const elapsed = (a: AgentRun, at: number): number => (a.endedAt ?? Math.max(at, 
 type Planned = PlannedTask & { n: number }
 
 const plannedOf = (f: Flow | null, list: AgentRun[]): Planned[] => {
-  if (!f || f.isFinished) return []
+  // None for an ended list, nor for a finished flow that never had one
+  if (!f || f.ran || (f.isFinished && !f.skip)) return []
   const started = new Set(list.map(a => norm(a.description)))
   return (f.tasks ?? []).map((t, i) => ({ ...t, n: i + 1 })).filter(t => !started.has(norm(t.title)))
 }
@@ -626,7 +634,8 @@ const endRun = async ($: EngineInterface, agentId: string, status: AgentStatus, 
       return {
         ...a,
         status,
-        endedAt: at,
+        // A late end of an ended run keeps its time: a list's `skip` is keyed by it
+        endedAt: a.status === 'running' ? at : a.endedAt,
         ...(fallback
           ? {
               model: usage.model || a.model,
@@ -828,7 +837,7 @@ const countedRuns = (f: Flow | null, list: AgentRun[]): { runs: AgentRun[]; isWa
   if (f?.skip) {
     const ran = f.ran
     if (!ran) return { runs: list.filter(a => !isSkipped(f, a)), isWave: false }
-    if (list.every(a => ran.includes(a.id) || isSkipped(f, a))) return { runs: list.filter(a => ran.includes(a.id)), isWave: false }
+    if (isShown(f, list)) return { runs: list.filter(a => ran.includes(a.id)), isWave: false }
   }
   return { runs: waveOf(list), isWave: true }
 }
@@ -1662,14 +1671,22 @@ export const register: Register = (on, options) => {
     // and changes nothing, or any subagent could rename, finish or reset the flow.
     if (e.agentId) return { result: 'ignored: only the main session reports the flow' }
     const input = e as unknown as ProgressInput
+    // `finished` changes nothing the row shows: it marks an open list to end at the next
+    // main turn end, and whatever else the call carries is left alone
+    if (input.finished === true) {
+      await update($, flow, f => f && { ...f, isFinished: true })
+      return { result: 'ok' }
+    }
     // A worker that ended just now, not read yet, ended before this list
     if (input.tasks?.length) await readWorkers($, w.key ? '' : selfId)
     const list = await read($, agents)
     const from = await read($, flow)
     const next = await update($, flow, p => merge(p, input, list))
     if (input.tasks?.length) {
-      // A new flow starts the panel clean; agents still running stay.
-      if (input.title !== undefined && isNewFlow(from, input)) await update($, agents, l => l.filter(a => a.status === 'running'))
+      // A new flow starts the panel clean, its title sent first or with the list; agents
+      // still running stay.
+      if ((from && !from.skip) || (input.title !== undefined && isNewFlow(from, input, list)))
+        await update($, agents, l => l.filter(a => a.status === 'running'))
       if (next) await autoOpen($, next.title)
     }
     return { result: 'ok' }
@@ -1862,10 +1879,16 @@ export const register: Register = (on, options) => {
     if (!agentId) {
       await setPose($, 'wait')
       // Nobody will start the waiting tasks now: with no run active the list ends. A
-      // worker just started and not read yet is active; an unresponsive one is too.
+      // worker just started and not read yet is active; an unresponsive one is too. A
+      // list with no counted run waits (this may be the plan's approval), unless `finished`.
       await readWorkers($, w.key ? '' : selfId)
       const runs = await read($, agents)
-      if (!runs.some(a => a.status === 'running')) await update($, flow, f => (f?.skip && !f.isFinished ? closed(f, runs) : f))
+      if (!runs.some(a => a.status === 'running'))
+        await update($, flow, f => {
+          if (!f?.skip || f.ran) return f
+          const ran = runs.filter(a => !isSkipped(f, a)).map(a => a.id)
+          return ran.length || f.isFinished ? { ...f, isFinished: true, ran } : f
+        })
     }
     // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short
     if (!agentId && w.isOn && !isInteractive) {
@@ -1873,7 +1896,9 @@ export const register: Register = (on, options) => {
       await cliSet($, w, r => ({ ...r, status: e.reason === 'answer' ? 'done' : 'failed', endedAt: at }))
     }
     if (agentId) {
-      await foundRun($, agentId, e.usage?.model || '')
+      // A late end of a run the list cleared from the panel does not bring it back as a new one
+      const isCleared = (await read($, flow))?.skip?.some(k => k.startsWith(`${agentId}@`))
+      if (!isCleared) await foundRun($, agentId, e.usage?.model || '')
       await endRun($, agentId, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now(), e.usage)
     }
     return next(e)
@@ -2133,6 +2158,11 @@ export const register: Register = (on, options) => {
     const cols = e.props.bodyColumns
     const titleW = tr().pane.length + 4
     const width = Math.max(6, Math.min(40, cols - titleW - 32 - note.text.length))
+    const bar = barText(r, width)
+    // A run's name is cut to what the row leaves beside the words after it: the other
+    // texts, the two one-cell marks, six gaps and the note's own "· "
+    const used = titleW + bar.reduce((n, p) => n + p.text.length, bar.length - 1) + countOf(r).length + percentOf(r).length + 2 + 12 + 2
+    const noteText = note.name ? clip(note.name, cols - used - note.tail.length) + note.tail : note.text
     return (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={2}>
@@ -2141,7 +2171,7 @@ export const register: Register = (on, options) => {
             <Text wrap="truncate-end">{tr().pane}</Text>
           </Box>
           <Box key="bar" flexDirection="row" flexShrink={0} gap={1}>
-            {barText(r, width).map((p, i) => (
+            {bar.map((p, i) => (
               <Text key={`bar-${i}`} color={p.color}>
                 {p.text}
               </Text>
@@ -2150,7 +2180,7 @@ export const register: Register = (on, options) => {
           <Text bold>{countOf(r)}</Text>
           {note.text ? (
             <Text color={note.isWarn ? 'yellow' : undefined} dimColor={!note.isWarn} wrap="truncate-end">
-              · {note.text}
+              · {noteText}
             </Text>
           ) : null}
           <Text dimColor>{percentOf(r)}</Text>

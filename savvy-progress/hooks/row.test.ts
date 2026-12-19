@@ -259,6 +259,84 @@ for (const [lang, unit, running, ended] of [
   })
 }
 
+for (const [lang, failed, waiting, step] of [
+  ['ru_RU.UTF-8', '1 с ошибкой', '8 в очереди', 'a: шаг 5/8'],
+  ['he_IL.UTF-8', '1 עם שגיאה', '8 בהמתנה', 'a: צעד 5/8'],
+] as const) {
+  test(`row: failed, waiting and step are in the language (${lang})`, async ($, on) => {
+    session(on)
+    mock.env(on, { LANG: lang })
+    on('settings.read', async () => ({ value: {} }) as never)
+    on('session.start', async () => ({ cwd: '/repo' }) as never)
+    on('tool.register', () => ({ value: {} }) as never)
+    on('command.register', () => ({ value: {} }) as never)
+    await $.session.start({ source: 'startup', cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await spawn($, 'a', 'a')
+    await report($, 'a', 5, 8)
+    expect((await desktop($))?.alt).toContain(step)
+    await plan($, 8)
+    expect((await desktop($))?.alt).toContain(waiting)
+    await finish($, 'a', 'error')
+    expect((await desktop($))?.alt).toContain(failed)
+  })
+}
+
+// ---- narrow rows ----
+
+const LONG = 'Independent review of the branch'
+const narrow = (cols: number) => ({ ...band, bodyColumns: cols })
+
+test('row: a long name is clipped, and a narrow desktop row cuts it, never the step', async ($, on) => {
+  session(on)
+  await spawn($, 'a', LONG)
+  await report($, 'a', 5, 8)
+  // The panel's name, clipped to 24
+  expect((await desktop($))?.alt).toBe('Agents: 0/1 agents, 0%, Independent review of t…: step 5/8')
+  for (const cols of [60, 80]) {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(cols) })
+    const note = noteOf(String((await ui.find({ type: 'Svg' }))?.props.source))?.text
+    await ui.unmount()
+    expect(note).toMatch(/^Ind.*…: step 5\/8$/)
+  }
+})
+
+test('row: a narrow terminal row cuts the name, never the step', async ($, on) => {
+  session(on)
+  await spawn($, 'a', LONG)
+  await report($, 'a', 5, 8)
+  for (const [cols, note] of [
+    [100, '· Independent review of t…: step 5/8'],
+    [70, /^· Ind.*…: step 5\/8$/],
+  ] as const) {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: narrow(cols) })
+    const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
+    await ui.unmount()
+    const said = texts.find(s => s.startsWith('· ')) ?? ''
+    expect(said).toMatch(note)
+    if (cols === 70) expect(said.length).toBeLessThan(30)
+  }
+})
+
+test('row: a bar narrower than the pill drops the unit', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(30) })
+  const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+  await ui.unmount()
+  expect(source).toContain('>0/1</text>')
+  expect(source).not.toContain('0/1 agents')
+  expect((await desktop($))?.source).toContain('>0/1 agents</text>')
+})
+
+test('row: the desktop has no crew button either', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: band })
+  const buttons = await ui.findAll({ type: 'Button' })
+  await ui.unmount()
+  expect(buttons.map(b => b.key)).toEqual(['savvy-dismiss'])
+})
+
 // ---- the mark ----
 
 const BOXED = '# Plan\n\n- [ ] one\n- [x] two\n'

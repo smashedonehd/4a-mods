@@ -132,14 +132,80 @@ test('unit: nor the number of a wave with no list, a new title included', async 
   }
 })
 
-test('unit: a legacy finished over waiting tasks ends the list, so they leave the total', async ($, on) => {
+test('unit: finished: true changes nothing on the call; the list ends at the next main turn end with no run active', async ($, on) => {
   session(on)
   await plan($, 8)
   for (const id of ['1', '2', '3']) await spawn($, id)
   await finish($, '1')
-  expect(await count($)).toBe('1/8')
   await progress($, { finished: true })
-  expect(await count($)).toBe('1/3')
+  expect(await count($)).toBe('1/8')
+  expect(await panel($)).toContain('Planned · 5')
+  // Runs still at work hold the marked list
+  await turnEnd($)
+  expect(await count($)).toBe('1/8')
+  await finish($, '2')
+  await finish($, '3')
+  await turnEnd($)
+  expect(await count($)).toBe('3/3')
+  expect(await panel($)).not.toContain('Planned')
+})
+
+test('unit: a marked list with no run yet goes at that turn end', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  await progress($, { finished: true })
+  expect(await panel($)).toContain('Planned · 3')
+  await turnEnd($)
+  expect(await panel($)).not.toContain('Planned')
+  await spawn($, 'x')
+  expect(await count($)).toBe('0/1')
+})
+
+test('unit: a plan shown before approval outlives that turn and counts its first run', async ($, on) => {
+  const clock = session(on)
+  await spawn($, 'old', 'Old run')
+  await finish($, 'old')
+  clock.now += 1000
+  await plan($, 3)
+  await turnEnd($)
+  await spawn($, '1')
+  expect(await count($)).toBe('0/3')
+})
+
+test('unit: a run the list does not name joins a waiting list, which ends at that turn end', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  await turnEnd($)
+  await spawn($, 'x', 'Something else')
+  expect(await count($)).toBe('0/4')
+  await finish($, 'x')
+  await turnEnd($)
+  expect(await count($)).toBe('1/1')
+  expect(await panel($)).not.toContain('Planned')
+})
+
+for (const [name, spawnFirst] of [['before the turn end', false], ['after it', true]] as const) {
+  test(`unit: a closing call repeating tasks with finished, ${name}, keeps the row and the panel`, async ($, on) => {
+    session(on)
+    await plan($, 2)
+    for (const id of ['1', '2']) await spawn($, id)
+    for (const id of ['1', '2']) await finish($, id)
+    if (spawnFirst) await turnEnd($)
+    await progress($, { title: 'Plan', tasks: titles(3), total: 2, done: 2, finished: true })
+    expect(await count($)).toBe('2/2')
+    expect(await panel($)).toContain('Task 1')
+  })
+}
+
+test('unit: one closing call with tasks and finished over a wave starts no list', async ($, on) => {
+  session(on)
+  await spawn($, 'a', 'Old run')
+  await finish($, 'a')
+  await progress($, { title: 'Plan', tasks: titles(1), finished: true })
+  expect(await count($)).toBe('1/1')
+  const texts = await panel($)
+  expect(texts).toContain('Old run')
+  expect(texts).not.toContain('Planned')
 })
 
 // ---- the list ----
@@ -271,28 +337,58 @@ test('unit: a follow-up to a run of an ended list keeps that list', async ($, on
   expect(await count($)).toBe('1/2')
 })
 
-test('unit: tasks reported after a list ended start a new one', async ($, on) => {
+test('unit: tasks sent again after a list ended reopen it with its runs', async ($, on) => {
+  const clock = session(on)
+  await plan($, 8)
+  for (const id of ['1', '2', '3']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await turnEnd($)
+  expect(await count($)).toBe('3/3')
+  for (const input of [{ title: 'Plan', tasks: titles(8) }, { tasks: titles(8) }]) {
+    await progress($, input)
+    expect(await count($)).toBe('3/8')
+  }
+  expect(await panel($)).toContain('Task 1')
+})
+
+test('unit: a new title over an ended list starts fresh', async ($, on) => {
   session(on)
   await plan($, 2)
   await spawn($, '1')
   await finish($, '1')
   await turnEnd($)
+  await plan($, 2, 'Other')
+  expect(await count($)).toBeNull()
+  await spawn($, 'b', 'Task 2')
+  expect(await count($)).toBe('0/2')
+})
+
+test('unit: tasks after a new wave replaced an ended list start fresh', async ($, on) => {
+  const clock = session(on)
+  await plan($, 2)
+  await spawn($, '1')
+  await finish($, '1')
+  await turnEnd($)
+  clock.now += 1000
+  await spawn($, 'x', 'Loose')
+  await finish($, 'x')
   await plan($, 2)
   expect(await count($)).toBeNull()
   await spawn($, 'b', 'Task 2')
   expect(await count($)).toBe('0/2')
 })
 
-test('unit: a legacy finished: true ends the list, and a later run counts as a wave', async ($, on) => {
-  const clock = session(on)
-  await plan($, 3)
-  await spawn($, '1')
+test('unit: a late finished does not mark the list a new title brings', async ($, on) => {
+  session(on)
+  await progress($, { title: 'T', phase: 'plan' })
   await progress($, { finished: true })
-  expect(await count($)).toBe('0/1')
-  clock.now += 1000
-  await spawn($, 'x')
+  await progress($, { title: 'T', tasks: titles(2) })
+  await turnEnd($)
+  await spawn($, '1')
   expect(await count($)).toBe('0/2')
-  expect(await panel($)).not.toContain('Planned')
 })
 
 test('unit: the dismiss ends the list', async ($, on) => {
@@ -331,3 +427,20 @@ test('unit: a denied delegation leaves no run', async ($, on) => {
   expect(await panel($)).toContain('No subagents yet.')
   expect(await count($)).toBeNull()
 })
+
+// ---- the panel at a new list ----
+
+for (const [name, first] of [['in one call', false], ['title first, tasks second', true]] as const) {
+  test(`unit: a new list clears the panel's finished runs, ${name}`, async ($, on) => {
+    const clock = session(on)
+    await spawn($, 'old', 'Old run')
+    await finish($, 'old')
+    await spawn($, 'live', 'Live run')
+    clock.now += 1000
+    if (first) await progress($, { title: 'New flow', phase: 'plan' })
+    await progress($, { title: 'New flow', tasks: titles(2) })
+    const texts = await panel($)
+    expect(texts).not.toContain('Old run')
+    expect(texts).toContain('Live run')
+  })
+}
