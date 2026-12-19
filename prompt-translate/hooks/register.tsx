@@ -53,6 +53,13 @@ async function fill($: any, text: string) {
 // quick presses cannot both start; the atom only redraws the button.
 let running = false
 
+// Whether the desktop's EN cell beside the prompt fit at its last ask. Until it
+// does, the desktop keeps EN on its own line above the prompt, as elsewhere.
+let besideFits = false
+// Set when the cell's module failed on the desktop: EN goes back above the prompt.
+let cellFailed = false
+const CELL = 5 // '🌐 EN': the globe takes two columns
+
 // False when one was already running and this one did not start.
 async function once($: any, work: () => Promise<void>) {
   if (running) return false
@@ -100,7 +107,7 @@ export const register: Register = on => {
   // what is typed after its name.
   on('command.run', { command: 'translate' }, async ($, e) => {
     const text = e.args.trim()
-    if (text === '') return { text: 'Type the text after /translate, or press 🌐 EN above the prompt.' }
+    if (text === '') return { text: 'Type the text after /translate, or press 🌐 EN by the prompt.' }
     const started = await once($, async () => {
       const out = await translate($, text)
       if (out !== undefined) await fill($, out)
@@ -108,8 +115,39 @@ export const register: Register = on => {
     return started ? {} : { text: 'A translation is already running. Try again when it is done.' }
   })
 
+  // Desktop: EN is a cell in the gutter right of the message box. The terminal
+  // raises that cell only in fullscreen and takes it from the input, so there
+  // (and on the other surfaces) EN keeps its line above the prompt.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') return next(e)
+    const fits = !cellFailed && e.props.maxColumns >= CELL
+    if (fits !== besideFits) {
+      besideFits = fits
+      void $.ui.invalidate('ui.render')
+    }
+    if (!fits) return next(e)
+    const { Client } = $.ui.resolve(e)
+    const busy = await read($, isBusy)
+    return <Client key="translate" module="./en.tsx" props={{ busy }} />
+  })
+
+  on('ui.fault', async ($, e, next) => {
+    if (e.component === 'BesidePrompt' && e.element === 'translate') {
+      cellFailed = true
+      besideFits = false
+      void $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
+  on('ui.message', async ($, e, next) => {
+    if (e.component !== 'BesidePrompt' || e.element !== 'translate') return next(e)
+    if ((e.data as { press?: boolean } | null)?.press) await translateDraft($)
+    return {}
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey || (e.surface === 'desktop' && besideFits)) return next(e)
     const { Box, Button } = $.ui.resolve(e)
     // The other mods' bands keep the full width above; EN sits on its own line at
     // the end, next to the prompt it translates. Claude Code's own placeholder
