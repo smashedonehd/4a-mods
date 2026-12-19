@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRun, BarPart, Flow, Panel, Phase, PlannedTask } from '../types'
+import type { AgentRun, Flow, Panel, Phase, PlannedTask } from '../types'
 
 const flow = atom({ plugin: 'savvy-progress', key: 'flow' } as const, null)
 const agents = atom({ plugin: 'savvy-progress', key: 'agents' } as const, [])
@@ -16,16 +16,8 @@ const mainPose = atom({ plugin: 'savvy-progress', key: 'pose' } as const, 'wait'
 // The wave whose band was dismissed, by the id of the run that was its first: the
 // band without a reported plan stays away from every wave that run is in
 const dismissed = atom({ plugin: 'savvy-progress', key: 'dismissed' } as const, '')
-// An open plan from before a /clear, for the next call that goes on with it
-const kept = atom({ plugin: 'savvy-progress', key: 'kept' } as const, null)
 // The CLI worker whose transcript the person asked for (the cli-agents mod opens it)
 const cliView = atom({ plugin: 'savvy-progress', key: 'cliView' } as const, null)
-
-// The plan a call goes on with: the flow, else the one kept aside at a /clear
-const planOf = async ($: EngineInterface): Promise<Flow | null> => (await read($, flow)) ?? (await read($, kept))
-
-// The band's plan gone, the one kept aside with it
-const dropPlan = ($: EngineInterface) => Promise.all([update($, flow, () => null), update($, kept, () => null)])
 
 const TOOL = 'mcp__savvy-progress__progress'
 const STEP_TOOL = 'mcp__savvy-progress__step'
@@ -45,18 +37,11 @@ const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light'
 const MAX_TASKS = 200
 const MAX_AFTER = 20
 const MAX_TITLE = 120
-// Subagents in one wave before the band draws without a reported plan
-const AUTO_MIN = 2
+// Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
-const DONE = '#5fbf8f'
-// Few enough subagents that the band counts their own steps instead of the
-// subagents (1.7.0). Three parts of the bar still read at a glance; with more,
-// each part gets too thin to tell its fill apart, and a count of agents says more.
+// Up to this many agents (runs and waiting tasks) each has its own segment of the
+// bar; with more they get too thin to tell apart, and one plain bar says more
 const STEP_MAX = 3
-// One colour per subagent's part of the bar, by its place: the accent, then a
-// teal and an orange, mid tones that read on the light and the dark track alike.
-const PART_COLORS = [ACCENT, '#36a9c4', '#e08a4f'] as const
-
 type ProgressInput = {
   title?: string
   total?: number
@@ -76,7 +61,7 @@ const STRINGS = {
   en: {
     pose: { think: 'thinking', write: 'working', wait: 'waiting for you', delegate: 'handing out tasks' },
     pane: 'Agents',
-    auto: 'Subagents',
+    row: { unresponsive: 'unresponsive', failed: 'failed', running: 'running', waiting: 'waiting', step: 'step', ended: 'ended' },
     cost: 'Cost',
     tokens: 'Tokens',
     time: 'Time',
@@ -98,13 +83,6 @@ const STRINGS = {
     isPlanned: 'planned',
     opened: 'Agents panel opened.',
     closed: 'Agents panel closed.',
-    done: 'Done',
-    steps: 'Steps',
-    plan: 'Plan',
-    design: 'Design',
-    tasks: 'Tasks',
-    review: 'Review',
-    busy: 'running',
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -112,7 +90,7 @@ const STRINGS = {
   ru: {
     pose: { think: 'думает', write: 'работает', wait: 'ждёт тебя', delegate: 'раздаёт задачи' },
     pane: 'Агенты',
-    auto: 'Субагенты',
+    row: { unresponsive: 'без ответа', failed: 'с ошибкой', running: 'в работе', waiting: 'в очереди', step: 'шаг', ended: 'завершено' },
     cost: 'Стоимость',
     tokens: 'Токены',
     time: 'Время',
@@ -134,13 +112,6 @@ const STRINGS = {
     isPlanned: 'запланирована',
     opened: 'Панель агентов открыта.',
     closed: 'Панель агентов закрыта.',
-    done: 'Готово',
-    steps: 'Шаги',
-    plan: 'План',
-    design: 'Дизайн',
-    tasks: 'Задачи',
-    review: 'Ревью',
-    busy: 'в работе',
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -148,7 +119,7 @@ const STRINGS = {
   he: {
     pose: { think: 'חושב', write: 'עובד', wait: 'מחכה לך', delegate: 'מחלק משימות' },
     pane: 'סוכנים',
-    auto: 'תת-סוכנים',
+    row: { unresponsive: 'ללא תגובה', failed: 'עם שגיאה', running: 'בעבודה', waiting: 'בהמתנה', step: 'צעד', ended: 'הסתיים' },
     cost: 'עלות',
     tokens: 'טוקנים',
     time: 'זמן',
@@ -170,13 +141,6 @@ const STRINGS = {
     isPlanned: 'מתוכנן',
     opened: 'חלונית הסוכנים נפתחה.',
     closed: 'חלונית הסוכנים נסגרה.',
-    done: 'הושלם',
-    steps: 'צעדים',
-    plan: 'תכנון',
-    design: 'עיצוב',
-    tasks: 'משימות',
-    review: 'בדיקה',
-    busy: 'בעבודה',
     ctx: 'הקשר',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
     effort: { low: 'נמוך', medium: 'בינוני', high: 'גבוה', xhigh: 'גבוה מאוד', max: 'מקסימלי' },
@@ -214,14 +178,27 @@ const blank = (): Flow => ({
   title: 'savvy-flow',
   total: 0,
   done: 0,
-  running: 0,
   phase: 'plan',
   isFinished: false,
   tasks: [],
 })
 
-const isNewFlow = (prev: Flow | null, input: ProgressInput): boolean =>
-  !prev || prev.isFinished || (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title)
+// A new title starts a new flow. So do tasks over an ended list whose row a new wave has
+// replaced (while the row still shows it, they reopen it), or over a finished flow with no list
+const isNewFlow = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): boolean =>
+  !prev ||
+  (input.title !== undefined && clip(input.title.trim(), MAX_TITLE) !== prev.title) ||
+  (!!input.tasks?.length && isOver(prev) && !(prev.ran && isShown(prev, list)))
+
+// One end of one run: a follow-up that works again ends anew, under a new key
+const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
+const isSkipped = (f: Flow, a: AgentRun): boolean => !!f.skip?.includes(endKey(a))
+
+// Ended: a list that has its `ran`, or a finished flow that never had a list (not one only marked)
+const isOver = (f: Flow): boolean => !!f.ran || (f.isFinished && !f.skip)
+
+// No run since an ended list but its own: the row still shows it
+const isShown = (f: Flow, list: AgentRun[]): boolean => list.every(a => f.ran?.includes(a.id) || isSkipped(f, a))
 
 // Only a known tier is kept: the name is later a key into the tier tables.
 const tierName = (v: string): string => {
@@ -239,46 +216,27 @@ const cleanTasks = (tasks: ProgressInput['tasks']): PlannedTask[] | undefined =>
       after: (t.after ?? []).filter(n => Number.isInteger(n) && n > 0).slice(0, MAX_AFTER),
     }))
 
-const merge = (prev: Flow | null, input: ProgressInput): Flow => {
+const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow => {
   // A new title means a new flow: never carry counters over from an earlier one.
-  const base = isNewFlow(prev, input) || !prev ? blank() : { ...blank(), ...prev }
+  const base = isNewFlow(prev, input, list) || !prev ? blank() : { ...blank(), ...prev }
   const tasks = cleanTasks(input.tasks) ?? base.tasks
   const total = Math.min(MAX_TASKS, Math.max(0, Math.round(input.total ?? (input.tasks ? tasks.length : base.total))))
   const done = Math.min(total || Infinity, Math.max(0, Math.round(input.done ?? base.done)))
   const phase = input.phase && PHASES.includes(input.phase) ? input.phase : base.phase
+  // Tasks reopen an ended list and take back a `finished`: there is work again
+  const isFinished = !input.tasks?.length && base.isFinished
   return {
     ...base,
+    ran: input.tasks?.length ? undefined : base.ran,
     title: clip(input.title?.trim() || base.title, MAX_TITLE),
     total,
     done,
-    phase: input.finished ? 'close' : phase,
-    isFinished: input.finished === true,
+    phase: isFinished ? 'close' : phase,
+    isFinished,
     tasks,
+    // A list begins with its first tasks: a run that had ended by then is never counted
+    skip: base.skip ?? (tasks.length ? list.filter(a => a.status !== 'running').map(endKey) : undefined),
   }
-}
-
-const label = (f: Flow): string => {
-  const s = tr()
-  if (f.isFinished) return s.done
-  if (f.phase === 'plan') return s.plan
-  if (f.phase === 'design') return s.design
-  const count = f.total ? `${f.done}/${f.total}` : `${f.running} ${s.busy}`
-  return `${f.phase === 'review' ? s.review : f.isSteps ? s.steps : s.tasks} ${count}`
-}
-
-// Never full while the flow is open: 100% is the finished flow's alone, so a
-// worker that reported its last step and still works reads 99%.
-const ratio = (f: Flow): number => (f.isFinished ? 1 : f.total ? Math.min(0.99, f.done / f.total) : 0)
-
-// Where each part of the bar starts, ends and is filled to, in units of `w`
-const partSpans = (parts: BarPart[], total: number, w: number) => {
-  let sum = 0
-  return parts.map(p => {
-    const start = Math.round((w * sum) / total)
-    sum += p.total
-    const end = Math.round((w * sum) / total)
-    return { ...p, start, end, fill: start + Math.round(((end - start) * p.done) / p.total) }
-  })
 }
 
 // Deterministic noise so the dither does not shimmer between redraws.
@@ -288,8 +246,9 @@ const noise = (x: number, y: number): number => {
 }
 
 // The whole row is one SVG: the desktop wraps sibling elements onto new lines,
-// so title, bar, percent and the crab live in one drawing; only the count and
-// the dismiss are Buttons beside it.
+// so name, bar, count, note, percent and the crab live in one drawing; only the
+// dismiss is a Button beside it. Laid out as Plan Keeper's row is, so the two read
+// as one family.
 const H = 22
 const BAR_H = 16
 const CRAB_W = 26
@@ -325,18 +284,89 @@ const fitText = (s: string, size: number, maxW: number): string => {
   return out + '…'
 }
 
-const rowSvg = (f: Flow, W: number, isWorking: boolean): string => {
-  // The title takes what it needs, up to 40% of the row; the bar takes the rest.
-  const title = fitText(f.title, 13, Math.max(60, W * 0.4))
-  const BAR_X = Math.round(16 + textWidth(title, 13) + 12)
-  const BAR_W = Math.max(60, W - BAR_X - 46 - CRAB_W)
-  const color = f.isFinished ? DONE : ACCENT
+// What one segment of the bar holds: how far it is filled (0 to 1), and whether
+// it is marked, as a failed run and an unresponsive worker are
+type Seg = { fill: number; isMarked: boolean }
+
+// A run's segment; a waiting task's (no run) is empty
+const segOf = (a: AgentRun | undefined): Seg => {
+  if (!a) return { fill: 0, isMarked: false }
+  return { fill: a.status === 'running' ? (progressOf(a) ?? 0) : 1, isMarked: a.status === 'failed' || !!a.unresponsive }
+}
+
+const segsOf = (r: Row): Seg[] =>
+  r.total <= STEP_MAX ? Array.from({ length: r.total }, (_, i) => segOf(r.runs[i])) : [{ fill: r.done / r.total, isMarked: false }]
+
+const countOf = (r: Row): string => `${r.done}/${r.total} ${tr().agentsCount}`
+// Rounded down: 100% is for the last end alone
+const percentOf = (r: Row): string => `${Math.floor((100 * r.done) / r.total)}%`
+
+// The one text at the right: an unresponsive worker, else failed runs, else a
+// running worker's step (with segments) or the counts, else `ended`. With nothing
+// at work and tasks still waiting it says nothing. A run's `name` is apart: a narrow
+// row cuts it, never the `tail` after it.
+const noteOf = (r: Row): { text: string; name: string; tail: string; isWarn: boolean } => {
+  const s = tr().row
+  // The panel's name for a run, clipped
+  const nameOf = (a: AgentRun): string => clip(a.description || a.type, 24)
+  const said = (tail: string, isWarn = false, name = '') => ({ text: name + tail, name, tail, isWarn })
+  const [quiet, ...quieter] = r.runs.filter(a => a.unresponsive)
+  if (quiet) {
+    return quieter.length ? said(`${quieter.length + 1} ${s.unresponsive}`, true) : said(` ${s.unresponsive}`, true, nameOf(quiet))
+  }
+  const failed = r.runs.filter(a => a.status === 'failed').length
+  if (failed) return said(`${failed} ${s.failed}`, true)
+  const running = r.runs.filter(a => a.status === 'running')
+  const waiting = r.total - r.runs.length
+  if (!running.length) return said(waiting ? '' : s.ended)
+  const stepped = r.total <= STEP_MAX ? running.find(a => a.stepTotal) : undefined
+  if (stepped) return said(`: ${s.step} ${stepped.stepDone ?? 0}/${stepped.stepTotal}`, false, nameOf(stepped))
+  return said([`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', '))
+}
+
+// `isNested`: Plan Keeper's row is above this one
+const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): string => {
+  const name = fitText(tr().pane, 13, Math.max(60, W * 0.4))
+  const BAR_X = Math.round(16 + textWidth(name, 13) + 12)
+  const ROOM = Math.max(60, W - BAR_X - 46 - CRAB_W)
+  const note = noteOf(r)
+  const noteRoom = ROOM * 0.4
+  // What a bar cut to its floor leaves before the percent: the text never runs over it
+  const maxNote = W - CRAB_W - 6 - textWidth(percentOf(r), 12.5) - 4 - (BAR_X + 60 + 8)
+  const fitted = note.name
+    ? fitText(note.name, 11, noteRoom - textWidth(note.tail, 11)) + note.tail
+    : note.text && fitText(note.text, 11, noteRoom)
+  const noteText = textWidth(fitted, 11) > maxNote ? '' : fitted
+  const noteW = Math.round(textWidth(noteText, 11))
+  const segs = segsOf(r)
+  // Where each segment lies in a bar `w` wide, a gap between two, and where the
+  // pill and the note go. The pill rides the head of the fill; a mark is no fill.
+  const lay = (w: number, pillW: number) => {
+    const spans = segs.map((seg, i) => {
+      const x = Math.round((w * i) / segs.length) + (i ? 2 : 0)
+      const end = Math.round((w * (i + 1)) / segs.length) - (i < segs.length - 1 ? 2 : 0)
+      return { ...seg, x, end, head: x + Math.round((end - x) * seg.fill) }
+    })
+    const head = Math.max(0, ...spans.filter(p => !p.isMarked && p.head > p.x).map(p => p.head))
+    const pillX = Math.max(0, Math.min(w - pillW, head - pillW))
+    return { spans, head, pillX, noteX: pillX + pillW + 8 }
+  }
+  // The note is written into the bar's empty part; with no room there (a full bar,
+  // a gap between segments or a mark in the way) the bar gives up its end and the
+  // note follows it
+  const place = (count: string) => {
+    const pillW = Math.round(18 + count.length * 6.6)
+    const inside = lay(ROOM, pillW)
+    const noteEnd = inside.noteX + noteW + 6
+    const isOutside = noteW > 0 && (noteEnd > ROOM || inside.spans.some(p => (p.x > inside.noteX && p.x < noteEnd) || (p.isMarked && p.end > inside.noteX)))
+    const BAR_W = isOutside ? Math.max(60, ROOM - noteW - 10) : ROOM
+    const laid = isOutside ? lay(BAR_W, pillW) : inside
+    return { ...laid, count, pillW, BAR_W, noteX: isOutside ? BAR_W + 8 : laid.noteX }
+  }
+  // A narrow bar drops the unit, as Plan Keeper's does: the pill never outgrows it
+  const whole = place(countOf(r))
+  const { spans, head, pillX, noteX, count, pillW, BAR_W } = whole.pillW > whole.BAR_W ? place(`${r.done}/${r.total}`) : whole
   const y0 = (H - BAR_H) / 2
-  // An open flow with parts draws each in its colour; any other is one span: filled
-  // to its ratio, faint on to what is handed out.
-  const fillW = Math.round(BAR_W * ratio(f))
-  const runW = f.total ? Math.round((BAR_W * Math.min(f.total, f.done + f.running)) / f.total) : 0
-  const spans = f.parts ? partSpans(f.parts, f.total, BAR_W) : [{ color, isRunning: true, start: 0, fill: fillW, end: runW }]
   // Positions are worked out left to right; right to left mirrors each box
   // inside the bar (`bx`) and across the row (`rx`). Text is never mirrored.
   const rtl = isRtl()
@@ -351,87 +381,72 @@ const rowSvg = (f: Flow, W: number, isWorking: boolean): string => {
     for (let i = 0; i < n; i++) {
       const c = Math.floor(from / CELL) + i
       const density = 0.35 + 0.6 * Math.pow(i / Math.max(1, n), 1.2)
-      for (let r = 0; r < rows; r++) {
-        if (noise(c, r) < density) dots.push(`<rect class="t${Math.floor(noise(r, c) * 4)}" x="${bx(c * CELL + 1, 2)}" y="${r * CELL + 1}" width="2" height="2"/>`)
+      for (let row = 0; row < rows; row++) {
+        if (noise(c, row) < density) dots.push(`<rect class="t${Math.floor(noise(row, c) * 4)}" x="${bx(c * CELL + 1, 2)}" y="${row * CELL + 1}" width="2" height="2"/>`)
       }
     }
     return dots
   }
-  // Handed out, not yet done: a faint second layer.
-  const faintDots = (from: number, to: number) => {
-    const dots: string[] = []
-    for (let c = Math.ceil(from / CELL); c < Math.floor(to / CELL); c++) {
-      for (let r = 0; r < rows; r++) {
-        if (noise(c + 7, r + 3) < 0.2) dots.push(`<rect class="t${Math.floor(noise(r + 5, c) * 4)}" x="${bx(c * CELL + 1, 1.7)}" y="${r * CELL + 1}" width="1.7" height="1.7"/>`)
-      }
-    }
-    return dots
-  }
-  const group = (fill: string, dots: string[], extra = '') => (dots.length ? `<g fill="${fill}"${extra}>${dots.join('')}</g>` : '')
-  const dense = spans.map(p => group(p.color, denseDots(p.start, p.fill))).join('')
-  // A slot with no run yet has nothing handed out: bare track
-  const faint = spans.map(p => (p.isRunning ? group(p.color, faintDots(p.fill, p.end), ' opacity="0.45"') : '')).join('')
-  const isFilled = (x: number) => spans.some(p => x > p.start - 4 && x <= p.fill + 4)
-
-  // One tick per unit, where the bar is not filled; none when they would crowd.
+  const boxes = spans.map(p => `<rect x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}" rx="${BAR_H / 2}"/>`).join('')
+  const dense = spans.map(p => (p.isMarked ? '' : denseDots(p.x, p.head).join(''))).join('')
+  const marks = spans.map(p => (p.isMarked ? `<rect class="w" x="${bx(p.x, p.end - p.x)}" width="${p.end - p.x}" height="${BAR_H}"/>` : '')).join('')
+  // The plain bar's ticks: one per agent, past the fill and clear of the note
   const ticks: string[] = []
-  if (BAR_W / f.total >= 6) {
-    for (let i = 1; i < f.total; i++) {
-      const x = Math.round((BAR_W * i) / f.total)
-      if (!isFilled(x)) ticks.push(`<rect x="${bx(x, 1.5)}" y="${BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
+  if (r.total > STEP_MAX && BAR_W / r.total >= 6) {
+    for (let i = 1; i < r.total; i++) {
+      const x = Math.round((BAR_W * i) / r.total)
+      if (x > head + 4 && !(noteW && x > noteX - 6 && x < noteX + noteW + 6)) ticks.push(`<rect x="${bx(x, 1.5)}" y="${BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
     }
   }
-  // A gap of track between two parts
-  const gaps = spans.slice(1).map(p => `<rect class="k" x="${bx(p.start - 1, 2)}" width="2" height="${BAR_H}"/>`)
 
-  const text = label(f)
-  const pillW = Math.round(18 + text.length * 6.6)
-  // The pill rides the head of the fill, of the last part that has any, in that
-  // part's colour, so a short fill under it still reads as that part's.
-  const headPart = spans.findLast(p => p.fill > p.start)
-  const pillColor = headPart?.color ?? color
-  const pillX = bx(Math.max(0, Math.min(BAR_W - pillW, (headPart?.fill ?? 0) - pillW)), pillW)
-  const percent = `${Math.round(ratio(f) * 100)}%`
+  const isEnded = r.done === r.total
   // `direction="rtl"` puts Hebrew words and numbers in reading order; `start` is then the right edge.
   const titleAt = rtl ? `x="${W - 16}" direction="rtl" text-anchor="start"` : 'x="16"'
+  const noteAt = rtl ? `x="${BAR_W - noteX}" direction="rtl" text-anchor="start"` : `x="${noteX}"`
   const percentAt = rtl ? `x="${CRAB_W + 6}" y="${H / 2 + 4.5}"` : `x="${W - CRAB_W - 6}" y="${H / 2 + 4.5}" text-anchor="end"`
   const crabW = CRAB_BOX * 0.8
+  // Under Plan Keeper's row an arrow, alone a dot
+  const mark = isNested
+    ? `<text x="${rtl ? W - 11 : 0}" y="${H / 2 + 4}" font-family="${FONT}" font-size="13" font-weight="600" fill="${ACCENT}">${rtl ? '↲' : '↳'}</text>`
+    : `<circle cx="${rtl ? W - 5 : 5}" cy="${H / 2}" r="4" fill="${ACCENT}"/>`
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
 <style>
-.t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}
-@media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}}
-/* Pixels twinkle in four out-of-phase groups; a finished bar settles to a slow glow. */
-.t0,.t1,.t2,.t3{animation:tw ${f.isFinished ? 3.2 : 2.2}s ease-in-out infinite}
-.t1{animation-duration:${f.isFinished ? 3.8 : 2.8}s;animation-delay:-.7s}.t2{animation-duration:${f.isFinished ? 4.4 : 1.9}s;animation-delay:-1.3s}.t3{animation-duration:${f.isFinished ? 3.5 : 3.3}s;animation-delay:-.4s}
-@keyframes tw{0%,100%{opacity:1}50%{opacity:${f.isFinished ? 0.8 : 0.3}}}
+.t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}.w{fill:#a86200}
+@media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}.w{fill:#e0a23c}}
+/* Pixels twinkle in four out-of-phase groups; an ended bar settles to a slow glow. */
+.t0,.t1,.t2,.t3{animation:tw ${isEnded ? 3.2 : 2.2}s ease-in-out infinite}
+.t1{animation-duration:${isEnded ? 3.8 : 2.8}s;animation-delay:-.7s}.t2{animation-duration:${isEnded ? 4.4 : 1.9}s;animation-delay:-1.3s}.t3{animation-duration:${isEnded ? 3.5 : 3.3}s;animation-delay:-.4s}
+@keyframes tw{0%,100%{opacity:1}50%{opacity:${isEnded ? 0.8 : 0.3}}}
 @media (prefers-reduced-motion: reduce){.t0,.t1,.t2,.t3{animation:none}}
 </style>
-<defs><clipPath id="c"><rect x="0" y="0" width="${BAR_W}" height="${BAR_H}" rx="${BAR_H / 2}"/></clipPath></defs>
-<circle cx="${rtl ? W - 5 : 5}" cy="${H / 2}" r="4" fill="${color}"/>
-<text class="t" ${titleAt} y="${H / 2 + 4.5}" font-family="${FONT}" font-size="13" font-weight="500">${xml(title)}</text>
+<defs><clipPath id="sp">${boxes}</clipPath></defs>
+${mark}
+<text class="t" ${titleAt} y="${H / 2 + 4.5}" font-family="${FONT}" font-size="13" font-weight="500">${xml(name)}</text>
 <g transform="translate(${rx(BAR_X, BAR_W)},${y0})">
-<rect class="k" width="${BAR_W}" height="${BAR_H}" rx="${BAR_H / 2}"/>
-<g clip-path="url(#c)">
-${dense}
-${faint}
+<g class="k">${boxes}</g>
+<g clip-path="url(#sp)">
+<g fill="${ACCENT}">${dense}</g>
+${marks}
 <g class="tk">${ticks.join('')}</g>
-${gaps.join('')}
 </g>
-<rect x="${pillX}" width="${pillW}" height="${BAR_H}" rx="${BAR_H / 2}" fill="${pillColor}"/>
-<text x="${pillX + pillW / 2}" y="${BAR_H / 2 + 4}" text-anchor="middle"${rtl ? ' direction="rtl"' : ''} font-family="${FONT}" font-size="11" font-weight="600" fill="#ffffff">${xml(text)}</text>
+<rect x="${bx(pillX, pillW)}" width="${pillW}" height="${BAR_H}" rx="${BAR_H / 2}" fill="${ACCENT}"/>
+<text x="${bx(pillX, pillW) + pillW / 2}" y="${BAR_H / 2 + 4}" text-anchor="middle"${rtl ? ' direction="rtl"' : ''} font-family="${FONT}" font-size="11" font-weight="600" fill="#ffffff">${xml(count)}</text>
+${noteText ? `<text class="${note.isWarn ? 'w' : 'm'}" ${noteAt} y="${BAR_H / 2 + 4}" font-family="${FONT}" font-size="11">${xml(noteText)}</text>` : ''}
 </g>
-<text class="m" ${percentAt} font-family="${FONT}" font-size="12.5" font-variant-numeric="tabular-nums">${percent}</text>
+<text class="m" ${percentAt} font-family="${FONT}" font-size="12.5" font-variant-numeric="tabular-nums">${percentOf(r)}</text>
 ${CRAB_CSS}${crab(rx(W - CRAB_W + 1, crabW), 0, 'other', false, isWorking, 0.8, rtl)}
 </svg>`
 }
 
-// The terminal's bar: one coloured run of blocks, or one per part.
-const barText = (f: Flow, width: number): { text: string; color: string }[] => {
-  const spans = f.parts
-    ? partSpans(f.parts, f.total, width)
-    : [{ color: f.isFinished ? DONE : ACCENT, start: 0, fill: Math.round(width * ratio(f)), end: width }]
-  return spans.map(p => ({ text: '█'.repeat(p.fill - p.start) + '░'.repeat(p.end - p.fill), color: p.color })).filter(p => p.text)
+// The terminal's bar: one run of blocks per segment, a mark as crosses
+const barText = (r: Row, width: number): { text: string; color: string }[] => {
+  const segs = segsOf(r)
+  return segs.map((seg, i) => {
+    const w = Math.max(1, Math.round((width * (i + 1)) / segs.length) - Math.round((width * i) / segs.length))
+    const full = Math.round(w * seg.fill)
+    return seg.isMarked ? { text: '✕'.repeat(w), color: 'yellow' } : { text: '█'.repeat(full) + '░'.repeat(w - full), color: ACCENT }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -554,7 +569,7 @@ const elapsed = (a: AgentRun, at: number): number => (a.endedAt ?? Math.max(at, 
 type Planned = PlannedTask & { n: number }
 
 const plannedOf = (f: Flow | null, list: AgentRun[]): Planned[] => {
-  if (!f || f.isFinished) return []
+  if (!f || isOver(f)) return []
   const started = new Set(list.map(a => norm(a.description)))
   return (f.tasks ?? []).map((t, i) => ({ ...t, n: i + 1 })).filter(t => !started.has(norm(t.title)))
 }
@@ -623,7 +638,8 @@ const endRun = async ($: EngineInterface, agentId: string, status: AgentStatus, 
       return {
         ...a,
         status,
-        endedAt: at,
+        // A late end of an ended run keeps its time: a list's `skip` is keyed by it
+        endedAt: a.status === 'running' ? at : a.endedAt,
         ...(fallback
           ? {
               model: usage.model || a.model,
@@ -643,18 +659,23 @@ const ENGINE_END: Partial<Record<string, AgentStatus>> = { completed: 'done', fa
 // The engine is asked this often (in ticks) while a subagent runs: `turn.complete`
 // is the usual end, this is for a run whose end never came.
 const END_POLL_TICKS = 5
+// A listing unanswered for this many ticks is given up, and another is asked
+const LIST_GIVE_UP_TICKS = 30
 
 // Ends the runs the engine lists as ended. A list that fails, is empty or does not
 // name a run ends nothing. The list takes a moment: a run is ended only if it still
-// runs, with the steps it had when asked (a turn that ended it meanwhile, or woke it
-// again, has the last word).
-const endListed = async ($: EngineInterface, asked: AgentRun[]): Promise<void> => {
+// runs, is the run that was asked about (not one spawned again under its id) and
+// has the steps it had then (a turn that ended it meanwhile, or woke it again, has
+// the last word).
+const endListed = async ($: EngineInterface, asked: AgentRun[], isAwaited: () => boolean): Promise<void> => {
   const listed = await listedAgents($)
+  // Given up while it was out: its answer is too old to end anything
+  if (!isAwaited()) return
   const list = await read($, agents)
   for (const a of asked) {
     if (a.status !== 'running' || !a.agentId) continue
     const cur = list.find(r => r.id === a.id)
-    if (cur?.status !== 'running' || cur.steps !== a.steps) continue
+    if (cur?.status !== 'running' || cur.steps !== a.steps || cur.startedAt !== a.startedAt) continue
     const status = ENGINE_END[listed.find(i => i.id === a.agentId)?.status ?? '']
     if (status) await endRun($, a.agentId, status, await $.clock.now())
   }
@@ -776,6 +797,32 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
   return true
 }
 
+// This session's workers read now; a worker has none to read
+const readWorkers = ($: EngineInterface, w: CliWorker, selfId: string): Promise<boolean> =>
+  !w.key && selfId ? cliIngest($, selfId).catch(() => false) : Promise.resolve(false)
+
+// Plan Keeper's published state, read only: the mods share no code
+const PLAN_REF = { plugin: 'plan-keeper', key: 'plan' } as const
+const TASKS_REF = { plugin: 'plan-keeper', key: 'tasks' } as const
+const PREFS_REF = { plugin: 'plan-keeper', key: 'prefs' } as const
+// A checkbox item, as Plan Keeper counts them
+const PLAN_BOX = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s/m
+
+// Whether Plan Keeper draws its Tasks row above this one, as far as its state
+// tells; false when that cannot be read
+const hasPlanRow = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    const prefs = (await $.state.get(PREFS_REF as never)).value as { hidden?: boolean; off?: boolean; listGone?: boolean } | undefined
+    if (prefs?.hidden || prefs?.off) return false
+    const tasks: unknown = (await $.state.get(TASKS_REF as never)).value
+    if (Array.isArray(tasks) && tasks.length && !prefs?.listGone) return true
+    const path = ((await $.state.get(PLAN_REF as never)).value as { path?: unknown } | null | undefined)?.path
+    return typeof path === 'string' && PLAN_BOX.test(String(await $.fs.read(path)))
+  } catch {
+    return false
+  }
+}
+
 // The current wave: the runs since the last moment none was running. A run begins
 // a wave when every run before it had ended by its start; one still running never
 // has. Worked out from the list at each draw, so nothing is kept per run.
@@ -789,71 +836,26 @@ const waveOf = (list: AgentRun[]): AgentRun[] => {
   return list.slice(from)
 }
 
-// The band when no open plan was reported: the current wave as a flow, finished
-// runs out of all of them. null below `min` runs (1 over a finished plan), or for
-// a wave the run `hidden` is in.
-const autoFlow = (list: AgentRun[], hidden: string, min: number): Flow | null => {
-  const crew = waveOf(list)
-  if (crew.length < min || crew.some(a => a.id === hidden)) return null
-  const running = crew.filter(a => a.status === 'running').length
-  const f: Flow = { ...blank(), title: tr().auto, total: crew.length, done: crew.length - running, running, phase: 'delegate', isFinished: running === 0 }
-  // Parts only while it runs: a finished wave is the one green Done bar
-  return crew.length <= STEP_MAX && running ? withSteps(f, crew) : f
-}
-
-// One subagent's part of the bar: its reported steps; 0/1 while it works without
-// a report and 1/1 once it ended without one. An ended run (failed too) is full,
-// as the wave counts it finished. A changed total is read as it stands now.
-const partOf = (a: AgentRun | undefined, isAccepted = false): Omit<BarPart, 'color'> => {
-  if (!a) return { done: isAccepted ? 1 : 0, total: 1, isRunning: false }
-  const total = Math.min(MAX_TASKS, a.stepTotal || 1)
-  const isRunning = a.status === 'running'
-  return { done: isRunning ? Math.min(total, a.stepTotal ? (a.stepDone ?? 0) : 0) : total, total, isRunning }
-}
-
-// The flow counted in steps: the parts' sums, each part with its colour. A slot
-// with no run is 0/1, or 1/1 when the plan counts it accepted.
-const withSteps = (f: Flow, runs: (AgentRun | undefined)[], accepted = 0): Flow => {
-  let left = accepted
-  const parts = runs.map((a, i) => ({ ...partOf(a, !a && left-- > 0), color: PART_COLORS[i] ?? ACCENT }))
-  return {
-    ...f,
-    total: parts.reduce((s, p) => s + p.total, 0),
-    done: parts.reduce((s, p) => s + p.done, 0),
-    parts,
-    isSteps: runs.some(a => a?.stepTotal),
+// The runs the row counts: an open list's runs since it began; an ended list's runs
+// until a run that is not one of them; else the current wave (`isWave`)
+const countedRuns = (f: Flow | null, list: AgentRun[]): { runs: AgentRun[]; isWave: boolean } => {
+  if (f?.skip) {
+    const ran = f.ran
+    if (!ran) return { runs: list.filter(a => !isSkipped(f, a)), isWave: false }
+    if (isShown(f, list)) return { runs: list.filter(a => ran.includes(a.id)), isWave: false }
   }
+  return { runs: waveOf(list), isWave: true }
 }
 
-// An open plan of at most STEP_MAX tasks, counted in steps: each task is the
-// latest run of the wave that carries its title and no earlier task took, else a
-// run of the wave no task names. Only the wave: an ended run of an earlier round
-// with the same title is not this task's. Slots with no run fill from the plan's
-// accepted count. A bigger plan counts tasks.
-const planSteps = (f: Flow, list: AgentRun[]): Flow => {
-  if (f.total < 1 || f.total > STEP_MAX) return f
-  const wave = waveOf(list)
-  const runs: (AgentRun | undefined)[] = []
-  for (let i = 0; i < f.total; i++) {
-    const title = norm(f.tasks?.[i]?.title ?? '')
-    runs.push(title ? wave.findLast(a => norm(a.description) === title && !runs.includes(a)) : undefined)
-  }
-  const free = wave.filter(a => !runs.includes(a))
-  const slots = runs.map(a => a ?? free.shift())
-  const ended = slots.filter(a => a && a.status !== 'running').length
-  return withSteps(f, slots, f.done - ended)
-}
+// The one unit: ended runs out of runs handed out (the counted runs and, in an open
+// list, the tasks none of them carries). Nothing the model reports moves it. The ✕
+// hides a wave; a reported list it drops.
+type Row = { runs: AgentRun[]; done: number; total: number }
 
-// What the band draws: the reported plan or the wave, whichever is still open
-// (the plan first), else whichever finished (the plan first). A finished plan
-// lets a wave of one run show over it.
-const bandFlow = (list: AgentRun[], reported: Flow | null, hidden: string): Flow | null => {
-  if (reported && !reported.isFinished) return planSteps(reported, list)
-  const auto = autoFlow(list, hidden, reported ? 1 : AUTO_MIN)
-  if (auto && !auto.isFinished) return auto
-  // Never Done while a run works. A running run is always in the wave, so this
-  // only holds back a finished plan whose wave was dismissed, until it ends.
-  return list.some(a => a.status === 'running') ? null : (reported ?? auto)
+const rowOf = (f: Flow | null, list: AgentRun[], hidden: string): Row | null => {
+  const { runs, isWave } = countedRuns(f, list)
+  if (!runs.length || (isWave && runs.some(a => a.id === hidden))) return null
+  return { runs, done: runs.filter(a => a.status !== 'running').length, total: runs.length + plannedOf(f, runs).length }
 }
 
 const totals = (list: AgentRun[], at: number) => {
@@ -1536,8 +1538,11 @@ export const register: Register = (on, options) => {
   let isInteractive = true
   let ticks = 0
   let cliSeen = false
-  // A listing still pending is not asked for again
-  let isEnding = false
+  // A listing still pending is not asked for again: the number of the one awaited
+  // (0 when none) and the tick it was asked on
+  let listings = 0
+  let awaited = 0
+  let awaitedSince = 0
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1634,15 +1639,17 @@ export const register: Register = (on, options) => {
         ticks++
         // A worker beats; a parent reads each second while it has workers, else every fifth
         if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
-        if (!w.key && selfId && (cliSeen || ticks % 5 === 0)) cliSeen = await cliIngest($, selfId).catch(() => false)
+        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w, selfId)
+        if (awaited && ticks - awaitedSince >= LIST_GIVE_UP_TICKS) awaited = 0
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
-        if (!isEnding && ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) {
-          isEnding = true
+        if (!awaited && ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) {
+          const mine = (awaited = ++listings)
+          awaitedSince = ticks
           try {
-            await endListed($, list)
+            await endListed($, list, () => awaited === mine)
           } finally {
-            isEnding = false
+            if (awaited === mine) awaited = 0
           }
         }
         const at = await $.clock.now()
@@ -1669,16 +1676,30 @@ export const register: Register = (on, options) => {
     // and changes nothing, or any subagent could rename, finish or reset the flow.
     if (e.agentId) return { result: 'ignored: only the main session reports the flow' }
     const input = e as unknown as ProgressInput
-    // With no flow, a plan kept aside at a /clear is the one this call goes on
-    // with, unless it names another or the plan had finished (`merge` starts anew)
-    const from = await planOf($)
-    if (isNewFlow(from, input) && input.title !== undefined) {
-      // A new flow starts with a clean list; agents still running stay.
-      await update($, agents, list => list.filter(a => a.status === 'running'))
+    // `finished` changes nothing the row shows: it marks an open list to end at the next
+    // main turn end, and whatever else the call carries is left alone
+    if (input.finished === true) {
+      await update($, flow, f => f && { ...f, isFinished: true })
+      return { result: 'ok' }
     }
-    const next = await update($, flow, p => merge(p ?? from, input))
-    if (next && input.tasks?.length) await autoOpen($, next.title)
-    return { result: `ok: ${label(next ?? blank())}` }
+    // A worker that ended just now, not read yet, ended before this list
+    if (input.tasks?.length) await readWorkers($, w, selfId)
+    const list = await read($, agents)
+    const from = await read($, flow)
+    const isTitled = input.title !== undefined && isNewFlow(from, input, list)
+    const at = isTitled ? await $.clock.now() : undefined
+    const next = await update($, flow, p => {
+      const merged = merge(p, input, list)
+      return at === undefined ? merged : { ...merged, began: at }
+    })
+    if (input.tasks?.length) {
+      // A titled flow's list starts the panel clean, its title sent first or with it: what
+      // had ended when the flow began goes, runs at work or ended since stay.
+      const began = isTitled || !from?.skip ? next?.began : undefined
+      if (began !== undefined) await update($, agents, l => l.filter(a => a.status === 'running' || (a.endedAt ?? 0) > began))
+      if (next) await autoOpen($, next.title)
+    }
+    return { result: 'ok' }
   })
 
   // A worker's own progress: the call runs in the worker's loop, so agentId names it.
@@ -1731,30 +1752,7 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // Safety net: worker launches move the faint layer even if the orchestrator forgets to report.
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    const type = String(e.subagent_type ?? '')
-    if (!type.startsWith('savvy-')) return next(e)
-
-    // With no flow, the plan kept aside at a /clear is the one this worker works for
-    const plan = await planOf($)
-    await update($, flow, prev => {
-      const p = prev ?? plan
-      const base = p && !p.isFinished ? { ...blank(), ...p } : blank()
-      return { ...base, running: base.running + 1, phase: base.phase === 'plan' ? 'delegate' : base.phase }
-    })
-    try {
-      return await next(e)
-    } finally {
-      await update($, flow, prev => (prev ? { ...prev, running: Math.max(0, prev.running - 1) } : prev))
-    }
-  })
-
-  // A /clear (a handoff's auto clear too) leaves none of the session's state, but
-  // the orchestrator often goes on with its plan and reports without a title. The
-  // open plan waits here from the old session's end to the new one's start, then
-  // in `kept`, which a reload of this code does not lose.
-  let carried: Flow | null = null
+  // A reported list is not carried over a /clear: the row is then the runs still at work.
   on('session.end', async ($, e, next) => {
     if (w.isOn && e.reason !== 'clear') {
       try {
@@ -1766,12 +1764,9 @@ export const register: Register = (on, options) => {
     }
     if (e.reason === 'clear') {
       try {
-        // A finished plan comes too: like any finished flow, nothing goes on with it
-        carried = await planOf($)
-        // The band goes with the conversation, as the engine's own clear takes it
-        await dropPlan($)
+        await update($, flow, () => null)
       } catch {
-        // The end's short bound ran out: the plan is not kept
+        // The end's short bound ran out: the engine's own clear takes the state
       }
     }
     return next(e)
@@ -1781,8 +1776,6 @@ export const register: Register = (on, options) => {
   // are not, and no `session.start` fires. The ones still at work get a run at
   // once, not at their next model request. Their model shows with that request.
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
-    const c = carried
-    carried = null
     // The id stays the old one (workers report to it); a reload must know it is ours
     if (!w.key && selfId) {
       try {
@@ -1792,7 +1785,6 @@ export const register: Register = (on, options) => {
       }
     }
 
-    if (c) await update($, kept, () => c)
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {
@@ -1831,7 +1823,7 @@ export const register: Register = (on, options) => {
     await update($, now, () => at)
     if (e.subagentType.startsWith('savvy-')) {
       const f = await read($, flow)
-      await autoOpen($, f && !f.isFinished ? f.title : 'savvy-flow')
+      await autoOpen($, f && !isOver(f) ? f.title : 'savvy-flow')
     } else if (options.autoOpen === 'any') {
       await autoOpen($, 'any-agent')
     }
@@ -1894,14 +1886,29 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const agentId = e.agentId
-    if (!agentId) await setPose($, 'wait')
+    if (!agentId) {
+      await setPose($, 'wait')
+      // Nobody will start the waiting tasks now: with no run active the list ends. A
+      // worker just started and not read yet is active; an unresponsive one is too. A
+      // list with no counted run waits (this may be the plan's approval), unless `finished`.
+      await readWorkers($, w, selfId)
+      const runs = await read($, agents)
+      if (!runs.some(a => a.status === 'running'))
+        await update($, flow, f => {
+          if (!f?.skip || f.ran) return f
+          const ran = countedRuns(f, runs).runs.map(a => a.id)
+          return ran.length || f.isFinished ? { ...f, isFinished: true, ran } : f
+        })
+    }
     // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short
     if (!agentId && w.isOn && !isInteractive) {
       const at = await $.clock.now()
       await cliSet($, w, r => ({ ...r, status: e.reason === 'answer' ? 'done' : 'failed', endedAt: at }))
     }
     if (agentId) {
-      await foundRun($, agentId, e.usage?.model || '')
+      // A late end of a run the list cleared from the panel does not bring it back as a new one
+      const isCleared = (await read($, flow))?.skip?.some(k => k.startsWith(`${agentId}@`))
+      if (!isCleared) await foundRun($, agentId, e.usage?.model || '')
       await endRun($, agentId, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now(), e.usage)
     }
     return next(e)
@@ -1919,10 +1926,10 @@ export const register: Register = (on, options) => {
     const running = list.filter(a => stateOf(a) === 'running').reverse()
     const quiet = list.filter(a => a.unresponsive).reverse()
     const finished = list.filter(a => a.status !== 'running').reverse()
-    const planned = plannedOf(f, list)
+    const planned = plannedOf(f, countedRuns(f, list).runs)
     const t = totals(list, at)
     // The pane's title says "Agents"; inside, only the flow's own name.
-    const title = f && !f.isFinished ? f.title : ''
+    const title = f && !isOver(f) ? f.title : ''
 
     const toggleCompact = (
       <Button
@@ -2112,8 +2119,8 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const [list, reported, hidden] = await Promise.all([read($, agents), read($, flow), read($, dismissed)])
-    const f = bandFlow(list, reported, hidden)
-    if (f === null || e.props.hasSurvey) return next(e)
+    const r = rowOf(reported, list, hidden)
+    if (r === null || e.props.hasSurvey) return next(e)
     // Draw this row with the other mods' bands beneath it. Claude Code's own placeholder ({ type: 'engine' }) is
     // never nested: the desktop drops a band that nests it. Same rule in cache-keeper, plan-keeper,
     // prompt-translate and savvy-progress: change all four.
@@ -2122,12 +2129,9 @@ export const register: Register = (on, options) => {
 
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
-    const crew = list.length + plannedOf(f, list).length
     const isWorking = list.some(a => a.status === 'running')
-    const crewButton = (
-      <Button key="savvy-agents" label={`×${crew}`} plain onPress={() => void togglePane($)} />
-    )
-    const percent = `${Math.round(ratio(f) * 100)}%`
+    const isNested = await hasPlanRow($)
+    const note = noteOf(r)
     const dismiss = (
       <Button
         key="savvy-dismiss"
@@ -2135,7 +2139,7 @@ export const register: Register = (on, options) => {
         plain
         role="dismiss"
         onPress={async () => {
-          await dropPlan($)
+          await update($, flow, () => null)
           // Read at the press: a wave may have begun since this row was drawn
           const runs = await read($, agents)
           await update($, dismissed, () => waveOf(runs)[0]?.id ?? '')
@@ -2146,14 +2150,14 @@ export const register: Register = (on, options) => {
     // The terminal's element table is completed with an `Svg` that draws nothing: test the surface too.
     if (e.surface !== 'terminal' && 'Svg' in ui) {
       const { Svg } = ui
-      // About 8 CSS px per reported column; the rest is the count, the dismiss
-      // and their gaps. No floor above the slot: a row wider than it would wrap.
-      const width = Math.max(180, Math.min(1600, (e.props.bodyColumns || 100) * 8 - 96))
+      // About 8 CSS px per reported column; the rest is the dismiss and its gap.
+      // No floor above the slot: a row wider than it would wrap.
+      const width = Math.max(180, Math.min(1600, (e.props.bodyColumns || 100) * 8 - 64))
+      const alt = [`${tr().pane}: ${countOf(r)}`, percentOf(r), ...(note.text ? [note.text] : [])].join(', ')
       return (
         <Box flexDirection="column">
           <Box flexDirection={isRtl() ? 'row-reverse' : 'row'} alignItems="center" gap={1}>
-            <Svg source={rowSvg(f, width, isWorking)} alt={`${f.title}: ${label(f)}, ${percent}`} width={width} height={H} />
-            {crewButton}
+            <Svg source={rowSvg(r, width, isWorking, isNested)} alt={alt} width={width} height={H} />
             {dismiss}
           </Box>
           {below}
@@ -2162,27 +2166,35 @@ export const register: Register = (on, options) => {
     }
 
     const cols = e.props.bodyColumns
-    const titleW = Math.max(8, Math.min(30, f.title.length + 2, Math.floor(cols / 3)))
-    const width = Math.max(6, Math.min(40, cols - titleW - 32))
+    const titleW = tr().pane.length + 4
+    const width = Math.max(6, Math.min(40, cols - titleW - 32 - note.text.length))
+    const bar = barText(r, width)
+    // A run's name is cut to what the row leaves beside the words after it: the other
+    // texts, the two one-cell marks, six gaps and the note's own "· "
+    const used = titleW + bar.reduce((n, p) => n + p.text.length, bar.length - 1) + countOf(r).length + percentOf(r).length + 2 + 12 + 2
+    const noteText = note.name ? clip(note.name, cols - used - note.tail.length) + note.tail : note.text
     return (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={2}>
           <Box width={titleW} flexShrink={0}>
-            <Text color={f.isFinished ? DONE : ACCENT}>● </Text>
-            <Text wrap="truncate-end">{f.title}</Text>
+            <Text color={ACCENT}>{isNested ? '↳ ' : '● '}</Text>
+            <Text wrap="truncate-end">{tr().pane}</Text>
           </Box>
-          {/* The parts sit flush: the row's gap would widen the bar by two columns a part */}
-          <Box key="bar" flexDirection="row" flexShrink={0}>
-            {barText(f, width).map((p, i) => (
+          <Box key="bar" flexDirection="row" flexShrink={0} gap={1}>
+            {bar.map((p, i) => (
               <Text key={`bar-${i}`} color={p.color}>
                 {p.text}
               </Text>
             ))}
           </Box>
-          <Text bold>{label(f)}</Text>
-          <Text dimColor>{percent}</Text>
+          <Text bold>{countOf(r)}</Text>
+          {note.text ? (
+            <Text color={note.isWarn ? 'yellow' : undefined} dimColor={!note.isWarn} wrap="truncate-end">
+              · {noteText}
+            </Text>
+          ) : null}
+          <Text dimColor>{percentOf(r)}</Text>
           <Text color={CLAY}>▣</Text>
-          {crewButton}
           {dismiss}
         </Box>
         {below}

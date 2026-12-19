@@ -44,36 +44,34 @@ const dismiss = async (ui: Awaited<ReturnType<typeof drawn>>) => {
   await ui.unmount()
 }
 
-// What the terminal band says: its title and label, or null when no band draws
+// The row's count, "1/3", or null when no row draws
 async function shown($: Engine) {
   const ui = await drawn($)
   const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
-  const crew = await ui.find({ key: 'savvy-agents' })
   await ui.unmount()
-  if (!crew) return null
-  return { title: texts.includes('Subagents'), label: texts.find(t => /^(Tasks \d+\/\d+|Done)$/.test(t)) ?? '' }
+  return texts.map(t => /^(\d+\/\d+)(?: agents)?$/.exec(t)?.[1]).find(Boolean) ?? null
 }
 
-test('auto band: one subagent draws nothing, the second one draws the band', async ($, on) => {
+test('auto band: a single run gets a row', async ($, on) => {
   session(on)
   expect(await shown($)).toBeNull()
   await spawn($, 'a')
-  expect(await shown($)).toBeNull()
+  expect(await shown($)).toBe('0/1')
   await spawn($, 'b')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
 })
 
-test('auto band: finished and failed runs count as done, the last one closes it', async ($, on) => {
+test('auto band: finished and failed runs count as done', async ($, on) => {
   session(on)
   await spawn($, 'a')
   await spawn($, 'b')
   await spawn($, 'c')
   await finish($, 'a')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 1/3' })
+  expect(await shown($)).toBe('1/3')
   await finish($, 'b', 'error')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 2/3' })
+  expect(await shown($)).toBe('2/3')
   await finish($, 'c')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Done' })
+  expect(await shown($)).toBe('3/3')
 })
 
 test('auto band: a spawn while others run joins the wave', async ($, on) => {
@@ -84,7 +82,7 @@ test('auto band: a spawn while others run joins the wave', async ($, on) => {
   await finish($, 'b')
   clock.now += 60_000
   await spawn($, 'c')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 1/3' })
+  expect(await shown($)).toBe('1/3')
 })
 
 // The wave ends when its last run ends, not when that run started
@@ -96,7 +94,7 @@ test('auto band: a spawn in the millisecond the wave ended still joins it', asyn
   await finish($, 'a')
   await finish($, 'b')
   await spawn($, 'c')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 2/3' })
+  expect(await shown($)).toBe('2/3')
 })
 
 test('auto band: a finished run that works again joins the current wave, not its old one', async ($, on) => {
@@ -108,10 +106,10 @@ test('auto band: a finished run that works again joins the current wave, not its
   clock.now += 1000
   for (const id of ['c', 'd']) await spawn($, id)
   for (const id of ['c', 'd']) await finish($, id)
-  expect(await shown($)).toMatchObject({ label: 'Done' })
+  expect(await shown($)).toBe('2/2')
   clock.now += 1000
   await step($, 'a')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 2/3' })
+  expect(await shown($)).toBe('2/3')
 })
 
 test('auto band: a follow-up to an old run does not bring a dismissed band back', async ($, on) => {
@@ -134,10 +132,10 @@ test('auto band: a spawn after everything finished starts a new wave', async ($,
   await finish($, 'b')
   clock.now += 60_000
   await spawn($, 'c')
-  // One run in the new wave: below the minimum, and the old wave no longer counts
-  expect(await shown($)).toBeNull()
+  // The old wave no longer counts
+  expect(await shown($)).toBe('0/1')
   await spawn($, 'd')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
 })
 
 test('auto band: dismissed, it stays away for the rest of the wave and returns with the next', async ($, on) => {
@@ -153,106 +151,7 @@ test('auto band: dismissed, it stays away for the rest of the wave and returns w
   clock.now += 1000
   await spawn($, 'd')
   await spawn($, 'e')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
-})
-
-test('auto band: dismissing a reported plan clears it', async ($, on) => {
-  session(on)
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 5, done: 1, phase: 'delegate' } as never)
-  await dismiss(await drawn($))
-  expect(await shown($)).toBeNull()
-})
-
-test('auto band: a reported plan wins while it is open', async ($, on) => {
-  session(on)
-  await spawn($, 'a')
-  await spawn($, 'b')
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 5, done: 1, phase: 'delegate' } as never)
-  expect(await shown($)).toMatchObject({ title: false, label: 'Tasks 1/5' })
-})
-
-test('auto band: a running wave shows over a plan that is finished', async ($, on) => {
-  const clock = session(on)
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 1, done: 1, finished: true } as never)
-  expect(await shown($)).toMatchObject({ title: false, label: 'Done' })
-  clock.now += 1000
-  await spawn($, 'a')
-  await spawn($, 'b')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/2' })
-  // Both finished: the reported plan's own Done comes back
-  await finish($, 'a')
-  await finish($, 'b')
-  expect(await shown($)).toMatchObject({ title: false, label: 'Done' })
-})
-
-// The desktop band's alt: title, label and percent
-async function alt($: Engine) {
-  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: band })
-  const svg = await ui.findAll({ type: 'Svg' })
-  await ui.unmount()
-  return svg.length ? String(svg[0]?.props.alt) : null
-}
-
-// The orchestrator closed its flow, then launched one more agent: the band said
-// "Done 100%" while that agent worked, since one run is below the wave's minimum
-test('auto band: one run after a finished plan shows, not the plan’s Done', async ($, on) => {
-  const clock = session(on)
-  for (const id of ['a', 'b']) await spawn($, id)
-  for (const id of ['a', 'b']) await finish($, id)
-  // No title: the band's own name
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('savvy-flow: Done, 100%')
-  clock.now += 1000
-  await spawn($, 'c')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/1' })
-  expect(await alt($)).toBe('Subagents: Tasks 0/1, 0%')
-  await finish($, 'c')
-  expect(await alt($)).toBe('savvy-flow: Done, 100%')
-})
-
-test('auto band: a plan finished while its only run still works waits for that run', async ($, on) => {
-  session(on)
-  await spawn($, 'a')
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 1, done: 1, finished: true } as never)
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/1' })
-  await finish($, 'a')
-  expect(await shown($)).toMatchObject({ title: false, label: 'Done' })
-})
-
-test('auto band: a follow-up after a finished plan shows while it works', async ($, on) => {
-  const clock = session(on)
-  // A new title clears the finished runs: the plan comes first, as an orchestrator's does
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 1, phase: 'delegate' } as never)
-  await spawn($, 'a')
-  await finish($, 'a')
-  await $.tool.call({ tool: PROGRESS, done: 1, finished: true } as never)
-  clock.now += 1000
-  await step($, 'a')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/1' })
-  await finish($, 'a')
-  expect(await shown($)).toMatchObject({ title: false, label: 'Done' })
-})
-
-// A dismissed wave keeps its band away; the plan's Done must not stand in for it
-test('auto band: a finished plan stays away while a dismissed wave still works', async ($, on) => {
-  session(on)
-  for (const id of ['a', 'b']) await spawn($, id)
-  await dismiss(await drawn($))
-  await $.tool.call({ tool: PROGRESS, title: 'Ship it', total: 2, done: 2, finished: true } as never)
-  expect(await shown($)).toBeNull()
-  for (const id of ['a', 'b']) await finish($, id)
-  expect(await shown($)).toMatchObject({ title: false, label: 'Done' })
-})
-
-test('auto band: the desktop draws it as one Svg with the count in its alt', async ($, on) => {
-  session(on)
-  await spawn($, 'a')
-  await spawn($, 'b')
-  await finish($, 'a')
-  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: band })
-  const svg = await ui.findAll({ type: 'Svg' })
-  expect(svg.length).toBe(1)
-  expect(String(svg[0]?.props.alt)).toBe('Subagents: Tasks 1/2, 50%')
+  expect(await shown($)).toBe('0/2')
 })
 
 // The press dismisses the wave that runs now, not an earlier one
@@ -282,7 +181,7 @@ test('auto band: a run that never stopped keeps its wave together while it works
   await spawn($, 'c')
   await finish($, 'c')
   await step($, 'a')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 2/3' })
+  expect(await shown($)).toBe('2/3')
 })
 
 // The dismissed wave is named by a run, and a follow-up moves that run: the wave stays hidden
@@ -331,15 +230,15 @@ test('unseen: two of them make a wave, and their ends close it', async ($, on) =
   session(on)
   listed(on, 'x', 'y')
   await step($, 'x')
-  expect(await shown($)).toBeNull()
+  expect(await shown($)).toBe('0/1')
   await step($, 'y')
   // A second step of the same one founds nothing more
   await step($, 'x')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
   await finish($, 'x')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 1/2' })
+  expect(await shown($)).toBe('1/2')
   await finish($, 'y')
-  expect(await shown($)).toMatchObject({ label: 'Done' })
+  expect(await shown($)).toBe('2/2')
 })
 
 test('unseen: one that ends before any step was seen shows as finished', async ($, on) => {
@@ -347,7 +246,7 @@ test('unseen: one that ends before any step was seen shows as finished', async (
   listed(on, 'x', 'y')
   await step($, 'y')
   await finish($, 'x')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 1/2' })
+  expect(await shown($)).toBe('1/2')
 })
 
 test('unseen: an id the engine does not list (its own fork, a workflow agent) gets no run', async ($, on) => {
@@ -373,10 +272,10 @@ test('unseen: a spawned subagent is not founded a second time', async ($, on) =>
   await spawn($, 'a')
   await step($, 'a')
   await step($, 'b')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
   // A spawn answered with a founded run's id takes its place
   await spawn($, 'b')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
 })
 
 test('unseen: a /clear gives the agents still at work a run at once, and the ended ones none', async ($, on) => {
@@ -389,10 +288,10 @@ test('unseen: a /clear gives the agents still at work a run at once, and the end
   expect(texts).toContain('Old y')
   expect(texts).not.toContain('Old z')
   expect(texts).not.toContain('Old w')
-  expect(await shown($)).toMatchObject({ title: true, label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
   // The first request of one names its model and founds nothing more
   await step($, 'x')
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
   expect(await panelTexts($)).toContain('Opus 5.5')
 })
 
@@ -407,10 +306,10 @@ test('unseen: a /clear keeps the runs the list still has, and survives a list th
   await spawn($, 'a')
   await spawn($, 'b')
   await cleared($)
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
   fails = true
   await cleared($)
-  expect(await shown($)).toMatchObject({ label: 'Tasks 0/2' })
+  expect(await shown($)).toBe('0/2')
 })
 
 test('unseen: a /clear leaves a teammate to its own events', async ($, on) => {
@@ -454,19 +353,11 @@ test('steps: a failed run keeps the steps it reached and its note', async ($, on
   expect(await panelTexts($)).toContain('1/4 reading · ')
 })
 
-// ---- a plan across a /clear ----
+// ---- a /clear ----
 
-// A /clear (a handoff's auto clear too) ends the session; the engine keeps
-// nothing of its state, so the plan's title and counters went with it and the
-// next call without a title began a nameless flow ("savvy-flow").
 // The old session's end, then the new one's start; `reason` another end than a clear
 const ended = ($: Engine, reason: string) =>
   ($.session.end as (e: unknown) => Promise<unknown>)({ reason, sessionId: 's', resume: { id: 's' } })
-
-async function clear($: Engine, reason = 'clear') {
-  await ended($, reason)
-  await cleared($)
-}
 
 // A session the test can clear
 function clearable(on: On) {
@@ -475,86 +366,47 @@ function clearable(on: On) {
   return session(on)
 }
 
-const cinderella = { tool: PROGRESS, title: 'Cinderella vnitrek12', total: 2, phase: 'delegate', tasks: [{ title: 'Spike and rebuild vnitrek12', tier: 'fable' }, { title: 'Sweep unopened sources', tier: 'fable' }] }
+const list = { tool: PROGRESS, title: 'Ship it', tasks: [{ title: 'Task x', tier: 'light' }, { title: 'Task b', tier: 'light' }, { title: 'Task c', tier: 'light' }] }
 
-test('clear: a call without a title after two clears goes on with the plan', async ($, on) => {
+test('clear: the row is the runs still at work, and the list is not carried over', async ($, on) => {
   clearable(on)
-  await $.tool.call(cinderella as never)
-  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
-  await clear($)
-  // The band goes with the conversation, as the engine's own clear does
-  expect(await alt($)).toBeNull()
-  await clear($)
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('Cinderella vnitrek12: Done, 100%')
-})
-
-test('clear: a call with the plan’s own title goes on with it too', async ($, on) => {
-  clearable(on)
-  await $.tool.call(cinderella as never)
-  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
-  await clear($)
-  await $.tool.call({ tool: PROGRESS, title: 'Cinderella vnitrek12', phase: 'review' } as never)
-  expect(await alt($)).toBe('Cinderella vnitrek12: Review 1/2, 50%')
-})
-
-test('clear: a new title starts from zero and lets the old plan go', async ($, on) => {
-  clearable(on)
-  await $.tool.call(cinderella as never)
-  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
-  await clear($)
-  await $.tool.call({ tool: PROGRESS, title: 'Other', total: 3, phase: 'delegate' } as never)
-  expect(await alt($)).toBe('Other: Tasks 0/3, 0%')
-  await dismiss(await drawn($))
-  await $.tool.call({ tool: PROGRESS, done: 1, phase: 'delegate' } as never)
-  expect(String(await alt($))).toMatch(/^savvy-flow: /)
-})
-
-test('clear: a dismissed or finished plan is not carried over', async ($, on) => {
-  clearable(on)
-  await $.tool.call(cinderella as never)
-  await dismiss(await drawn($))
-  await clear($)
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('savvy-flow: Done, 100%')
-  await $.tool.call(cinderella as never)
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  await clear($)
-  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
-  expect(String(await alt($))).toMatch(/^savvy-flow: /)
-})
-
-test('clear: dismissing the band after a clear lets the kept plan go', async ($, on) => {
-  const clock = clearable(on)
-  await $.tool.call(cinderella as never)
-  await clear($)
-  clock.now += 1000
-  for (const id of ['a', 'b']) await spawn($, id)
-  await dismiss(await drawn($))
-  for (const id of ['a', 'b']) await finish($, id)
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('savvy-flow: Done, 100%')
-})
-
-test('clear: a savvy worker started after a clear works for the kept plan', async ($, on) => {
-  clearable(on)
-  on('tool.call', { tool: 'Agent' }, () => ({ result: 'ok' }) as never)
-  await $.tool.call(cinderella as never)
-  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
-  await clear($)
-  await $.tool.call({ tool: 'Agent', subagent_type: 'savvy-fable', description: 'Sweep unopened sources', prompt: 'p' } as never)
-  expect(await alt($)).toBe('Cinderella vnitrek12: Tasks 1/2, 50%')
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('Cinderella vnitrek12: Done, 100%')
-})
-
-test('clear: only a clear keeps the plan, not another end', async ($, on) => {
-  clearable(on)
-  await $.tool.call(cinderella as never)
-  // The kit keeps state over an end: dismissed, the plan is only where the hook put it
-  await ended($, 'resume')
-  await dismiss(await drawn($))
+  listed(on, 'x')
+  await $.tool.call(list as never)
+  await spawn($, 'x')
+  await spawn($, 'b')
+  await finish($, 'b')
+  expect(await shown($)).toBe('1/3')
+  await ended($, 'clear')
   await cleared($)
-  await $.tool.call({ tool: PROGRESS, done: 2, finished: true } as never)
-  expect(await alt($)).toBe('savvy-flow: Done, 100%')
+  // The kit keeps the runs over a clear (the engine does not): the list is what went
+  expect(await shown($)).toBe('1/2')
+  await $.tool.call({ tool: PROGRESS, done: 1 } as never)
+  expect(await shown($)).toBe('1/2')
+  expect(await panelTexts($)).not.toContain('Planned')
+})
+
+test('clear: only a clear ends the list, not another end', async ($, on) => {
+  clearable(on)
+  await $.tool.call(list as never)
+  await spawn($, 'x')
+  await ended($, 'resume')
+  expect(await shown($)).toBe('0/3')
+})
+
+test('clear: an ended list is dropped too, so the same tasks start fresh', async ($, on) => {
+  const clock = clearable(on)
+  await $.tool.call(list as never)
+  for (const id of ['x', 'b']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok' })
+  expect(await shown($)).toBe('2/2')
+  await ended($, 'clear')
+  await cleared($)
+  await $.tool.call(list as never)
+  clock.now += 1000
+  await spawn($, 'c')
+  expect(await shown($)).toBe('0/3')
 })
