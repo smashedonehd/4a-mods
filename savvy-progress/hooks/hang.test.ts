@@ -435,6 +435,13 @@ test('hang: a worker record’s steps over its total, or junk, are clamped on th
   expect((await rowOf($)).alt).toBe('Agents: 8/9 steps, 88%, Quiet one: step 8/8')
 })
 
+test('hang: a worker record with a huge total counts at most 999 steps', async ($, on) => {
+  const { clock } = session(on, 'P', { 'cli/P/W': { ...record, stepDone: 5, stepTotal: 1e12 } })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  expect((await rowOf($)).alt).toBe('Agents: 5/999 steps, 0%, Quiet one: step 5/999')
+})
+
 for (const [lang, word] of [
   ['ru_RU.UTF-8', 'без ответа'],
   ['he_IL.UTF-8', 'ללא תגובה'],

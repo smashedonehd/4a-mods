@@ -224,7 +224,7 @@ test('row: the pill rides the head of the fill', async ($, on) => {
   expect(x + w).toBe(Math.round((barW(source) * 3) / 4))
 })
 
-test('row: 100% is for the last end alone', async ($, on) => {
+test('row: the percent is rounded down, 100% only once every step is done', async ($, on) => {
   session(on)
   for (const id of ['a', 'b', 'c']) await spawn($, id)
   for (const id of ['a', 'b']) await finish($, id)
@@ -450,6 +450,8 @@ test('row: one agent at step 5 of 8 and one unreported read 5/9 steps, the same 
   expect(d?.alt).toBe('Agents: 5/9 steps, 55%, reviewer: step 5/8')
   expect(d?.source).toContain('>5/9 steps</text>')
   expect(d?.source).toContain('>55%</text>')
+  // Two agents: segments, no per-step ticks
+  expect(/<g class="tk">(.*?)<\/g>/.exec(d?.source ?? '')?.[1]).toBe('')
   const t = await terminal($)
   expect(t.all).toContain('5/9 steps')
   expect(t.all).toContain('55%')
