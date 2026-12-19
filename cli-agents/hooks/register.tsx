@@ -5,7 +5,9 @@ import type { Row, Worker, WorkerStatus } from '../types'
 import { parseChunk } from './parse'
 
 const PANE = 'cli-agents'
-const ROWS_MAX = 300
+// The engine draws the first 100,000 characters of a pane's texts; the newest rows are
+// kept within this, which also stays under the state limit even fully JSON-escaped.
+const DRAW_MAX = 80_000
 // The most one tick reads of a transcript; a larger backlog comes over the next ticks.
 const READ_MAX = (4 << 20) - 1
 
@@ -77,13 +79,16 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   const end = text.lastIndexOf('\n') + 1
   // A line over READ_MAX comes in pieces, each cut before a character the read split
   // (U+FFFD at its end), so every read starts on a character and the byte count holds.
-  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text.replace(/\uFFFD+$/, '') : ''
+  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text.replace(/\uFFFD+$/, '') || text : ''
   if (!whole) return
   f.offset += new TextEncoder().encode(whole).length
   const parsed = parseChunk(f.rest, whole, f.skip)
   f.rest = parsed.rest
   if (!parsed.rows.length) return
-  f.rows = [...f.rows, ...parsed.rows].slice(-ROWS_MAX)
+  const all = [...f.rows, ...parsed.rows]
+  let i = all.length
+  for (let n = 0; i > 0 && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
+  f.rows = all.slice(i)
   if (follow === f) await update($, rows, () => f.rows)
 }
 

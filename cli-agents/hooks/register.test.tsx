@@ -163,18 +163,19 @@ test("savvy-progress's Transcript press opens the pane in its own dispatch", { p
 
 test('pane: a line over the read cap, cut inside a character, still lines up the next reads', async ($, on) => {
   const READ_MAX = (4 << 20) - 1
-  const head = '{"type":"system","pad":"'
+  const head = '{"type":"assistant","message":{"content":[{"type":"text","text":"'
   // "ž" (two bytes) straddles the end of the first read
-  const big = `${head}${'a'.repeat(READ_MAX - head.length - 1)}ž"}\n`
+  const big = `${head}${'a'.repeat(READ_MAX - head.length - 1)}ž"}]}}\n`
   const { clock, state, calls, append } = world(on, [run], big + line('second'))
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   await clock.advance(4000)
-  expect(drawn(state)).toEqual(['second'])
+  // The big line, joined from its two reads, shows shortened
+  expect(drawn(state)).toEqual([`${'a'.repeat(4000)} …`, 'second'])
   const size = new TextEncoder().encode(big + line('second')).length
   append(line('third'))
   await clock.advance(1000)
-  expect(drawn(state)).toEqual(['second', 'third'])
+  expect(drawn(state)).toEqual([`${'a'.repeat(4000)} …`, 'second', 'third'])
   expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${READ_MAX - 1}`, `read@${size}`])
 })
 
@@ -188,7 +189,22 @@ test('pane: a transcript not there yet is looked for again after 10 s, not every
   expect(lists()).toBe(1)
   expect(calls.filter(c => c.startsWith('exists')).length, 'files in the projects folder are skipped').toBe(1)
   file.isMissing = false
-  await clock.advance(6000)
+  await clock.advance(4000)
+  expect(lists(), 'not before 10 s').toBe(1)
+  await clock.advance(2000)
   expect(lists()).toBe(2)
   expect(drawn(state)).toContain('List the folder.')
+})
+
+test('pane: a long transcript draws its newest rows', async ($, on) => {
+  const many = Array.from({ length: 300 }, (_, i) => line(`row ${i} ${'y'.repeat(600)}`)).join('')
+  const { clock } = world(on, [run], many)
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(1000)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ text: /row 299 / }), `newest row drawn on ${surface}`).toBeDefined()
+    await ui.unmount()
+  }
 })

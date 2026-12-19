@@ -19,8 +19,8 @@ type Entry = { type?: string; isMeta?: boolean; message?: { content?: string | B
 const RESULT_MAX = 600
 const TOOL_MAX = 200
 
-// Keeps 300 rows well under the 4M-character state limit
-const TEXT_MAX = 10_000
+// So one row takes at most a twentieth of the pane's drawing budget (register.tsx)
+const TEXT_MAX = 4_000
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)} …` : s)
 
 // A peer's message comes framed; the row shows who sent it and its body.

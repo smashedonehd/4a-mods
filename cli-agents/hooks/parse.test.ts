@@ -61,3 +61,14 @@ test('parse: a long result is shortened, an error marked', () => {
   expect(row?.text.length).toBe(602)
   expect(row?.isError).toBe(true)
 })
+
+test('parse: a long text, prompt or REPL script is shortened too', () => {
+  const long = 'x'.repeat(20_000)
+  const chunk = [
+    { type: 'assistant', message: { content: [{ type: 'text', text: long }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r', name: 'REPL', input: { code: long } }] } },
+    { type: 'user', message: { content: long } },
+    { type: 'user', message: { content: [{ type: 'text', text: long }] } },
+  ].map(l => `${JSON.stringify(l)}\n`).join('')
+  expect(parseChunk('', chunk, new Set()).rows.map(r => r.text.length)).toEqual([4002, 4002, 4002, 4002])
+})
