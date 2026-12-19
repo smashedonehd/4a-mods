@@ -675,6 +675,8 @@ test('unit: junk in the dropped fields answers ok, stores nothing and changes no
   const row = await alt($)
   const texts = await panel($)
   const flow = writes.at(-1)
+  expect(row).toBe('Agents: 1/3 agents, 33%')
+  expect(texts).toContain('Planned · 2')
   for (const input of [
     { total: -5, done: -5 },
     { total: 2.5, done: 0.5 },
@@ -682,6 +684,7 @@ test('unit: junk in the dropped fields answers ok, stores nothing and changes no
     { phase: 'nonsense' },
     { total: 'many', done: {}, phase: 7 },
     { total: [1], done: null, phase: null },
+    { title: 'Plan', tasks: titles(3), total: 1, done: 3, phase: 'close' },
   ]) {
     expect(await progress($, input)).toMatchObject({ result: 'ok' })
     expect(await alt($)).toBe(row)
