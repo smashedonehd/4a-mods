@@ -240,17 +240,11 @@ async function inNested($, rel) {
   return false
 }
 
-// The newest plan with an open item, changed in the last week, that is this
-// folder's: one in ~/.claude/plans that names it, or one in its own plans folder.
-// None from the home folder or a drive root, where every plan would name it.
-async function folderPlan($) {
-  const found = (await folderPlans($, 1))[0]
-  return found ? { path: found.path, why: found.why } : null
-}
-
-// Up to max such plans, newest first, each with its open count. The plans
-// Plan Keeper wrote for this folder count from any folder: their own folder
-// already names it.
+// Up to max plans with an open item, changed in the last week, that are this
+// folder's, newest first, each with its open count: one in ~/.claude/plans that
+// names it, or one in its own plans folder. None from the home folder or a drive
+// root, where every plan would name it; the plans Plan Keeper wrote for this
+// folder count from any folder: their own folder already names it.
 async function folderPlans($, max) {
   const out = []
   const c = key(S.cwd)
@@ -853,7 +847,7 @@ async function stuckLines($) {
 const WHY = {
   named: 'you named it in a prompt',
   written: 'this session wrote it',
-  folder: 'the newest plan for this folder with open items',
+  folder: 'you picked it among the plans of this folder',
   generated: 'Plan Keeper wrote it from the task list',
   handoff: 'the Cache Keeper handoff named it',
 }
@@ -870,11 +864,9 @@ async function startNote($, source, e) {
   }
   let text = plan ? await readOr($, plan.path) : null
   if (text === null && !ui.off) {
-    // Picked like any other plan: nothing of the one before goes with it
-    const found = await folderPlan($)
-    if (found) await setPlan($, found.path, found.why)
-    else if (plan) await dropPlan($, false)
-    if (plan) text = await readOr($, plan.path)
+    // A plan that cannot be read is let go; no other one takes its place
+    if (plan) await dropPlan($, false)
+    await offerFolder($)
   }
   // /clear empties what lasts with the transcript: the plan goes in again
   if (source === 'clear') {
@@ -1118,7 +1110,7 @@ function drawPane($, e) {
   if (choices) {
     line({}, '')
     line({ bold: true }, choices.length ? 'Plans of this folder with open items' : 'No other plan of this folder has open items.')
-    choices.forEach((c, k) => rows.push(Button({ key: 'c' + k, label: `${clip(basename(c.path), 60)} (${c.open} open)`, plain: true, onPress: () => setPlan($, c.path, 'named') })))
+    choices.forEach((c, k) => rows.push(Button({ key: 'c' + k, label: `${clip(basename(c.path), 60)} (${c.open} open)`, plain: true, onPress: () => setPlan($, c.path, c.why) })))
   }
   const buttons = [
     Button({ key: 'switch', label: choices ? 'hide plans' : 'switch plan', onPress: () => toggleChoices($) }),
@@ -1142,13 +1134,24 @@ async function toggleChoices($) {
   redraw($)
 }
 
-// Tracking goes on: with this folder's newest plan, if it has one
+// A plan found only by folder is offered, never attached: nothing of it goes to
+// Claude, and only the person's pick under "switch plan" makes it active.
+// Returns what the toast said, '' with no such plan.
+async function offerFolder($) {
+  const n = (await folderPlans($, 8)).length
+  if (!n) return ''
+  const said = `${n === 8 ? '8 or more plans' : n === 1 ? '1 plan' : n + ' plans'} of this folder ${n === 1 ? 'has' : 'have'} open items: /plan-keeper, then "switch plan", picks one.`
+  $.ui.toast('Plan Keeper: ' + said)
+  return said
+}
+
+// Tracking goes on; no plan is attached by it
 async function trackAgain($) {
   ui = { ...ui, off: false }
   await saveUi($)
-  const found = await folderPlan($)
-  if (found) return setPlan($, found.path, 'folder')
+  const said = await offerFolder($)
   await refresh($)
+  return said
 }
 
 async function togglePane($) {
@@ -1171,9 +1174,10 @@ async function command($, args) {
   }
   if (word === 'on') {
     // A plan already tracked stays: on only starts what off stopped
-    if (!plan) await trackAgain($)
+    const offer = plan ? '' : await trackAgain($)
     await setHidden($, false)
-    return plan ? `Plan Keeper tracks ${plan.path}.` : 'Plan Keeper is on. No plan of this folder has open items: name one with /plan-keeper <path>.'
+    if (plan) return `Plan Keeper tracks ${plan.path}.`
+    return 'Plan Keeper is on. ' + (offer || 'No plan of this folder has open items: name one with /plan-keeper <path>.')
   }
   if (word === 'hide' || word === 'show') {
     await setHidden($, word === 'hide')
