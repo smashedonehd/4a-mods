@@ -2303,6 +2303,31 @@ test('a finished planless row goes at the next typed prompt, as a finished plan 
   assert.match(flat(await s.band()), /0\/1 tasks/, 'a changed list is drawn again')
 })
 
+test('after the row went, a new list with its own intro is named by it, not by the gone one', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.prompt('keep going please')
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('and now?')
+  assert.equal(await s.band(), null)
+  await s.call(UP, { intro: 'Own', items: items('Three') })
+  assert.match(flat(await s.band()), /Own/)
+  assert.doesNotMatch(flat(await s.band()), /VAT rounding/)
+})
+
+test('after the row went, a list call that changes nothing brings no row back', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two') })
+  await s.prompt('keep going please')
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('and now?')
+  assert.equal(await s.band(), null)
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.equal(await s.band(), null, 'a wrap-up with nothing new')
+  await s.call(UP, { done: [1, 2] })
+  assert.equal(await s.band(), null, 'the same finished list resent')
+})
+
 test('a finished plan let go leaves no row behind for its finished list', async () => {
   const s = await boot(makeFs({ [PLANS + '/one.md']: '- [ ] Ship it\n' }))
   await s.cmd(PLANS + '/one.md')
