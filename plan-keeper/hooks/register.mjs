@@ -687,10 +687,18 @@ async function noteRemoved($, path, items) {
 // The removals not yet told, as note lines. The chat that lost the items hears
 // them once; the chat after a /clear hears them once too, told before or not.
 async function sayRemoved($, afterClear) {
-  const news = removed.filter((r) => !(afterClear ? r.cleared : r.said))
-  if (!news.length) return []
+  const untold = removed.filter((r) => !(afterClear ? r.cleared : r.said))
+  if (!untold.length) return []
   removed = removed.map((r) => ({ ...r, said: true, ...(afterClear && { cleared: true }) }))
   await saveRemoved($)
+  const news = []
+  for (const r of untold) {
+    // An item the plan holds again is no news
+    const have = new Set(parsePlan((await readOr($, r.path)) || '').items.map((it) => norm(it.text)))
+    const items = r.items.filter((s) => !have.has(norm(s)))
+    if (items.length) news.push({ ...r, items })
+  }
+  if (!news.length) return []
   return [
     'Plan Keeper: a newer task list left these open items out, so they were removed from the plan:',
     ...news.map((r) => `- ${r.path}: ${quoted(r.items)}`),

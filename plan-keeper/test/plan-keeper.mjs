@@ -1699,6 +1699,26 @@ test('the goal comes back with a resume in a new process, whichever comes first'
   }
 })
 
+test('a resume in a new process keeps a goal no pickup has taken up as carried', async () => {
+  const goal = 'Make the importer survive a broken row'
+  const s = await boot(makeFs({}), { sid: 's1' })
+  await s.prompt(goal)
+  await s.start('clear')
+  const kept = s.state.get('goal')
+  assert.equal(kept.carried, true)
+  for (const restoredFirst of [false, true]) {
+    const disk = makeFs({})
+    const t = await boot(disk, { sid: 's1' })
+    if (restoredFirst) await t.restore('goal', kept)
+    await t.start('resume')
+    if (!restoredFirst) await t.restore('goal', kept)
+    // Still carried: the first typed prompt replaces it, short or not
+    await t.prompt('ok, do it')
+    await t.call(UP, { items: STEPS() })
+    assert.match(disk.text(genPath(disk)), /\n# ok, do it\n/)
+  }
+})
+
 test('a reload after a /clear keeps whether the goal was taken up', async () => {
   const goal = 'Make the importer survive a broken row'
   const after = async (before, typed) => {
@@ -1892,7 +1912,7 @@ test('a reload keeps the removals', async () => {
 })
 
 test('a stored removal that cannot be used is dropped, and breaks no note or undo', async () => {
-  for (const bad of [[null], [{}], [{ path: 'x' }], [{ path: 'x', items: [1] }]]) {
+  for (const bad of [[null], [{}], [{ path: 'x' }], [{ path: 'x', items: [1] }], [{ items: ['x'] }]]) {
     for (const how of ['load', 'restore']) {
       const file = PLANS + '/t.md'
       const disk = makeFs({ [file]: '- [ ] Ship\n' })
@@ -1964,19 +1984,60 @@ test('a removal outlives the finished plan being let go, and undo takes the plan
 })
 
 test('removals come back with a resume and go with a switch to another chat', async () => {
-  const { disk, s, path } = await dropped()
-  const kept = s.state.get('removed')
-  const fresh = await boot(disk)
-  await fresh.start('resume')
-  await fresh.restore('removed', kept)
-  assert.match(await fresh.cmd('undo'), /back as open/)
-  assert.match(disk.text(path), BACK)
+  for (const restoredFirst of [false, true]) {
+    const d = await dropped()
+    const fresh = await boot(d.disk)
+    if (restoredFirst) await fresh.restore('removed', d.s.state.get('removed'))
+    await fresh.start('resume')
+    if (!restoredFirst) await fresh.restore('removed', d.s.state.get('removed'))
+    assert.match(await fresh.cmd('undo'), /back as open/)
+    assert.match(d.disk.text(d.path), BACK)
+  }
 
+  const { s } = await dropped()
   await s.start('resume') // the first start of this process
   assert.equal(s.state.get('removed').length, 1)
   await s.start('resume') // a switch inside it
   assert.deepEqual(s.state.get('removed'), [])
   assert.match(await s.cmd('undo'), /no removal/)
+})
+
+test('an item the plan holds again is not told as removed, to this chat or the one after a clear', async () => {
+  const relist = (s) => s.call(UP, { items: items('Verify the fix'), scope: 'continuation' })
+  // Back and ticked before the removal was told
+  const a = await dropped()
+  await relist(a.s)
+  await a.s.call(UP, { done: [1] })
+  await a.s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.match(a.disk.text(a.path), /- \[x\] Verify the fix/)
+  assert.doesNotMatch((await a.s.batch()) || '', /removed from the plan/)
+  assert.doesNotMatch((await a.s.start('clear')) || '', /removed from the plan/)
+
+  // Told, then back and open
+  const b = await dropped()
+  assert.match(await b.s.batch(), /"Verify the fix"/)
+  await relist(b.s)
+  assert.doesNotMatch((await b.s.start('clear')) || '', /removed from the plan/)
+
+  // Of one removal only what is still gone is named
+  const c = await boot(makeFs({}), { sid: 's1' })
+  await c.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  await c.call(UP, { items: items('Alpha'), scope: 'continuation' })
+  await c.call(UP, { items: items('Alpha', 'Beta'), scope: 'continuation' })
+  const note = await c.start('clear')
+  assert.match(note, /: "Gamma"\n/)
+})
+
+test('the removals are saved again on every clear', async () => {
+  const state = new Map()
+  const { disk, s, path } = await dropped({ state })
+  for (let n = 0; n < 2; n++) {
+    state.clear() // the engine empties plain state at a /clear
+    await s.start('clear')
+  }
+  const again = await boot(disk, { sid: 's1', state })
+  assert.match(await again.cmd('undo'), /back as open/)
+  assert.match(disk.text(path), BACK)
 })
 
 // ---- a step that names no single item
