@@ -64,8 +64,16 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const panes = new Set()
   const commands = []
   let draws = 0
+  const timers = [] // $.clock.after calls not yet cancelled
   const $ = {
-    clock: { now: async () => T },
+    clock: {
+      now: async () => T,
+      after: (ms, fn) => {
+        const t = { ms, fn, cancel: () => void timers.splice(timers.indexOf(t) >>> 0, 1) }
+        timers.push(t)
+        return t
+      },
+    },
     fs: disk.fs,
     env: { get: async (n) => (n === 'USERPROFILE' ? HOME : '') },
     session: { cwd: async () => cwd, ...(sid !== undefined && { id: async () => sid }) },
@@ -91,6 +99,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     agent: {
       list: async () => {
         if (agents.fail) throw new Error('no agents')
+        if (agents.hang) return new Promise(() => {})
         return agents
       },
     },
@@ -132,6 +141,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     toasts,
     state,
     agents,
+    timers,
     sets,
     commands,
     // The engine putting a kept value back (a resume, a fork, a rewind)
@@ -2629,6 +2639,30 @@ test('the last step stays open while an agent of the session works or the list c
   assert.equal(disk.text(path), open)
   await s.turnEnd() // an idle teammate is not work going on
   assert.equal(disk.text(path), BOTH)
+})
+
+test('a list of agents that never answers gives up after its wait: the step stays open and the turn end goes on', async () => {
+  const { disk, s, path } = await lastStep()
+  await s.call(UP, { advance: true })
+  s.agents.hang = true
+  const ending = s.turnEnd()
+  for (let i = 0; i < 20 && !s.timers.length; i++) await null
+  assert.equal(s.timers.length, 1, 'one wait armed')
+  s.timers[0].fn()
+  await ending
+  assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
+  s.agents.hang = false
+  await s.turnEnd()
+  assert.equal(disk.text(path), BOTH)
+  assert.equal(s.timers.length, 0, 'an answered list cancels its wait')
+})
+
+test('a new list after a cut-off turn drops the old running last step unfinished', async () => {
+  const { disk, s, path, end } = await lastStep()
+  await s.call(UP, { advance: true })
+  await end('aborted')
+  await s.call(UP, { items: items('C'), scope: 'continuation' })
+  assert.equal(disk.text(path).includes('- [x] B'), false)
 })
 
 test('a TodoWrite list\'s running last step stays open at a turn end: the model checks those off itself', async () => {

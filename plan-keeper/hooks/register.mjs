@@ -46,6 +46,7 @@ const S = { home: '', cwd: '', sid: '', ready: null }
 let plan = null
 let tasks = []
 let wrapped = false // a wrap-up ran in this turn: it said how the turn ended
+let lastEnd = 'answer' // how the last main turn ended: a cut-off one leaves its running step unfinished
 let used = new Set()
 // Completed steps that named no item of the plan, or more than one
 let unmatched = []
@@ -846,10 +847,11 @@ async function observe($, e, result) {
     // A whole new list replaces the old one: what the old one completed ticks first
     if (Array.isArray(e.items)) {
       // The old list's last step, its only one open, was done: the model went on
-      // to new work. Unless the new list carries it on unfinished.
+      // to new work. Unless the new list carries it on unfinished, or the last
+      // turn was cut off: then the step goes, unfinished, with the old list.
       const x = lastRunning()
       const carries = (n) => norm((n && n.content) || '') === norm(x.text) && (n && n.status) !== 'completed'
-      if (x && tasks.every((k) => k === x || k.status === 'completed') && !e.items.some(carries)) x.status = 'completed'
+      if (x && lastEnd === 'answer' && tasks.every((k) => k === x || k.status === 'completed') && !e.items.some(carries)) x.status = 'completed'
       await tick($)
       // Without its own, the last stays, unless it is a new task or the last list's row is gone
       intro = String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro))
@@ -883,11 +885,17 @@ function lastRunning() {
 }
 
 // A turn often ends while a background agent works on, and the step waits for it
+const LIST_TIMEOUT = 3000
 async function busy($) {
+  let timer
   try {
-    return (await $.agent.list()).some((a) => ['pending', 'running', 'waiting'].includes(a.status))
+    const none = new Promise((done) => (timer = $.clock.after(LIST_TIMEOUT, () => done(null))))
+    const list = await Promise.race([$.agent.list(), none])
+    return !list || list.some((a) => ['pending', 'running', 'waiting'].includes(a.status))
   } catch {
     return true // no word on the agents: the step stays open
+  } finally {
+    timer?.cancel()
   }
 }
 
@@ -896,6 +904,7 @@ async function busy($) {
 async function finishTurn($, e) {
   const said = wrapped
   wrapped = false
+  lastEnd = e.reason
   await ready($)
   const x = !said && e.reason === 'answer' && lastRunning()
   if (!x || (await busy($))) return
