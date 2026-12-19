@@ -93,6 +93,38 @@ test('cli: the parent draws a worker row with its plan tier and steps, and drops
   expect(store.get('cli/Q/X')).toBeDefined()
 })
 
+test('cli: a worker row has a Transcript button that names the worker for the cli-agents mod', async ($, on) => {
+  const record = { title: 'Build the import', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  const { clock } = session(on, 'P', {}, { 'cli/P/W': record })
+  const written: unknown[] = []
+  on('state.set', async (_$, e, next) => {
+    if ((e as { key: string }).key === 'cliView') written.push((e as { value: unknown }).value)
+    return next(e)
+  })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: 'savvy-agents', props: pane })
+    expect(await ui.find({ key: 'transcript-cli:W' })).toBeDefined()
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  await ui.press({ key: 'transcript-cli:W' })
+  expect(written).toEqual([expect.objectContaining({ id: 'W' })])
+  await ui.unmount()
+})
+
+test('cli: a subagent row has no Transcript button', async ($, on) => {
+  session(on, 'P', {})
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 't1' }) as never)
+  await $.session.start(start as never)
+  await $.agent.spawn({ tool_use_id: 't1', prompt: 'p', description: 'Plain subagent', subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Plain subagent/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /Transcript/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('cli: a worker that went quiet too long shows failed, and comes back when it writes', async ($, on) => {
   const record = { title: 'Stuck one', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
   const { clock, store } = session(on, 'P', {}, { 'cli/P/W': record })
