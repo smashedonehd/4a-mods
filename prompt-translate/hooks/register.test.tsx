@@ -142,26 +142,10 @@ test('the band yields to a survey', async ($, on) => {
   await ui.unmount()
 })
 
-// EN never takes a column beside the other bands: they keep the full width and
-// EN sits on a line of its own beneath them, at the end.
-test('the other bands keep the full width, EN goes on its own line below', async ($, on) => {
-  box(on, ['Ahoj'], ok('Hello'))
-  const ui = await $.ui.mount(BAND)
-  // In drawing order: a column holding the band beneath, untouched, then EN
-  // alone on a row, at its end
-  const [root, band, row, ...rest] = (await ui.findAll({ type: 'Box' })) as any[]
-  expect(rest).toEqual([])
-  expect(root.props).toEqual({ flexDirection: 'column' })
-  expect(root.children.length).toBe(2)
-  expect(band.props).toEqual({})
-  expect(row.props).toEqual({ flexDirection: 'row', justifyContent: 'flex-end' })
-  expect(row.children.length).toBe(1)
-  expect((await ui.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
-  await ui.unmount()
-})
-
-// Claude Code's own placeholder, or a band beneath that fails, is never nested:
-// the column then holds EN's row alone.
+// EN never takes a column beside the other bands: it sits on a line of its own
+// at the end. Claude Code's own placeholder (how the harness hands the bands
+// beneath), or a band beneath that fails, is never nested: the column then
+// holds EN's row alone.
 for (const [name, beneath] of [
   ['the engine placeholder', () => ({ type: 'engine', ref: 0 })],
   ['a band beneath that throws', () => { throw new Error('boom') }],
@@ -176,3 +160,47 @@ for (const [name, beneath] of [
     expect((await ui.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
     await ui.unmount()
   })
+
+const BESIDE = {
+  plugin: 'prompt-translate',
+  component: 'BesidePrompt',
+  surface: 'desktop',
+  props: { maxColumns: 20, floatRows: 0, floatColumns: 0, isWorking: false },
+} as any
+
+// On the desktop EN is a cell beside the message box, pressed with the pointer,
+// and the line above the prompt goes.
+test('desktop: EN sits beside the prompt, a click translates, no line above', async ($, on) => {
+  const { filled } = box(on, ['Ahoj'], ok('Hello'))
+  const cell: any = await $.ui.mount(BESIDE) // `pointer` is missing from some builds' Mounted type
+  expect((await cell.find({ type: 'Client', key: 'translate' }))?.props.module).toMatch(/en\.tsx$/)
+  await cell.pointer({ type: 'up', x: 1, y: 0, button: 'left' })
+  expect(filled).toEqual([{ text: 'Hello', mode: 'replace' }])
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Button', key: 'translate' })).toBeFalsy()
+  await band.unmount()
+  // A gutter too narrow for EN: no cell, and the line above comes back.
+  const narrow = await $.ui.mount({ ...BESIDE, props: { ...BESIDE.props, maxColumns: 3 } })
+  expect(await narrow.find({ type: 'Client', key: 'translate' })).toBeFalsy()
+  const back = await $.ui.mount(BAND)
+  expect((await back.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
+  await Promise.all([cell.unmount(), narrow.unmount(), back.unmount()])
+})
+
+test('a right click or a pointer down beside the prompt translates nothing', async ($, on) => {
+  const { asked } = box(on, ['Ahoj'], ok('Hello'))
+  const cell: any = await $.ui.mount(BESIDE) // `pointer` is missing from some builds' Mounted type
+  await cell.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
+  await cell.pointer({ type: 'up', x: 1, y: 0, button: 'right' })
+  expect(asked.length).toBe(0)
+  await cell.unmount()
+})
+
+test('the terminal draws no cell beside the prompt and keeps EN above it', async ($, on) => {
+  box(on, ['Ahoj'], ok('Hello'))
+  const cell = await $.ui.mount({ ...BESIDE, surface: 'terminal' })
+  expect(await cell.find({ type: 'Client', key: 'translate' })).toBeFalsy()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.find({ key: 'translate' }))?.props.label).toBe('🌐 EN')
+  await Promise.all([cell.unmount(), band.unmount()])
+})
