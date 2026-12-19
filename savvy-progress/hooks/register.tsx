@@ -18,6 +18,7 @@ const mainPose = atom({ plugin: 'savvy-progress', key: 'pose' } as const, 'wait'
 const dismissed = atom({ plugin: 'savvy-progress', key: 'dismissed' } as const, '')
 // The CLI worker whose transcript the person asked for (the cli-agents mod opens it)
 const cliView = atom({ plugin: 'savvy-progress', key: 'cliView' } as const, null)
+const cliMode = atom({ plugin: 'savvy-progress', key: 'cliMode' } as const, false)
 
 const TOOL = 'mcp__savvy-progress__progress'
 const STEP_TOOL = 'mcp__savvy-progress__step'
@@ -29,6 +30,11 @@ const STEP_TOOL = 'mcp__savvy-progress__step'
 const STEP_BRIEF = `
 
 Progress reporting: before any other work, call \`${STEP_TOOL}\` with \`total\` (your plan in 3-8 steps) and \`done: 0\`; call it again with \`done\` and a few-word \`note\` as each step finishes. It only draws a progress bar. If the tool is deferred, load it with ToolSearch first; if you have no such tool at all, skip this.`
+// Beside each prompt the user types while CLI workers mode is on
+const CLI_BRIEF = `CLI workers mode is on (savvy-progress). Before each Agent tool call, decide whether the task fits a CLI Code Mode worker instead. It fits only when all of these hold: this session has mcp__terminal__run_in_terminal; the task is self-contained work of several minutes or more that a written brief fully covers; you do not need its result inside this turn; it edits no file that you or another worker edits (the worker shares the checkout unless you give it a worktree). Anything else stays a normal subagent.
+To start one: write the brief to a file, then run in a new terminal tab (PowerShell, cwd a full path):
+$env:SAVVY_PROGRESS_PARENT = '<PARENT ID>'; $env:SAVVY_PROGRESS_TASK = '<title>'; $env:CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = '1'; claude -n '<title>' --model <model id> --effort <effort> 'Read <brief path> and do what it says.'
+Always pass --model and --effort; never leave the worker on the default model. The brief must say: before any other work call mcp__savvy-progress__step with total (3-8 steps), done 0 and task '<title>', and again as each step ends; when finished, report to the parent session with SendMessage. <title> is the task's title in \`progress\`, word for word.`
 const PANE = 'savvy-agents'
 const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light']
 // The tools' schemas are advice to the model, not a check: what a call may ask
@@ -79,6 +85,7 @@ const STRINGS = {
     isPlanned: 'planned',
     opened: 'Agents panel opened.',
     closed: 'Agents panel closed.',
+    cli: { status: '● CLI workers', on: 'CLI workers on.', off: 'CLI workers off.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -108,6 +115,7 @@ const STRINGS = {
     isPlanned: 'запланирована',
     opened: 'Панель агентов открыта.',
     closed: 'Панель агентов закрыта.',
+    cli: { status: '● CLI-воркеры', on: 'CLI-воркеры включены.', off: 'CLI-воркеры выключены.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -137,6 +145,7 @@ const STRINGS = {
     isPlanned: 'מתוכנן',
     opened: 'חלונית הסוכנים נפתחה.',
     closed: 'חלונית הסוכנים נסגרה.',
+    cli: { status: '● עובדי CLI', on: 'עובדי CLI הופעלו.', off: 'עובדי CLI כובו.' },
     ctx: 'הקשר',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
     effort: { low: 'נמוך', medium: 'בינוני', high: 'גבוה', xhigh: 'גבוה מאוד', max: 'מקסימלי' },
@@ -1509,6 +1518,13 @@ async function togglePane($: EngineInterface): Promise<boolean> {
   return true
 }
 
+// Flips CLI workers mode for the pane button and /cli-workers; true when it ends up on.
+async function flipCli($: EngineInterface): Promise<boolean> {
+  const isOn = await update($, cliMode, v => !v)
+  await $.ui.status(isOn ? tr().cli.status : undefined)
+  return isOn
+}
+
 async function autoOpen($: EngineInterface, key: string): Promise<void> {
   const p = await read($, panel)
   if (p.autoOpenedFor === key) return
@@ -1593,6 +1609,12 @@ export const register: Register = (on, options) => {
       name: 'agents-info',
       description: 'Show or hide the panel of subagents: running, finished and planned, with model, context, cost and time',
     })
+    await $.command.register({
+      name: 'cli-workers',
+      description: 'Turn CLI workers mode on or off: while on, each prompt asks Claude to start suitable subagent tasks as CLI Code Mode workers',
+    })
+    // A reload keeps the state but not the status line
+    if (await read($, cliMode)) await $.ui.status(tr().cli.status)
 
     try {
       isInteractive = e.isInteractive
@@ -1657,6 +1679,17 @@ export const register: Register = (on, options) => {
     }
     const isOpen = await togglePane($)
     return { text: isOpen ? tr().opened : tr().closed }
+  })
+
+  on('command.run', { command: 'cli-workers' }, async $ => {
+    await $.ui.toast((await flipCli($)) ? tr().cli.on : tr().cli.off)
+    return {}
+  })
+
+  // Only the user's own typed prompt in a session that is no worker gets the brief
+  on('prompt.submit', async ($, e, next) => {
+    const isAsked = selfId && !w.key && e.origin.kind === 'composer' && !e.isMeta && !e.command && (await read($, cliMode))
+    return next(isAsked ? { ...e, context: [...(e.context ?? []), CLI_BRIEF.replace('<PARENT ID>', selfId)] } : e)
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
@@ -1927,6 +1960,13 @@ export const register: Register = (on, options) => {
         onPress={() => update($, panel, prev => ({ ...prev, isCompact: !prev.isCompact }))}
       />
     )
+    // One row, so the desktop grid's row count stays as it was
+    const controls = (
+      <Box key="controls" flexDirection="row" gap={1}>
+        {toggleCompact}
+        <Button key="cli" label={(await read($, cliMode)) ? '● CLI' : '○ CLI'} plain onPress={() => flipCli($)} />
+      </Box>
+    )
     const toggleDone = (
       <Button
         key="done"
@@ -1964,7 +2004,7 @@ export const register: Register = (on, options) => {
         return (
           <Box flexDirection="column" gap={1} alignItems={align}>
             <Svg source={compactSvg(W, list, planned, t)} alt={`${list.length} ${s.agentsCount}, ${summary}`} width={W} height={32} />
-            {toggleCompact}
+            {controls}
           </Box>
         )
       }
@@ -1986,7 +2026,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column" position="absolute" top={0} left={0} right={0} alignItems={align}>
             <Svg key="boss" source={avatarSvg(W, persona, bossPose)} alt={boss} width={W} height={AVATAR_H} />
             <Svg source={headerSvg(W, title, t)} alt={title ? `${title}: ${summary}` : summary} width={W} height={headerHeight(title)} />
-            {toggleCompact}
+            {controls}
             {isEmpty && <Text dimColor>{s.empty}</Text>}
             {running.length > 0 && section('h-run', `${s.running} · ${running.length}`)}
             {running.flatMap(a => [
@@ -2056,7 +2096,7 @@ export const register: Register = (on, options) => {
           <Text bold wrap="truncate-end">
             {title}
           </Text>
-          {toggleCompact}
+          {controls}
         </Box>
         <Text dimColor>
           ≈{fmtCost(t.cost)} · {fmtTokens(t.tokens)} {s.tokensWord} · {fmtTime(t.time)}

@@ -64,6 +64,8 @@ declare module 'claude-code' {
       pose: 'think' | 'write' | 'wait' | 'delegate'
       /** The CLI worker (its session id) whose transcript the person last asked for, and when; read by the cli-agents mod. */
       cliView: CliView | null
+      /** CLI workers mode: while on, each prompt the user types gets a hidden brief to start suitable tasks as CLI Code Mode workers. */
+      cliMode: boolean
     }
   }
 }
