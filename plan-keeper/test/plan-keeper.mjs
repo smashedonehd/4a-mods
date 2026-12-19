@@ -2669,6 +2669,15 @@ test('a new list completes the old list\'s running last step instead of removing
   await t.call(UP, { done: [1, 2], start: 3 })
   await t.call(UP, { items: [{ content: 'Verify the fix', status: 'in_progress' }, { content: 'Delta', status: 'pending' }], scope: 'continuation' })
   assert.match(d.text(p), /- \[x\] Alpha\n- \[x\] Beta\n- \[ \] Verify the fix\n- \[ \] Delta\n$/)
+
+  // A step still pending before it: the running last step was not the only one open
+  const d2 = makeFs({})
+  const u = await boot(d2, { sid: 's1' })
+  await u.call(UP, { intro: 'Fix it', items: THREE() })
+  const p2 = genPath(d2)
+  await u.call(UP, { done: [1], start: 3 })
+  await u.call(UP, { items: items('Delta', 'Epsilon'), scope: 'continuation' })
+  assert.doesNotMatch(d2.text(p2), /\[x\] Verify the fix/)
 })
 
 let failed = 0
