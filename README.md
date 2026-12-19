@@ -77,7 +77,7 @@ Every skill, plugin and MCP server that is on takes context in every turn, wheth
 
 Write a prompt in any language, press one button, and send it in English.
 
-- **`🌐 EN`** above the prompt reads the draft in the prompt box, has Haiku translate it into English, and puts the translation in its place. Nothing is sent: you press Enter.
+- **`🌐 EN`** reads the draft in the prompt box, has Haiku translate it into English, and puts the translation in its place. Nothing is sent: you press Enter. On the desktop it sits right of the message box, in the gutter beside it (0.2.0), so it no longer takes a row of its own; where that gutter is too narrow for it, and in the terminal, VS Code and the mobile app, it keeps its own line above the prompt. A Desktop mod cannot draw inside the message box itself.
 - **`/translate <text>`** translates the text after the command and puts it in the prompt box. Sending the command takes the draft with it, so the text goes after the name.
 - **Kept verbatim:** code blocks, inline code, file paths, @-mentions, slash commands, URLs, identifiers and placeholders such as `[Image #1]`. Text already in English comes back unchanged.
 - **The draft is left as it is** when it is empty, when the call fails or the reply is cut short (a toast says why), or when you typed on while the translation ran.
