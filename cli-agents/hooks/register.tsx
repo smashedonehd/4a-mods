@@ -14,7 +14,6 @@ const ROWS_MAX = 2_000
 // its base64 answer is exactly 4 MiB, the most fs.read answers
 const READ_MAX = 3 << 20
 
-const workers = atom({ plugin: 'cli-agents', key: 'workers' } as const, [])
 const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
 const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
 const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
@@ -23,7 +22,7 @@ const savvyAgents = { plugin: 'savvy-progress', key: 'agents' } as const
 const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 
 // The follower of the shown worker's transcript file; it starts over on a reload or another pick.
-type Follow = { id: string; path: string; offset: number; rest: string; skip: Set<string>; rows: Row[] }
+type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[] }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
 // When a transcript was last looked for in vain; it is looked for again after MISS_MS.
@@ -35,24 +34,28 @@ let busy = false
 
 const GLYPH: Record<WorkerStatus, string> = { running: '●', done: '✓', failed: '✕' }
 
+// Claude Code's own folder, as connector-trim finds it: CLAUDE_CONFIG_DIR when set, else
+// .claude at home; a USERPROFILE that is no Windows path (WSL hands one over) is not it.
+const configDir = async ($: EngineInterface): Promise<string> => {
+  const [profile = '', home = '', config = ''] = await Promise.all([$.env.get('USERPROFILE'), $.env.get('HOME'), $.env.get('CLAUDE_CONFIG_DIR')])
+  if (config) return config.replace(/\\/g, '/').replace(/\/+$/, '')
+  return `${(/^[A-Za-z]:[\\/]/.test(profile) ? profile : home || profile).replace(/\\/g, '/').replace(/\/+$/, '')}/.claude`
+}
+
 // Finds `<id>.jsonl` under ~/.claude/projects; a worker runs in a project folder of its own.
 const findPath = async ($: EngineInterface, id: string): Promise<string> => {
   const known = paths.get(id)
   if (known) return known
   const now = await $.clock.now()
   if (now - (misses.get(id) ?? -Infinity) < MISS_MS) return ''
-  const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/')
-  const root = `${home}/.claude/projects`
-  for (const dir of await $.fs.list(root).catch(() => [])) {
-    if (dir.kind === 'file') continue
-    const p = `${root}/${dir.name}/${id}.jsonl`
-    if (await $.fs.exists(p)) {
-      paths.set(id, p)
-      return p
-    }
-  }
-  misses.set(id, now)
-  return ''
+  const root = `${await configDir($)}/projects`
+  const dirs = (await $.fs.list(root).catch(() => [])).filter(d => d.kind !== 'file')
+  const candidates = dirs.map(d => `${root}/${d.name}/${id}.jsonl`)
+  const found = await Promise.all(candidates.map(p => $.fs.exists(p)))
+  const p = candidates[found.indexOf(true)]
+  if (p) paths.set(id, p)
+  else misses.set(id, now)
+  return p ?? ''
 }
 
 const listWorkers = async ($: EngineInterface): Promise<Worker[]> => {
@@ -66,17 +69,17 @@ const listWorkers = async ($: EngineInterface): Promise<Worker[]> => {
 // Reads what the shown worker's file gained since the last tick.
 const pull = async ($: EngineInterface, id: string): Promise<void> => {
   if (follow?.id !== id) {
-    follow = { id, path: '', offset: 0, rest: '', skip: new Set(), rows: [] }
+    follow = { id, offset: 0, rest: '', skip: new Set(), rows: [] }
     await update($, rows, () => [])
   }
   const f = follow
-  if (!f.path) f.path = await findPath($, id)
-  if (!f.path) return
-  const { size } = await $.fs.stat(f.path)
+  const path = await findPath($, id)
+  if (!path) return
+  const { size } = await $.fs.stat(path)
   if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [] })
   if (size === f.offset) return
   const length = Math.min(READ_MAX, size - f.offset)
-  const { base64 } = await $.fs.read(f.path, { as: 'bytes', offset: f.offset, length })
+  const { base64 } = await $.fs.read(path, { as: 'bytes', offset: f.offset, length })
   const bytes = Uint8Array.fromBase64(base64)
   // Bytes are cut, not text, so the offset is exact whatever the file holds: whole
   // lines only, and a line over READ_MAX in pieces cut before a split character.
@@ -94,9 +97,8 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   const floor = Math.max(0, all.length - ROWS_MAX)
   let i = all.length
   for (let n = 0; i > floor && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
-  // the newest row always shows, however long
-  f.rows = all.slice(Math.min(i, all.length - 1))
-  if (follow === f) await update($, rows, () => f.rows)
+  f.rows = all.slice(i)
+  await update($, rows, () => f.rows)
 }
 
 // The picked worker while savvy-progress still lists it, else the newest one
@@ -111,10 +113,14 @@ const charStart = (bytes: Uint8Array): number => {
   return k > 0 && bytes.length - k < need ? k : bytes.length
 }
 
-const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
+const select = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
   await update($, sent, () => '')
-  await $.ui.open({ id: PANE, title: 'CLI agents' })
+}
+const openPane = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'CLI agents' })
+const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
+  await select($, id)
+  await openPane($)
 }
 
 export const register: Register = on => {
@@ -124,9 +130,6 @@ export const register: Register = on => {
       if (busy) return
       busy = true
       void (async () => {
-        const list = await listWorkers($)
-        const old = await read($, workers)
-        if (JSON.stringify(old) !== JSON.stringify(list)) await update($, workers, () => list)
         // A Transcript press in savvy-progress the hook below did not see
         const view = await $.state.get(savvyView)
         if (viewVersion < 0) viewVersion = view.version
@@ -134,9 +137,10 @@ export const register: Register = on => {
           viewVersion = view.version
           if (view.value?.id) await showWorker($, view.value.id)
         }
-        const open = (await $.ui.panes()).some(p => p.id === PANE)
-        const pick = pickOf(list, await read($, selected))
-        if (open && pick) await pull($, pick)
+        if (!(await $.ui.panes()).some(p => p.id === PANE)) return
+        const [list, sel] = await Promise.all([listWorkers($), read($, selected)])
+        const pick = pickOf(list, sel)
+        if (pick) await pull($, pick)
       })()
         .catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
         .finally(() => {
@@ -147,7 +151,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'cli-agents' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'CLI agents' })
+    await openPane($)
     return { text: 'CLI agents pane opened.' }
   })
 
@@ -164,7 +168,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Code, Markdown } = $.ui.resolve(e)
-    const list = await read($, workers)
+    // read while drawing, so the pane redraws when savvy-progress's list changes
+    const list = await listWorkers($)
     const pick = pickOf(list, await read($, selected))
     const shown = list.find(w => w.id === pick)
     const drawn = follow?.id === pick ? await read($, rows) : []
@@ -178,18 +183,14 @@ export const register: Register = on => {
       )
     }
     const firstPrompt = drawn.findIndex(r => r.kind === 'prompt')
-    const choose = async (id: string) => {
-      await update($, selected, () => id)
-      await update($, sent, () => '')
-    }
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" flexWrap="wrap" gap={1}>
           {list.map(w => (
             w.id === pick ? (
-              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} onPress={() => choose(w.id)} />
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} onPress={() => select($, w.id)} />
             ) : (
-              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} plain onPress={() => choose(w.id)} />
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} plain onPress={() => select($, w.id)} />
             )
           ))}
         </Box>

@@ -21,7 +21,9 @@ const TOOL_MAX = 200
 
 // So one row takes at most a twentieth of the pane's drawing budget (register.tsx)
 const TEXT_MAX = 4_000
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)} …` : s)
+// one back when the cut would split an emoji's surrogate pair (as connector-trim's clip)
+const safeEnd = (s: string, n: number) => (/[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n)
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s)
 
 // A peer's message comes framed; the row shows who sent it and its body.
 export const unwrapPeer = (text: string): string => {
