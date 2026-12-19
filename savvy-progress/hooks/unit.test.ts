@@ -581,3 +581,21 @@ for (const [name, tasks] of [['the same title', { title: 'New flow', tasks: titl
     expect(texts).toContain('Live at the title')
   })
 }
+
+test('unit: a turn end does not take a later wave into an ended list, a follow-up to its run included', async ($, on) => {
+  const clock = session(on)
+  await progress($, { title: 'Plan', tasks: titles(1) })
+  await spawn($, '1')
+  await finish($, '1')
+  await turnEnd($)
+  clock.now += 1000
+  await spawn($, 'z')
+  await modelStep($, '1')
+  await finish($, '1')
+  await finish($, 'z')
+  await turnEnd($)
+  clock.now += 1000
+  await progress($, { tasks: titles(4, 11) })
+  await spawn($, 'n', 'Task 11')
+  expect(await count($)).toBe('0/4')
+})
