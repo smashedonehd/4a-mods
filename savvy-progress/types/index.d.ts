@@ -50,6 +50,8 @@ export type AgentRun = {
   stepDone?: number
   stepTotal?: number
   stepNote?: string
+  /** A CLI worker that is still running but has not written for three beats: shown apart, not counted finished. */
+  unresponsive?: boolean
 }
 
 export type CliView = {

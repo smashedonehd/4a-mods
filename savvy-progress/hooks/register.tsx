@@ -84,6 +84,7 @@ const STRINGS = {
     transcript: 'Transcript',
     expand: 'Expand',
     running: 'Running',
+    quiet: 'Not responding',
     finished: 'Finished',
     planned: 'Planned',
     empty: 'No subagents yet.',
@@ -119,6 +120,7 @@ const STRINGS = {
     transcript: 'Транскрипт',
     expand: 'Развернуть',
     running: 'Работают',
+    quiet: 'Не отвечают',
     finished: 'Завершены',
     planned: 'Запланированы',
     empty: 'Субагентов пока нет.',
@@ -154,6 +156,7 @@ const STRINGS = {
     transcript: 'תמליל',
     expand: 'הרחבה',
     running: 'פועלים',
+    quiet: 'לא מגיבים',
     finished: 'הסתיימו',
     planned: 'מתוכננים',
     empty: 'עדיין אין סוכנים.',
@@ -608,6 +611,50 @@ const foundRun = async ($: EngineInterface, agentId: string, model: string): Pro
   if (info) await addUnseen($, info, model)
 }
 
+type TurnUsage = Parameters<typeof costOf>[1]
+
+// Ends the run of an agent at `at`. A run whose steps went unseen still gets the
+// turn's own sum, when the turn reported one.
+const endRun = async ($: EngineInterface, agentId: string, status: AgentStatus, at: number, usage?: TurnUsage & { model?: string }): Promise<void> => {
+  await update($, agents, list =>
+    list.map((a): AgentRun => {
+      if (a.agentId !== agentId) return a
+      const fallback = a.steps === 0 && usage
+      return {
+        ...a,
+        status,
+        endedAt: at,
+        ...(fallback
+          ? {
+              model: usage.model || a.model,
+              tokens: usage.input_tokens + usage.output_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+              costUsd: costOf(usage.model || a.model, usage, false),
+            }
+          : {}),
+      }
+    }),
+  )
+  await update($, now, () => at)
+}
+
+// How the engine's end of an agent reads here. `idle` is between turns (a message
+// wakes it), so it is not an end.
+const ENGINE_END: Partial<Record<string, AgentStatus>> = { completed: 'done', failed: 'failed', killed: 'failed' }
+// The engine is asked this often (in ticks) while a subagent runs: `turn.complete`
+// is the usual end, this is for a run whose end never came.
+const END_POLL_TICKS = 5
+
+// Ends the runs the engine lists as ended. A list that fails, is empty or does not
+// name a run ends nothing.
+const endListed = async ($: EngineInterface, list: AgentRun[]): Promise<void> => {
+  const listed = await listedAgents($)
+  for (const a of list) {
+    if (a.status !== 'running' || !a.agentId) continue
+    const status = ENGINE_END[listed.find(i => i.id === a.agentId)?.status ?? '']
+    if (status) await endRun($, a.agentId, status, await $.clock.now())
+  }
+}
+
 // CLI workers (`claude -p` and the like started from this session's commands)
 // run in a process of their own: no agentId, no `agent.spawn`. Each session sets
 // SAVVY_PROGRESS_PARENT to its id for what it starts; a worker that has it
@@ -632,6 +679,9 @@ type CliRecord = {
 const CLI_PREFIX = 'cli/'
 // A live worker writes at least this often (a heartbeat), so a quiet one is not taken for dead.
 const CLI_BEAT_MS = 60_000
+// A running worker with no write for this long has missed three beats: it shows apart
+// as unresponsive (still running, not finished) until it writes again.
+const CLI_QUIET_MS = 3 * CLI_BEAT_MS
 // shortcut: a worker killed without its session.end stays running; after this long
 // with no write its row shows failed (its key stays: a write brings it back). Raise it
 // if a worker's process can stall longer than that.
@@ -701,6 +751,7 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         status,
         startedAt: r.startedAt,
         endedAt: status === 'running' ? undefined : (r.endedAt ?? r.at),
+        ...(status === 'running' && at - r.at > CLI_QUIET_MS ? { unresponsive: true } : {}),
         contextTokens: r.contextTokens,
         contextMax: windowOf(r.model),
         tokens: r.tokens,
@@ -1300,7 +1351,11 @@ const crab = (x: number, y: number, costume: string, dim = false, isWalking = fa
   return `<g transform="${place}" opacity="${dim ? 0.45 : 1}" shape-rendering="crispEdges"><g class="c-${costume}${isWalking ? ' run' : ''}">${body}${group('la')}${group('lb')}</g></g>`
 }
 
+// What a row's mark and group show: a running worker that went quiet is its own state.
+const stateOf = (a: AgentRun): string => (a.unresponsive ? 'quiet' : a.status)
+
 const statusMark = (x: number, y: number, status: string, color: string): string => {
+  if (status === 'quiet') return `<circle cx="${x}" cy="${y}" r="4" fill="none" stroke="#C9A227" stroke-width="1.8" stroke-dasharray="2.4 2.4"/>`
   if (status === 'running') return `<circle class="live" cx="${x}" cy="${y}" r="3.5" fill="${color}"/>`
   if (status === 'done') return `<path d="M${x - 5} ${y}l3.5 3.5 6.5-7" fill="none" stroke="#3B9C5F" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
   if (status === 'failed') return `<path d="M${x - 4} ${y - 4}l8 8M${x + 4} ${y - 4}l-8 8" stroke="#D0453F" stroke-width="1.8" stroke-linecap="round"/>`
@@ -1378,6 +1433,7 @@ const agentSvg = (W: number, a: AgentRun, at: number): string => {
   const meta = [runModel(a)]
   if (a.round > 1) meta.push(`${s.round} ${a.round}`)
   if (a.status === 'failed') meta.push(s.failed)
+  if (a.unresponsive) meta.push(s.quiet)
   const barW = textW
   const progress = progressOf(a)
   const stats = `${s.ctx} ${ctx}% · ${fmtTokens(a.contextTokens)}  ≈${fmtCost(a.costUsd)}  ${fmtTime(elapsed(a, at))}`
@@ -1388,13 +1444,13 @@ const agentSvg = (W: number, a: AgentRun, at: number): string => {
   return svg(
     W,
     66,
-    `${rowCrab(W, 0, 14, costumeOf(a), false, a.status === 'running')}
+    `${rowCrab(W, 0, 14, costumeOf(a), false, stateOf(a) === 'running')}
 <text class="t" ${startText(W, 42, 18)} font-family="${FONT}" font-size="13" font-weight="600">${xml(fitText(a.description || a.type, 13, textW))}</text>
 <text ${startText(W, 42, 34)} font-family="${FONT}" font-size="11"><tspan fill="${color}">${xml(tier === 'other' ? a.type : tierWord(tier))}</tspan><tspan class="s">  ${xml(meta.join('  ·  '))}</tspan></text>
 ${steps && stepsW > 30 ? `<text class="t" ${startText(W, 42, 49)} font-family="${FONT}" font-size="11" font-variant-numeric="tabular-nums">${xml(fitText(steps, 11, stepsW))}</text>` : ''}
 <text class="s" ${endText(W, 42 + barW, 49, true)} font-family="${FONT}" font-size="11" font-variant-numeric="tabular-nums">${stats}</text>
 <rect class="k" x="${mx(W, 42, barW)}" y="55" width="${barW}" height="4" rx="2"/><rect${progress === null ? ' class="m"' : ''} x="${mx(W, 42, fillW)}" y="55" width="${fillW}" height="4" rx="2"${progress === null ? '' : ` fill="${color}"`}/>
-${statusMark(mx(W, W - 8), 16, a.status, color)}
+${statusMark(mx(W, W - 8), 16, stateOf(a), color)}
 <line class="ln" x1="0" y1="65.5" x2="${W}" y2="65.5"/>`,
   )
 }
@@ -1418,8 +1474,8 @@ ${statusMark(mx(W, W - 8), 16, 'planned', color)}
 
 const compactSvg = (W: number, list: AgentRun[], planned: Planned[], t: ReturnType<typeof totals>): string => {
   const icons = [
-    ...list.filter(a => a.status === 'running').map(a => ({ k: costumeOf(a), c: colorOf(tierOf(a.type)), s: 'running', dim: false })),
-    ...list.filter(a => a.status !== 'running').map(a => ({ k: costumeOf(a), c: colorOf(tierOf(a.type)), s: a.status, dim: false })),
+    ...list.filter(a => stateOf(a) === 'running').map(a => ({ k: costumeOf(a), c: colorOf(tierOf(a.type)), s: 'running', dim: false })),
+    ...list.filter(a => stateOf(a) !== 'running').map(a => ({ k: costumeOf(a), c: colorOf(tierOf(a.type)), s: stateOf(a), dim: false })),
     ...planned.map(p => ({ k: p.tier in TIER_COLOR ? p.tier : 'other', c: colorOf(p.tier), s: 'planned', dim: true })),
   ]
   const fit = Math.max(1, Math.floor((W - 150) / 36))
@@ -1444,7 +1500,7 @@ const ctxBar = (pct: number, width: number): string => {
   return '█'.repeat(filled) + '░'.repeat(Math.max(0, width - filled))
 }
 
-const STATUS_GLYPH: Record<string, string> = { running: '●', done: '✓', failed: '✗', planned: '◷' }
+const STATUS_GLYPH: Record<string, string> = { running: '●', quiet: '◌', done: '✓', failed: '✗', planned: '◷' }
 
 // Opens the agents pane, or closes it when it is up; true when it ends up open.
 async function togglePane($: EngineInterface): Promise<boolean> {
@@ -1574,6 +1630,7 @@ export const register: Register = (on, options) => {
         if (!w.key && selfId && (cliSeen || ticks % 5 === 0)) cliSeen = await cliIngest($, selfId).catch(() => false)
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
+        if (ticks % END_POLL_TICKS === 0 && list.some(a => a.status === 'running' && a.agentId)) await endListed($, list)
         const at = await $.clock.now()
         await update($, now, () => at)
       })()
@@ -1831,31 +1888,7 @@ export const register: Register = (on, options) => {
     }
     if (agentId) {
       await foundRun($, agentId, e.usage?.model || '')
-      const at = await $.clock.now()
-      await update($, agents, list =>
-        list.map((a): AgentRun => {
-          if (a.agentId !== agentId) return a
-          // A run whose steps went unseen still gets the turn's own sum.
-          const fallback = a.steps === 0 && e.usage
-          return {
-            ...a,
-            status: e.reason === 'answer' ? 'done' : 'failed',
-            endedAt: at,
-            ...(fallback && e.usage
-              ? {
-                  model: e.usage.model || a.model,
-                  tokens:
-                    e.usage.input_tokens +
-                    e.usage.output_tokens +
-                    e.usage.cache_read_input_tokens +
-                    e.usage.cache_creation_input_tokens,
-                  costUsd: costOf(e.usage.model || a.model, e.usage, false),
-                }
-              : {}),
-          }
-        }),
-      )
-      await update($, now, () => at)
+      await endRun($, agentId, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now(), e.usage)
     }
     return next(e)
   })
@@ -1869,7 +1902,8 @@ export const register: Register = (on, options) => {
     const p: Panel = await read($, panel)
     const at = Math.max(await read($, now), ...list.map(a => a.startedAt), 0)
 
-    const running = list.filter(a => a.status === 'running').reverse()
+    const running = list.filter(a => stateOf(a) === 'running').reverse()
+    const quiet = list.filter(a => a.unresponsive).reverse()
     const finished = list.filter(a => a.status !== 'running').reverse()
     const planned = plannedOf(f, list)
     const t = totals(list, at)
@@ -1930,9 +1964,9 @@ export const register: Register = (on, options) => {
       const bossPose = shownPose(await read($, mainPose), running.length)
       const boss = `${(PERSONAS[persona] ?? (PERSONAS.claude as Persona)).name}: ${s.pose[bossPose]}`
       const shownDone = p.isDoneCollapsed ? 0 : finished.length
-      const lines = 1 + (isEmpty ? 1 : 0) + (running.length > 0 ? 1 : 0) + (finished.length > 0 ? 1 : 0) + (planned.length > 0 ? 1 : 0)
-      const buttons = cliRows(running) + (p.isDoneCollapsed ? 0 : cliRows(finished))
-      const gridH = AVATAR_H + headerHeight(title) + (lines + buttons) * LINE_H + (running.length + shownDone) * 66 + planned.length * 46
+      const lines = 1 + (isEmpty ? 1 : 0) + (running.length > 0 ? 1 : 0) + (quiet.length > 0 ? 1 : 0) + (finished.length > 0 ? 1 : 0) + (planned.length > 0 ? 1 : 0)
+      const buttons = cliRows(running) + cliRows(quiet) + (p.isDoneCollapsed ? 0 : cliRows(finished))
+      const gridH = AVATAR_H + headerHeight(title) + (lines + buttons) * LINE_H + (running.length + quiet.length + shownDone) * 66 + planned.length * 46
       return (
         <Box flexDirection="column">
           {/* The grid sizes the pane; the content is placed over it, as an
@@ -1948,6 +1982,11 @@ export const register: Register = (on, options) => {
             {running.length > 0 && section('h-run', `${s.running} · ${running.length}`)}
             {running.flatMap(a => [
               <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.isRunning}`} width={W} height={66} />,
+              transcript(a),
+            ])}
+            {quiet.length > 0 && section('h-quiet', `${s.quiet} · ${quiet.length}`)}
+            {quiet.flatMap(a => [
+              <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.quiet}`} width={W} height={66} />,
               transcript(a),
             ])}
             {finished.length > 0 && toggleDone}
@@ -1982,7 +2021,7 @@ export const register: Register = (on, options) => {
             <Text bold wrap="truncate-end">
               {a.description || a.type}
             </Text>
-            <Text color={a.status === 'failed' ? 'red' : a.status === 'done' ? 'green' : color}>{STATUS_GLYPH[a.status]}</Text>
+            <Text color={a.status === 'failed' ? 'red' : a.status === 'done' ? 'green' : a.unresponsive ? 'yellow' : color}>{STATUS_GLYPH[stateOf(a)]}</Text>
           </Box>
           <Text dimColor wrap="truncate-end">
             {'  '}
@@ -2015,9 +2054,9 @@ export const register: Register = (on, options) => {
         </Text>
         {p.isCompact ? (
           <Text wrap="truncate-end">
-            {[...running, ...finished].map(a => (
+            {[...running, ...quiet, ...finished].map(a => (
               <Text key={a.id} color={colorOf(tierOf(a.type))}>
-                {STATUS_GLYPH[a.status]}{' '}
+                {STATUS_GLYPH[stateOf(a)]}{' '}
               </Text>
             ))}
             {planned.map(pl => (
@@ -2031,6 +2070,8 @@ export const register: Register = (on, options) => {
             {isEmpty && <Text dimColor>{s.empty}</Text>}
             {running.length > 0 && <Text dimColor>{s.running} · {running.length}</Text>}
             {running.map(row)}
+            {quiet.length > 0 && <Text dimColor>{s.quiet} · {quiet.length}</Text>}
+            {quiet.map(row)}
             {finished.length > 0 && toggleDone}
             {!p.isDoneCollapsed && finished.map(row)}
             {planned.length > 0 && <Text dimColor>{s.planned} · {planned.length}</Text>}
