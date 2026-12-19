@@ -34,7 +34,8 @@ const GLYPH: Record<WorkerStatus, string> = { running: '●', done: '✓', faile
 const findPath = async ($: EngineInterface, id: string): Promise<string> => {
   const known = paths.get(id)
   if (known) return known
-  if (Date.now() - (misses.get(id) ?? -Infinity) < MISS_MS) return ''
+  const now = await $.clock.now()
+  if (now - (misses.get(id) ?? -Infinity) < MISS_MS) return ''
   const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/')
   const root = `${home}/.claude/projects`
   for (const dir of await $.fs.list(root).catch(() => [])) {
@@ -45,7 +46,7 @@ const findPath = async ($: EngineInterface, id: string): Promise<string> => {
       return p
     }
   }
-  misses.set(id, Date.now())
+  misses.set(id, now)
   return ''
 }
 
@@ -70,14 +71,15 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [] })
   if (size === f.offset) return
   const length = Math.min(READ_MAX, size - f.offset)
-  const text = (await $.fs.read(f.path, { offset: f.offset, length })) as string
+  const text = (await $.fs.read(f.path, { offset: f.offset, length }))
   // Only whole lines are taken, so a read that ends mid-line or mid-character takes
   // nothing of that line; it comes whole with the next tick.
   const end = text.lastIndexOf('\n') + 1
-  // shortcut: a single line over READ_MAX is taken in pieces and can cut a character there.
-  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text : ''
+  // A line over READ_MAX comes in pieces, each cut before a character the read split
+  // (U+FFFD at its end), so every read starts on a character and the byte count holds.
+  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text.replace(/\uFFFD+$/, '') : ''
   if (!whole) return
-  f.offset += end > 0 ? new TextEncoder().encode(whole).length : length
+  f.offset += new TextEncoder().encode(whole).length
   const parsed = parseChunk(f.rest, whole, f.skip)
   f.rest = parsed.rest
   if (!parsed.rows.length) return

@@ -19,6 +19,8 @@ type Entry = { type?: string; isMeta?: boolean; message?: { content?: string | B
 const RESULT_MAX = 600
 const TOOL_MAX = 200
 
+// Keeps 300 rows well under the 4M-character state limit
+const TEXT_MAX = 10_000
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)} …` : s)
 
 // A peer's message comes framed; the row shows who sent it and its body.
@@ -45,15 +47,15 @@ const resultText = (content: unknown): string =>
 export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
   if (entry.isMeta || (entry.type !== 'user' && entry.type !== 'assistant')) return []
   const content = entry.message?.content
-  if (typeof content === 'string') return content.startsWith('<') && !content.includes('<cross-session-message') ? [] : [{ kind: 'prompt', text: unwrapPeer(content) }]
+  if (typeof content === 'string') return content.startsWith('<') && !content.includes('<cross-session-message') ? [] : [{ kind: 'prompt', text: clip(unwrapPeer(content), TEXT_MAX) }]
   const rows: Row[] = []
   for (const b of content ?? []) {
     if (b.type === 'text' && b.text?.trim()) {
-      if (entry.type === 'assistant') rows.push({ kind: 'text', text: b.text.trim() })
-      else if (!b.text.startsWith('<') || b.text.includes('<cross-session-message')) rows.push({ kind: 'prompt', text: unwrapPeer(b.text) })
+      if (entry.type === 'assistant') rows.push({ kind: 'text', text: clip(b.text.trim(), TEXT_MAX) })
+      else if (!b.text.startsWith('<') || b.text.includes('<cross-session-message')) rows.push({ kind: 'prompt', text: clip(unwrapPeer(b.text), TEXT_MAX) })
     } else if (b.type === 'tool_use') {
       if (b.name === 'Poll') skip.add(b.id ?? '')
-      else if (b.name === 'REPL') rows.push({ kind: 'repl', text: String(b.input?.code ?? '') })
+      else if (b.name === 'REPL') rows.push({ kind: 'repl', text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
       else rows.push({ kind: 'tool', text: toolLine(b.name ?? '?', b.input ?? {}) })
     } else if (b.type === 'tool_result') {
       const text = resultText(b.content).trim()

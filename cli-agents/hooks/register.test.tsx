@@ -27,10 +27,10 @@ function world(on: On, agents: unknown[], start = `${transcript}\n`) {
     return { value: { isSet: true, version } } as never
   })
   const calls: string[] = []
-  on('fs.list', (_$, e) => (calls.push(`list ${JSON.stringify(e)}`), { value: [{ name: 'D--work', kind: 'directory' }] }) as never)
-  on('fs.exists', (_$, e) => (calls.push(`exists ${e.path}`), { value: e.path.replace(/\\/g, '/') === FILE }) as never)
+  on('fs.list', (_$, e) => (calls.push(`list ${JSON.stringify(e)}`), { value: [{ name: 'D--work', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }] }) as never)
+  on('fs.exists', (_$, e) => (calls.push(`exists ${e.path}`), { value: !file.isMissing && e.path.replace(/\\/g, '/') === FILE }) as never)
   // The worker's file as bytes: reads honour offset and length, as the engine's do
-  const file = { bytes: new TextEncoder().encode(start), hold: undefined as Promise<void> | undefined }
+  const file = { bytes: new TextEncoder().encode(start), hold: undefined as Promise<void> | undefined, isMissing: false }
   on('fs.stat', () => (calls.push('stat'), { value: { size: file.bytes.length } }) as never)
   on('fs.read', async (_$, e) => {
     const from = e.offset ?? 0
@@ -118,11 +118,14 @@ test('pane: a line the worker is still writing shows once, whole, when it is don
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   await clock.advance(1000)
   expect(drawn(state)).toEqual(['První řádek.'])
+  // A tick on the unfinished line waits for it
+  await clock.advance(1000)
+  expect(drawn(state)).toEqual(['První řádek.'])
   file.bytes = new Uint8Array([...first, ...second])
   await clock.advance(2000)
   expect(drawn(state)).toEqual(['První řádek.', 'Hotovo, žluťoučký kůň.'])
   // The next read starts at the byte after the first line, not at its character count
-  expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${first.length}`])
+  expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${first.length}`, `read@${first.length}`])
 })
 
 test('pane: ticks that come while a read is still out do not read the same bytes again', async ($, on) => {
@@ -156,4 +159,36 @@ test("savvy-progress's Transcript press opens the pane in its own dispatch", { p
   await $.command.run({ command: 'press-transcript', args: '' } as never)
   expect(panes).toContain('cli-agents')
   expect(state.get('cli-agents/selected')?.value).toBe('other')
+})
+
+test('pane: a line over the read cap, cut inside a character, still lines up the next reads', async ($, on) => {
+  const READ_MAX = (4 << 20) - 1
+  const head = '{"type":"system","pad":"'
+  // "ž" (two bytes) straddles the end of the first read
+  const big = `${head}${'a'.repeat(READ_MAX - head.length - 1)}ž"}\n`
+  const { clock, state, calls, append } = world(on, [run], big + line('second'))
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(4000)
+  expect(drawn(state)).toEqual(['second'])
+  const size = new TextEncoder().encode(big + line('second')).length
+  append(line('third'))
+  await clock.advance(1000)
+  expect(drawn(state)).toEqual(['second', 'third'])
+  expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${READ_MAX - 1}`, `read@${size}`])
+})
+
+test('pane: a transcript not there yet is looked for again after 10 s, not every tick', async ($, on) => {
+  const { clock, state, calls, file } = world(on, [run])
+  file.isMissing = true
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(5000)
+  const lists = () => calls.filter(c => c.startsWith('list')).length
+  expect(lists()).toBe(1)
+  expect(calls.filter(c => c.startsWith('exists')).length, 'files in the projects folder are skipped').toBe(1)
+  file.isMissing = false
+  await clock.advance(6000)
+  expect(lists()).toBe(2)
+  expect(drawn(state)).toContain('List the folder.')
 })
