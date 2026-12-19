@@ -87,6 +87,7 @@ const H = {
   text: '',
   path: '',
   fid: '', // id of the latest-*.json entry this handoff came from or went to
+  mine: false, // this chat's own handoff (its file, one it wrote, one it started sending), not a folder fallback it merely loaded
   file: '', // that entry's file: it is marked used there, whatever id this chat has by then
   plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
   at: 0, // when it was made
@@ -427,10 +428,10 @@ async function loadLatestHandoff($) {
   const { own, others, unreadable } = await latestEntries($)
   const unused = others.filter((e) => e.saved && e.saved.at).sort((a, b) => b.saved.at - a.saved.at)
   // The id changed since this chat took its handoff (/clear, a failed send): that one is still its own
-  const held = H.file
+  const held = H.mine ? H.file : ''
   // An incomplete newest one must not hide an older good one
   const complete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
-  const pick = own || unused.find((e) => e.file === held) || unused.find(complete) || unused[0] || null
+  const pick = own || unused.find((e) => e.file === held && now - e.saved.at <= LATEST_MAX_AGE) || unused.find(complete) || unused[0] || null
   if (!pick && unreadable) return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
   const saved = pick && pick.saved
   H.text = ''
@@ -448,6 +449,7 @@ async function loadLatestHandoff($) {
   H.path = saved.path || ''
   H.fid = saved.fid || ''
   H.file = pick.file
+  H.mine = pick === own || pick.file === held
   H.plan = typeof saved.plan === 'string' ? saved.plan : null
   H.at = saved.at
   H.fromDisk = true
@@ -624,7 +626,7 @@ async function runPipeline($, after = 'ask') {
       if (back !== text) throw new Error('the saved file does not read back the same')
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, plan: saved.plan, at: now, fromDisk: false, kept: false })
+    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, mine: true, plan: saved.plan, at: now, fromDisk: false, kept: false })
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.latest ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
@@ -904,6 +906,7 @@ async function clearAndSend($) {
   const path = H.path
   const fid = H.fid
   const latest = H.file
+  H.mine = true
   setPhase($, 'clearing chat')
   try {
     await $.command.run({ command: 'clear', args: '' })

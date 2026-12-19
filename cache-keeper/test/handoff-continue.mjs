@@ -1050,6 +1050,81 @@ await check('an incomplete newest handoff of another chat does not hide an older
   assert.ok(sentText(s).includes('chat IA'), sentText(s).slice(0, 200))
 })
 
+const saveAs = (cwd, id, who) => boot(cwd, id, { fork: async () => ({ isAnswered: true, text: goodFor(who) }) }).then(async (s) => (await s.run('handoff', 'keep'), s))
+const whoSent = (s) => s.sent.map((m) => (/chat [A-Z0-9]+/.exec(m.text) || ['none'])[0])
+
+await check('a folder fallback a new chat only loaded is not its own: a newer handoff saved since is what continue sends', async () => {
+  await saveAs('/w/fall', 'pb000001-0', 'chat PB')
+  T += 60e3
+  const z = await boot('/w/fall', 'pz000001-0', {}) // a new chat: it loads B's as the fallback
+  T += 60e3
+  await saveAs('/w/fall', 'pc000001-0', 'chat PC')
+  await z.run('handoff', 'continue')
+  assert.deepEqual(whoSent(z), ['chat PC'])
+  assert.equal(JSON.parse(files.get(latestFor('/w/fall', 'pb000001'))).at > 0, true, 'B stays unused')
+})
+
+await check('a failed send of a fallback keeps it, though a newer handoff was saved since', async () => {
+  await saveAs('/w/fkeep', 'wb000001-0', 'chat WB')
+  T += 60e3
+  const o = { idAfterClear: 'wz000002-0', submitFail: true }
+  const z = await boot('/w/fkeep', 'wz000001-0', o)
+  await z.run('handoff', 'continue')
+  assert.equal(z.sent.length, 0, 'the send failed')
+  T += 60e3
+  await saveAs('/w/fkeep', 'wc000001-0', 'chat WC')
+  o.submitFail = false
+  await z.run('handoff', 'continue')
+  assert.deepEqual(whoSent(z), ['chat WB'])
+})
+
+await check('after a successful send nothing is held: the next continue takes the newest, not the entry sent from', async () => {
+  let who = 'chat QB1'
+  const b = await boot('/w/after', 'qb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor(who) }) })
+  await b.run('handoff', 'keep')
+  T += 60e3
+  const o = { idAfterClear: 'qa000002-0', onClear: async () => { T += 60e3; who = 'chat QB2'; await b.run('handoff', 'keep') } }
+  const a = await boot('/w/after', 'qa000001-0', o)
+  await a.run('handoff', 'continue')
+  await settle() // B saved a second one into the same file meanwhile: the fid guard leaves it
+  o.onClear = null
+  o.idAfterClear = 'qa000003-0'
+  T += 60e3
+  await saveAs('/w/after', 'qc000001-0', 'chat QC')
+  T += 60e3
+  await a.run('handoff', 'continue')
+  await settle()
+  assert.deepEqual(whoSent(a), ['chat QB1', 'chat QC'])
+})
+
+await check('a held handoff another chat has since used is not offered: continue falls back to the newest', async () => {
+  await saveAs('/w/gone', 'ta000001-0', 'chat TA')
+  const a = await boot('/w/gone', 'ta000001-0', {}) // a restart: A holds its own
+  T += 60e3
+  await a.clearChat('ta000002-0')
+  const z = await boot('/w/gone', 'tz000001-0', {})
+  await z.run('handoff', 'continue') // takes and uses A's
+  assert.deepEqual(whoSent(z), ['chat TA'])
+  T += 60e3
+  await saveAs('/w/gone', 'tb000001-0', 'chat TB')
+  await a.run('handoff', 'continue')
+  assert.deepEqual(whoSent(a), ['chat TB'])
+})
+
+await check('a held handoff older than the limit does not hide a fresh one', async () => {
+  const o = { idAfterClear: 'ra000002-0', submitFail: true }
+  await saveAs('/w/expired', 'ra000001-0', 'chat RA')
+  const a = await boot('/w/expired', 'ra000001-0', o)
+  await a.run('handoff', 'continue')
+  assert.equal(a.sent.length, 0, 'the send failed')
+  T += 13 * HOUR
+  await saveAs('/w/expired', 'rb000001-0', 'chat RB')
+  o.submitFail = false
+  const r = await a.run('handoff', 'continue')
+  assert.ok(!/older than/.test(r.text || ''), r.text)
+  assert.deepEqual(whoSent(a), ['chat RB'])
+})
+
 await check('pruning on start: a used latest file goes, an unreadable one only by age', async () => {
   const dir = '/home/.claude/mods-data/cache-keeper/handoffs'
   const put = (n, body, m) => (files.set(`${dir}/${n}`, body), mtimes.set(`${dir}/${n}`, m))
