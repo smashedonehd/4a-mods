@@ -2167,6 +2167,15 @@ test('a new list after a finished one went is not named by the old intro', async
   }
 })
 
+test('a finished list reopened after its row went keeps its own intro', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+  await s.call(UP, { done: [1, 2] })
+  await s.prompt('Look at the staging server')
+  await s.call(UP, { start: 2 })
+  assert.match(flat(await s.band()), /▣ VAT rounding━/)
+})
+
 test('on the narrowest row the pill drops its unit and stays inside the bar', () => {
   const row = { name: 'x'.repeat(40), done: 10, total: 12, next: '', state: 'run' }
   const svg = planRowSvg(row, 180)

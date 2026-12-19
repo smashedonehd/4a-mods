@@ -846,8 +846,9 @@ async function observe($, e, result) {
     // The wrap-up checks the running step off, unless the turn stops on a question
     if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
-  // A whole new list brings its intro; without one the last stays, unless it is a new task
-  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'new_task' ? '' : ui.intro)) : t === 'TodoWrite' ? '' : ui.intro
+  // A whole new list brings its intro; without one the last stays, unless it is a
+  // new task or the last list's row is gone
+  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro)) : t === 'TodoWrite' ? '' : ui.intro
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = true
   if (intro !== ui.intro || (changed && ui.listGone)) {
@@ -1460,8 +1461,7 @@ export function register(on, options) {
         await noteGoal($, e.text)
         // A finished list's row goes now, as a finished plan does
         if (!SLASH.test(String(e.text || '')) && listDone() && !ui.listGone) {
-          // Its intro goes with it: the next list is not named by it
-          ui = { ...ui, listGone: true, intro: '' }
+          ui = { ...ui, listGone: true }
           await saveUi($)
           redraw($)
         }
