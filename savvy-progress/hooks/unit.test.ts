@@ -456,3 +456,118 @@ for (const [name, first] of [['in one call', false], ['title first, tasks second
     expect(texts).toContain('Live run')
   })
 }
+
+// ---- an ended list, and lists with no counted run ----
+
+// Eight tasks, three runs ended, then the main turn end: the list is ended at 3/3
+async function ended($: Engine, clock: { now: number }, title?: string) {
+  await progress($, { ...(title ? { title } : {}), tasks: titles(8) })
+  for (const id of ['1', '2', '3']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await turnEnd($)
+}
+
+test('unit: a second turn end over an ended list leaves it, so a later wave keeps its own count', async ($, on) => {
+  const clock = session(on)
+  await ended($, clock, 'Plan')
+  clock.now += 1000
+  await spawn($, 'z')
+  await finish($, 'z')
+  expect(await count($)).toBe('1/1')
+  await turnEnd($)
+  expect(await count($)).toBe('1/1')
+})
+
+test('unit: an older ended run left in the panel does not end a list with no run', async ($, on) => {
+  const clock = session(on)
+  await spawn($, 'old', 'Old run')
+  await finish($, 'old')
+  clock.now += 1000
+  await progress($, { tasks: titles(3) })
+  await turnEnd($)
+  await spawn($, '1')
+  expect(await count($)).toBe('0/3')
+})
+
+test('unit: the dismiss drops an ended list, so the same tasks start fresh', async ($, on) => {
+  const clock = session(on)
+  await ended($, clock, 'Plan')
+  await dismiss($)
+  expect(await count($)).toBeNull()
+  await plan($, 8)
+  clock.now += 1000
+  await spawn($, '4')
+  expect(await count($)).toBe('0/8')
+})
+
+test('unit: an ended list beside an older run it never counted still shows', async ($, on) => {
+  const clock = session(on)
+  await spawn($, 'old', 'Old run')
+  await finish($, 'old')
+  clock.now += 1000
+  await ended($, clock)
+  expect(await count($)).toBe('3/3')
+})
+
+test('unit: the flow name leaves the panel when its list ends', async ($, on) => {
+  const clock = session(on)
+  await ended($, clock, 'Zeta')
+  expect(await panel($)).not.toContain('Zeta')
+})
+
+test('unit: a finished flow that only had a title has no name in the panel, and untitled tasks take none from it', async ($, on) => {
+  session(on)
+  await progress($, { title: 'Zeta', phase: 'plan' })
+  expect(await panel($)).toContain('Zeta')
+  await progress($, { finished: true })
+  expect(await panel($)).not.toContain('Zeta')
+  await progress($, { tasks: titles(2) })
+  expect(await panel($)).not.toContain('Zeta')
+})
+
+test('unit: a closing call’s title is ignored', async ($, on) => {
+  session(on)
+  await plan($, 2)
+  await progress($, { title: 'Other', finished: true })
+  const texts = await panel($)
+  expect(texts).toContain('Plan')
+  expect(texts).not.toContain('Other')
+})
+
+// ---- what the panel keeps at a list ----
+
+for (const [name, report] of [['a phase', { phase: 'plan' }], ['a done count', { done: 1 }]] as const) {
+  test(`unit: untitled tasks after a call with only ${name} clear no finished run`, async ($, on) => {
+    const clock = session(on)
+    await spawn($, 'old', 'Old run')
+    await finish($, 'old')
+    clock.now += 1000
+    await progress($, report)
+    await progress($, { tasks: titles(2) })
+    expect(await panel($)).toContain('Old run')
+  })
+}
+
+for (const [name, tasks] of [['the same title', { title: 'New flow', tasks: titles(2) }], ['no title', { tasks: titles(2) }]] as const) {
+  test(`unit: tasks with ${name} keep the runs that ended after the title-only call`, async ($, on) => {
+    const clock = session(on)
+    await spawn($, 'old', 'Old run')
+    await finish($, 'old')
+    await spawn($, 'live', 'Live at the title')
+    clock.now += 1000
+    await progress($, { title: 'New flow', phase: 'plan' })
+    clock.now += 1000
+    await spawn($, 'r', 'Research run')
+    await finish($, 'r')
+    await finish($, 'live')
+    clock.now += 1000
+    await progress($, tasks)
+    const texts = await panel($)
+    expect(texts).not.toContain('Old run')
+    expect(texts).toContain('Research run')
+    expect(texts).toContain('Live at the title')
+  })
+}

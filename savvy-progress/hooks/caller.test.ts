@@ -7,7 +7,10 @@ const PROGRESS = 'mcp__savvy-progress__progress'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } as const
 
 const tasks = (...titles: string[]) => titles.map(title => ({ title, tier: 'light' }))
-const quiet = (on: On) => on('ui.open', () => ({ value: { isPlaced: true } }))
+const quiet = (on: On) => {
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: 0 }) as never)
+}
 
 // The panel's texts: the flow's name and its planned tasks
 async function panel($: Engine) {

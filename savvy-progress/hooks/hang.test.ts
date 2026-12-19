@@ -459,3 +459,15 @@ test('hang: a given-up listing that answers late leaves the newer one awaited', 
   await clock.advance(10_000)
   expect(state.asked).toBe(2)
 })
+
+test('hang: a CLI worker not read yet holds a list that already has an ended run', async ($, on) => {
+  const { clock, store } = session(on, 'P')
+  await $.session.start(start as never)
+  await $.tool.call({ tool: PROGRESS, tasks: ['1', '2', '3'].map(n => ({ title: `Task ${n}`, tier: 'light' })) } as never)
+  await spawn($, '2')
+  await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: '2', reason: 'answer', answer: 'ok' })
+  store.set('cli/P/W', { ...record, title: 'Task 1', startedAt: clock.now(), at: clock.now() })
+  await ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok' })
+  // Read at the turn end, the worker (Task 1) is at work: Task 3 still waits
+  expect(await label($)).toBe('1/3')
+})

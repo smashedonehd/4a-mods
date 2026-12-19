@@ -332,9 +332,12 @@ const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): strin
   const ROOM = Math.max(60, W - BAR_X - 46 - CRAB_W)
   const note = noteOf(r)
   const noteRoom = ROOM * 0.4
-  const noteText = note.name
+  // What a bar cut to its floor leaves before the percent: the text never runs over it
+  const maxNote = W - CRAB_W - 6 - textWidth(percentOf(r), 12.5) - 4 - (BAR_X + 60 + 8)
+  const fitted = note.name
     ? fitText(note.name, 11, noteRoom - textWidth(note.tail, 11)) + note.tail
     : note.text && fitText(note.text, 11, noteRoom)
+  const noteText = textWidth(fitted, 11) > maxNote ? '' : fitted
   const noteW = Math.round(textWidth(noteText, 11))
   const segs = segsOf(r)
   // Where each segment lies in a bar `w` wide, a gap between two, and where the
@@ -1683,12 +1686,17 @@ export const register: Register = (on, options) => {
     if (input.tasks?.length) await readWorkers($, w.key ? '' : selfId)
     const list = await read($, agents)
     const from = await read($, flow)
-    const next = await update($, flow, p => merge(p, input, list))
+    const isTitled = input.title !== undefined && isNewFlow(from, input, list)
+    const at = isTitled ? await $.clock.now() : undefined
+    const next = await update($, flow, p => {
+      const merged = merge(p, input, list)
+      return at === undefined ? merged : { ...merged, began: at }
+    })
     if (input.tasks?.length) {
-      // A new flow starts the panel clean, its title sent first or with the list; agents
-      // still running stay.
-      if ((from && !from.skip) || (input.title !== undefined && isNewFlow(from, input, list)))
-        await update($, agents, l => l.filter(a => a.status === 'running'))
+      // A titled flow's list starts the panel clean, its title sent first or with it: what
+      // had ended when the flow began goes, runs at work or ended since stay.
+      const began = isTitled || !from?.skip ? next?.began : undefined
+      if (began !== undefined) await update($, agents, l => l.filter(a => a.status === 'running' || (a.endedAt ?? 0) > began))
       if (next) await autoOpen($, next.title)
     }
     return { result: 'ok' }

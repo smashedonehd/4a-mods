@@ -12,6 +12,8 @@ export type Flow = {
   done: number
   phase: Phase
   isFinished: boolean
+  /** When a call with a title began the flow: at its list the panel keeps the runs that ended after it. */
+  began?: number
   tasks: PlannedTask[]
   /** Set once the flow has tasks, which makes it a list: the ends of runs that had happened by then, which it never counts. */
   skip?: string[]

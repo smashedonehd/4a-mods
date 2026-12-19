@@ -24,6 +24,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       opened.push(e.id)
       return { value: { isPlaced: true } }
     })
+    on('clock.now', () => ({ value: 0 }) as never)
 
     expect(await $.tool.call(plan as never)).toMatchObject({ result: 'ok' })
 
@@ -39,6 +40,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   // The schema's enum and bounds are advice to the model: a call outside them must still draw.
   test(`${surface}: input outside the tool's schema cannot break the drawing`, async ($, on) => {
     on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('clock.now', () => ({ value: 0 }) as never)
     const tasks = [
       { title: 'Odd one', tier: '__proto__' },
       { title: 'Odd two', tier: 'constructor' },

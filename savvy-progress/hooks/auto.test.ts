@@ -392,3 +392,21 @@ test('clear: only a clear ends the list, not another end', async ($, on) => {
   await ended($, 'resume')
   expect(await shown($)).toBe('0/3')
 })
+
+test('clear: an ended list is dropped too, so the same tasks start fresh', async ($, on) => {
+  const clock = clearable(on)
+  await $.tool.call(list as never)
+  for (const id of ['x', 'b']) {
+    clock.now += 1000
+    await spawn($, id)
+    await finish($, id)
+  }
+  await ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok' })
+  expect(await shown($)).toBe('2/2')
+  await ended($, 'clear')
+  await cleared($)
+  await $.tool.call(list as never)
+  clock.now += 1000
+  await spawn($, 'c')
+  expect(await shown($)).toBe('0/3')
+})

@@ -297,6 +297,8 @@ test('row: a long name is clipped, and a narrow desktop row cuts it, never the s
     const note = noteOf(String((await ui.find({ type: 'Svg' }))?.props.source))?.text
     await ui.unmount()
     expect(note).toMatch(/^Ind.*…: step 5\/8$/)
+    // Cut to the room, shorter than the 24 the panel's name is clipped to
+    if (cols === 60) expect(note?.length).toBeLessThan(28)
   }
 })
 
@@ -380,3 +382,36 @@ for (const [name, state, file, mark] of [
     expect(source.includes('<circle cx="5"')).toBe(mark === '●')
   })
 }
+
+test('row: on a very narrow desktop row the text never runs over the percent', async ($, on) => {
+  session(on)
+  await spawn($, 'a', LONG)
+  await report($, 'a', 5, 8)
+  // The mod's own width estimate, at the note's 11px
+  const width = (s: string) => [...s].reduce((w, ch) => w + 11 * (/[\s.,:;'|!il1()[\]]/.test(ch) ? 0.3 : /[A-Zmw%]/.test(ch) ? 0.72 : ch === '…' ? 0.56 : 0.56), 0)
+  const said: string[] = []
+  for (const cols of [44, 40, 36, 30]) {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(cols) })
+    const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+    await ui.unmount()
+    const note = noteOf(source)
+    said.push(note?.text ?? '')
+    if (!note) continue
+    const barX = Number(/<g transform="translate\(([\d.]+),/.exec(source)?.[1])
+    // The percent is right-anchored at its x; "0%" is 2 characters at 12.5px
+    const percent = Number(/<text class="m" x="([\d.]+)"[^>]*text-anchor="end"/.exec(source)?.[1]) - 16
+    expect(barX + note.x + width(note.text ?? '')).toBeLessThanOrEqual(percent)
+  }
+  // The name goes first, then the whole text
+  expect(said[1]).toBe('…: step 5/8')
+  expect(said[3]).toBe('')
+})
+
+test('row: a run that ended short of its steps fills its segment', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await spawn($, 'b')
+  await report($, 'a', 1, 8)
+  await finish($, 'a')
+  expect((await terminal($)).filled[0]).toBe(1)
+})
