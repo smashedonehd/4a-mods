@@ -1431,8 +1431,7 @@ test('under a busy savvy-progress band the plan row keeps its bar and is not dim
   state.set('agents', [{ status: 'running' }])
   assert.equal(JSON.stringify(await s.band()), alone)
   assert.ok(alone.includes('━'))
-  const desk = await s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
-  assert.doesNotMatch(desk.props.children.find((c) => c.type === 'Svg').props.source, /opacity="0\.6"/)
+  assert.doesNotMatch(svgOf(await desk(s)).source, /opacity="0\.6"/)
 })
 
 test('a generated plan in its own folder is reattached by cache keeper\'s "Plan:" line', async () => {

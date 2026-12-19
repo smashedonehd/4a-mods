@@ -814,11 +814,10 @@ const merges = (cmd) => {
 // wrapped up or a PR merged
 async function observe($, e, result) {
   await ready($)
-  const prev = tasks // the list a whole new one replaces: applyPlanUpdate assigns a new array
+  const prev = tasks // the list a whole new one replaces: it gets a new array below
   const t = e.tool
   if (t === 'Bash' && merges(String(e.command || ''))) return tick($)
   if (e.agentId) return // a subagent's plan and task list are its own
-  const before = JSON.stringify(tasks)
   if (t === 'Write' || t === 'Edit' || t === 'MultiEdit') {
     if (isPlanPath(e.file_path)) return setPlan($, e.file_path, 'written')
     // The active plan edited where it lies (a tick by hand): drawn again
@@ -826,10 +825,14 @@ async function observe($, e, result) {
     return
   }
   if (t === 'ExitPlanMode' && result && result.filePath) return setPlan($, result.filePath, 'written')
+  const before = JSON.stringify(tasks)
+  // Only a whole new list changes the intro
+  let intro = ui.intro
   if (t === 'TodoWrite') {
     // A whole new list replaces the old one: what the old one completed ticks first
     await tick($)
     tasks = toTasks(e.todos || [], '')
+    intro = ''
   } else if (t === 'TaskCreate') tasks.push({ id: String((result && result.task && result.task.id) || ''), text: String(e.subject || ''), status: 'pending' })
   else if (t === 'TaskUpdate') {
     const x = tasks.find((k) => k.id && k.id === String(e.taskId))
@@ -839,20 +842,22 @@ async function observe($, e, result) {
     else if (e.status) x.status = e.status
   } else if (t === PLAN_TOOL) {
     // A whole new list replaces the old one: what the old one completed ticks first
-    if (Array.isArray(e.items)) await tick($)
+    if (Array.isArray(e.items)) {
+      await tick($)
+      // Without its own, the last stays, unless it is a new task or the last list's row is gone
+      intro = String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro))
+    }
     tasks = applyPlanUpdate(tasks, e)
   }
   else if (t === WRAP_TOOL) {
     // The wrap-up checks the running step off, unless the turn stops on a question
     if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
-  // A whole new list brings its intro; without one the last stays, unless it is a
-  // new task or the last list's row is gone
-  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro)) : t === 'TodoWrite' ? '' : ui.intro
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = true
-  if (intro !== ui.intro || (changed && ui.listGone)) {
-    ui = { ...ui, intro, listGone: ui.listGone && !changed }
+  const listGone = ui.listGone && !changed
+  if (intro !== ui.intro || listGone !== ui.listGone) {
+    ui = { ...ui, intro, listGone }
     await saveUi($)
   }
   await saveTasks($)
@@ -942,7 +947,7 @@ async function startNote($, source, e) {
     await tick($)
     await forgetTasks($)
   }
-  let text = plan ? await readOr($, plan.path) : null
+  const text = plan ? await readOr($, plan.path) : null
   if (text === null && !ui.off) {
     // A plan that cannot be read is let go; no other one takes its place
     if (plan) await dropPlan($, false)
@@ -985,7 +990,7 @@ function rowData() {
   }
   if (!tasks.length || ui.listGone) return null
   const next = tasks.find((x) => x.status === 'in_progress') || tasks.find((x) => x.status !== 'completed')
-  return { name: planTitle(ui.intro), done: completed().length, total: tasks.length, next: next ? oneLine(next.text) : '', state: next ? 'run' : 'done', end: 'task list done' }
+  return { name: planTitle(ui.intro), done: completed().length, total: tasks.length, next: next ? oneLine(next.text) : '', state: listDone() ? 'done' : 'run', end: 'task list done' }
 }
 const bandButtons = ($, Button) => [
   Button({ key: 'pane', label: 'plan', plain: true, onPress: () => togglePane($) }),
@@ -1109,7 +1114,7 @@ ${nextText ? `<text class="m" x="${nextX}" y="${ROW_BAR_H / 2 + 4}" font-family=
 // The last row drawn: a draw with nothing changed reuses its markup
 let lastRow = { key: '', svg: '' }
 
-function drawDeskRow($, els, e, { end, ...row }) {
+function drawDeskRow($, els, e, row) {
   const { Box, Button, Svg } = els
   const { name, done, total, next, state } = row
   // About 8 CSS px per reported column, less the two buttons and their gaps
@@ -1220,9 +1225,12 @@ async function setHidden($, hidden) {
   await refresh($)
 }
 
+// Folder plans offered under "switch plan"
+const OFFER_MAX = 8
+
 async function toggleChoices($) {
   const here = plan ? key(plan.path) : ''
-  choices = choices ? null : (await folderPlans($, 8)).filter((c) => key(c.path) !== here)
+  choices = choices ? null : (await folderPlans($, OFFER_MAX)).filter((c) => key(c.path) !== here)
   redraw($)
 }
 
@@ -1230,9 +1238,9 @@ async function toggleChoices($) {
 // Claude, and only the person's pick under "switch plan" makes it active.
 // Returns what the toast said, '' with no such plan.
 async function offerFolder($) {
-  const n = (await folderPlans($, 8)).length
+  const n = (await folderPlans($, OFFER_MAX)).length
   if (!n) return ''
-  const said = `${n === 8 ? '8 or more plans' : n === 1 ? '1 plan' : n + ' plans'} of this folder ${n === 1 ? 'has' : 'have'} open items: /plan-keeper, then "switch plan", picks one.`
+  const said = `${n === OFFER_MAX ? n + ' or more' : n} plan${n === 1 ? '' : 's'} of this folder ${n === 1 ? 'has' : 'have'} open items: /plan-keeper, then "switch plan", picks one.`
   $.ui.toast('Plan Keeper: ' + said)
   return said
 }
@@ -1459,16 +1467,17 @@ export function register(on, options) {
       try {
         await ready($)
         await noteGoal($, e.text)
+        // A slash command (/name, not a path like /home/u/x) is no next prompt
+        const typed = !SLASH.test(String(e.text || ''))
         // A finished list's row goes now, as a finished plan does
-        if (!SLASH.test(String(e.text || '')) && listDone() && !ui.listGone) {
+        if (typed && listDone() && !ui.listGone) {
           ui = { ...ui, listGone: true }
           await saveUi($)
           redraw($)
         }
         // A plan with nothing open is finished: let go, and not picked again.
-        // Read now, since an item unticked by hand since the last turn keeps
-        // it; a slash command (/name, not a path like /home/u/x) is no next prompt.
-        if (plan && !SLASH.test(String(e.text || ''))) {
+        // Read now, since an item unticked by hand since the last turn keeps it.
+        if (plan && typed) {
           await load($)
           if (view && view.total && !view.open) await dropPlan($, false)
         }
