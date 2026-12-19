@@ -64,7 +64,7 @@ Prices come from the Claude API price list. On a subscription plan they show up 
 
 Every skill, plugin and MCP server that is on takes context in every turn, whether Claude uses it or not. Toggles shows what each one costs and switches it from one pane.
 
-- **`/toggles`**, or the `⚙ Toggles` button beside the mode hint, opens the pane. It has five tabs: Profiles, Plugins, Skills, MCP and Mods.
+- **`/toggles`**, or the `⚙ Toggles` button beside the mode hint, opens the pane. It has five tabs: Profiles, Plugins, Skills, MCP and Mods. With Savvy Progress and Prompt Translate installed, the desktop footer at 60 columns or more reads `>_`, `⚙ Toggles`, `🌐 EN`, whatever order the mods load in; on the terminal EN stays above the prompt (0.7.0).
 - **The bar** at the top shows how many tokens of the tab are in every turn, one coloured segment per source, counted the way `/context` counts this chat. A `~` marks an estimate from the files where the chat has no count yet.
 - **Your own skills** get a four-way switch: On lists the skill with its description, Name lists it by name alone, User hides it from Claude but keeps `/name` for you, and Off hides it from both. A plugin's skills switch with their plugin, and their row leads to it. A warning shows when skills don't fit the listing budget.
 - **Plugins and MCP servers** switch On or Off. Point at a row to see what it adds. MCP switches apply to the current project, as `/mcp` switches them; reconnect with `/mcp`.
@@ -79,7 +79,7 @@ Every skill, plugin and MCP server that is on takes context in every turn, wheth
 
 Write a prompt in any language, press one button, and send it in English.
 
-- **`🌐 EN`** reads the draft in the prompt box, has Haiku translate it into English, and puts the translation in its place. Nothing is sent: you press Enter. On the desktop it sits right of the message box, in the gutter beside it (0.2.0), so it no longer takes a row of its own; where that gutter is too narrow for it, and in the terminal, VS Code and the mobile app, it keeps its own line above the prompt. A Desktop mod cannot draw inside the message box itself.
+- **`🌐 EN`** reads the draft in the prompt box, has Haiku translate it into English, and puts the translation in its place. Nothing is sent: you press Enter. On the desktop it sits in the footer under the message box, right after `⚙ Toggles` (0.3.0), so it takes no row of its own; in a chat narrower than 60 columns, and in the terminal, VS Code and the mobile app, it keeps its own line above the prompt. A Desktop mod cannot draw inside the message box itself.
 - **`/translate <text>`** translates the text after the command and puts it in the prompt box. Sending the command takes the draft with it, so the text goes after the name.
 - **Kept verbatim:** code blocks, inline code, file paths, @-mentions, slash commands, URLs, identifiers and placeholders such as `[Image #1]`. Text already in English comes back unchanged.
 - **The draft is left as it is** when it is empty, when the call fails or the reply is cut short (a toast says why), or when you typed on while the translation ran.

@@ -44,6 +44,16 @@ const MAX_AFTER = 20
 const MAX_TITLE = 120
 // Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
+// Top to bottom above the prompt; every other mod's row comes after these
+const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
+// The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
+// what has no such key (the engine's mode labels) first. Same rule in plugin-toggles, prompt-translate and savvy-progress: change all three.
+const FOOTER = ['cli', 'open', 'translate']
+const footerRow = (drawn: any, mine: any): any[] => {
+  const at = (c: any) => FOOTER.indexOf(c?.props?.key)
+  const row = drawn?.props?.key === 'footer' ? (drawn.children ?? []) : [drawn]
+  return [...row, mine].sort((a, b) => at(a) - at(b))
+}
 // Up to this many agents (runs and waiting tasks) each has its own segment of the
 // bar; with more they get too thin to tell apart, and one plain bar says more
 const STEP_MAX = 3
@@ -85,7 +95,7 @@ const STRINGS = {
     isPlanned: 'planned',
     opened: 'Agents panel opened.',
     closed: 'Agents panel closed.',
-    cli: { status: '● CLI workers', on: 'CLI workers on.', off: 'CLI workers off.' },
+    cli: { on: 'CLI workers on.', off: 'CLI workers off.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -115,7 +125,7 @@ const STRINGS = {
     isPlanned: 'запланирована',
     opened: 'Панель агентов открыта.',
     closed: 'Панель агентов закрыта.',
-    cli: { status: '● CLI-воркеры', on: 'CLI-воркеры включены.', off: 'CLI-воркеры выключены.' },
+    cli: { on: 'CLI-воркеры включены.', off: 'CLI-воркеры выключены.' },
     ctx: 'ctx',
     tier: { light: 'light', medium: 'medium', careful: 'careful', heavy: 'heavy', fable: 'fable', other: 'other' },
     effort: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
@@ -145,7 +155,7 @@ const STRINGS = {
     isPlanned: 'מתוכנן',
     opened: 'חלונית הסוכנים נפתחה.',
     closed: 'חלונית הסוכנים נסגרה.',
-    cli: { status: '● עובדי CLI', on: 'עובדי CLI הופעלו.', off: 'עובדי CLI כובו.' },
+    cli: { on: 'עובדי CLI הופעלו.', off: 'עובדי CLI כובו.' },
     ctx: 'הקשר',
     tier: { light: 'קל', medium: 'בינוני', careful: 'זהיר', heavy: 'כבד', fable: 'פייבל', other: 'אחר' },
     effort: { low: 'נמוך', medium: 'בינוני', high: 'גבוה', xhigh: 'גבוה מאוד', max: 'מקסימלי' },
@@ -716,6 +726,8 @@ const ROOT_PREFIX = 'root/'
 // shortcut: a lineage older than this is dropped, so a reload after a clear that long
 // ago takes the session for a worker. Raise it if sessions live longer.
 const ROOT_GC_MS = 30 * 24 * 3_600_000
+// CLI workers mode past a /clear, which empties the state: `mode/<selfId>` stands while it is on
+const MODE_PREFIX = 'mode/'
 
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
 
@@ -741,7 +753,8 @@ const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => Cl
 const cliCollect = async ($: EngineInterface): Promise<void> => {
   const at = await $.clock.now()
   for (const key of await $.store.keys()) {
-    const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : key.startsWith(ROOT_PREFIX) ? ROOT_GC_MS : 0
+    // shortcut: a session with no start, clear or turn-on for 30 days loses its kept mode at its next clear; refresh `mode/` on each turn if that bites
+    const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : key.startsWith(ROOT_PREFIX) || key.startsWith(MODE_PREFIX) ? ROOT_GC_MS : 0
     if (!ttl) continue
     const r = (await $.store.get(key)) as { at?: number } | undefined
     if (!r || !(at - (r.at ?? 0) < ttl)) await $.store.delete(key)
@@ -1518,11 +1531,33 @@ async function togglePane($: EngineInterface): Promise<boolean> {
   return true
 }
 
-// Flips CLI workers mode for the pane button and /cli-workers; true when it ends up on.
-async function flipCli($: EngineInterface): Promise<boolean> {
+// Flips CLI workers mode for the footer and pane buttons and /cli-workers; true when it ends up on.
+async function flipCli($: EngineInterface, selfId: string): Promise<boolean> {
   const isOn = await update($, cliMode, v => !v)
-  await $.ui.status(isOn ? tr().cli.status : undefined)
+  await keepCli($, selfId, isOn)
   return isOn
+}
+
+async function keepCli($: EngineInterface, selfId: string, isOn: boolean): Promise<void> {
+  if (!selfId) return
+  try {
+    if (isOn) await $.store.set(`${MODE_PREFIX}${selfId}`, { at: await $.clock.now() } as never)
+    else await $.store.delete(`${MODE_PREFIX}${selfId}`)
+  } catch {
+    // The store is out of reach: the next clear may find the mode as it was before this flip
+  }
+}
+
+// The mode as this session left it, put back where a clear dropped the state.
+async function restoreCli($: EngineInterface, selfId: string): Promise<void> {
+  let isOn = await read($, cliMode)
+  try {
+    if (!isOn && selfId && (await $.store.get(`${MODE_PREFIX}${selfId}`))) isOn = await update($, cliMode, () => true)
+  } catch {
+    // The store is out of reach: the mode is off
+  }
+  // Also a mode an older version turned on, which the store does not hold yet
+  if (isOn) await keepCli($, selfId, true)
 }
 
 async function autoOpen($: EngineInterface, key: string): Promise<void> {
@@ -1664,8 +1699,9 @@ export const register: Register = (on, options) => {
         await update($, now, () => at)
       })()
     })
-    // A reload keeps the state but not the status line
-    if (await read($, cliMode)) await $.ui.status(tr().cli.status)
+    await restoreCli($, selfId)
+    // An older version may have left its status line lit
+    await $.ui.status(undefined)
     return started
   })
 
@@ -1682,7 +1718,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'cli-workers' }, async $ => {
-    await $.ui.toast((await flipCli($)) ? tr().cli.on : tr().cli.off)
+    await $.ui.toast((await flipCli($, selfId)) ? tr().cli.on : tr().cli.off)
     return {}
   })
 
@@ -1811,8 +1847,7 @@ export const register: Register = (on, options) => {
     for (const info of await listedAgents($)) {
       if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '')
     }
-    // The status line follows the flag as the new session finds it
-    await $.ui.status((await read($, cliMode)) ? tr().cli.status : undefined)
+    await restoreCli($, selfId)
     return next(e)
   })
 
@@ -1962,11 +1997,16 @@ export const register: Register = (on, options) => {
         onPress={() => update($, panel, prev => ({ ...prev, isCompact: !prev.isCompact }))}
       />
     )
+    const isCli = await read($, cliMode)
     // One row, so the desktop grid's row count stays as it was
     const controls = (
       <Box key="controls" flexDirection="row" gap={1}>
         {toggleCompact}
-        <Button key="cli" label={(await read($, cliMode)) ? '● CLI' : '○ CLI'} plain onPress={() => flipCli($)} />
+        <Button key="cli" label={isCli ? s.cli.on : s.cli.off} plain dimColor={!isCli} onPress={() => flipCli($, selfId)}>
+          <Text color={isCli ? ACCENT : undefined} bold={isCli} dimColor={!isCli}>
+            {'>_'}
+          </Text>
+        </Button>
       </Box>
     )
     const toggleDone = (
@@ -2145,6 +2185,32 @@ export const register: Register = (on, options) => {
         )}
       </Box>
     )
+  })
+
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const [drawn, isOn] = await Promise.all([next(e), read($, cliMode)])
+    return (
+      <Box key="footer" gap={1}>
+        {footerRow(
+          drawn,
+          <Button key="cli" label={isOn ? tr().cli.on : tr().cli.off} dimColor={!isOn} onPress={() => flipCli($, selfId)}>
+            <Text color={isOn ? ACCENT : undefined} bold={isOn} dimColor={!isOn}>
+              {'>_'}
+            </Text>
+          </Button>,
+        )}
+      </Box>
+    )
+  })
+
+  // The Agents row hangs under Plan Keeper's Tasks row, whatever order the mods load in
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
+    const rank = (plugin: string) => {
+      const i = BAND_ORDER.indexOf(plugin.split('@')[0] ?? '')
+      return i < 0 ? BAND_ORDER.length : i
+    }
+    return next({ ...e, props: { ...e.props, rows: [...e.props.rows].sort((a, b) => rank(a.plugin) - rank(b.plugin)) } })
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
