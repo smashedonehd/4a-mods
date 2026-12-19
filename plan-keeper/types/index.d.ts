@@ -5,15 +5,17 @@
 // held against the plan, the completed steps that named no single item of it,
 // and what the person chose for this chat (the band hidden, tracking stopped)
 // with the last tick's time and the finished task list the closing note last
-// went out for; the goal prompt that titles a generated plan; and the plan
-// items removed by a newer task list (said: Claude was told), for undo.
+// went out for; the goal prompt that titles a generated plan (carried: it came
+// over a /clear); and the plan items removed by a newer task list (said: Claude
+// was told; cleared: a chat after a /clear was told too), for undo. The goal and
+// the removals last with the transcript like the plan.
 export type PlanKeeperPlan = { path: string; why: 'named' | 'written' | 'folder' | 'generated' | 'handoff' } | null
 export type PlanKeeperTasks = { id?: string; text: string; status: string }[]
 export type PlanKeeperStarted = boolean // set at every SessionStart, never kept with the transcript
 export type PlanKeeperUsed = string[]
 export type PlanKeeperUnmatched = string[]
-export type PlanKeeperGoal = string
-export type PlanKeeperRemoved = { path: string; items: string[]; said: boolean }[]
+export type PlanKeeperGoal = { text: string; carried: boolean }
+export type PlanKeeperRemoved = { path: string; items: string[]; said: boolean; cleared?: boolean }[]
 export type PlanKeeperPrefs = { hidden: boolean; off: boolean; tickedAt: number; noted: string }
 
 declare module 'claude-code' {

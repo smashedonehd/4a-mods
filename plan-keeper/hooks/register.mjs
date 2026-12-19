@@ -25,7 +25,6 @@ const REMOVED_REF = { plugin: 'plan-keeper', key: 'removed' }
 const STARTED_REF = { plugin: 'plan-keeper', key: 'started' }
 const PANE = 'plan-keeper'
 const UNMATCHED_MAX = 20 // completed steps that named no item, newest kept
-const REMOVED_MAX = 10 // removals kept for undo, newest kept
 const GOAL_MAX = 2000 // characters of the goal prompt kept
 const SLASH = /^\s*\/[\w:.-]+(\s|$)/ // a slash command, not a path like /home/u/x
 const BAR = 18 // the band's bar, in cells
@@ -48,7 +47,8 @@ let used = new Set()
 // Completed steps that named no item of the plan, or more than one
 let unmatched = []
 // The goal prompt of this chat (noteGoal), and the removals of plan items,
-// { path, items, said } each, oldest first; said: Claude was told once
+// { path, items, said, cleared? } each, oldest first; said: Claude was told,
+// cleared: a chat after a /clear was told too
 let goal = ''
 let carried = false // the goal came over a /clear and no pickup has taken it up
 let removed = []
@@ -381,8 +381,8 @@ const saveTasks = ($) => $.state.set(TASKS_REF, tasks).catch(() => {})
 const saveUsed = ($) => $.state.set(USED_REF, [...used]).catch(() => {})
 const saveUnmatched = ($) => $.state.set(UNMATCHED_REF, unmatched).catch(() => {})
 const saveUi = ($) => $.state.set(PREFS_REF, ui).catch(() => {})
-const saveGoal = ($) => $.state.set(GOAL_REF, goal).catch(() => {})
-// Lasts like the plan: startNote saves it again after a /clear
+// The goal and the removals last like the plan: startNote saves them again after a /clear
+const saveGoal = ($) => $.state.set(GOAL_REF, { text: goal, carried }, { lasts: 'transcript' }).catch(() => {})
 const saveRemoved = ($) => $.state.set(REMOVED_REF, removed, { lasts: 'transcript' }).catch(() => {})
 
 // True at the first SessionStart of a process: a resume or a fork there is
@@ -431,6 +431,13 @@ const kept = async (get) => {
   } catch {}
 }
 
+// The goal and the removals as kept; an entry that cannot be used is dropped
+function takeGoal(v) {
+  goal = String((v && v.text) || '')
+  carried = !!(v && v.carried)
+}
+const usable = (v) => (Array.isArray(v) ? v : []).filter((r) => r && typeof r.path === 'string' && Array.isArray(r.items) && r.items.every((s) => typeof s === 'string'))
+
 function ready($) {
   return S.ready || (S.ready = init($))
 }
@@ -470,8 +477,8 @@ async function init($) {
   if (Array.isArray(t)) tasks = t
   if (Array.isArray(u)) used = new Set(u)
   if (Array.isArray(m)) unmatched = m.map(String)
-  if (typeof g === 'string') goal = g
-  if (Array.isArray(r)) removed = r
+  takeGoal(g)
+  removed = usable(r)
   if (v && typeof v === 'object') ui = { hidden: !!v.hidden, off: !!v.off, tickedAt: Number(v.tickedAt) || 0, noted: String(v.noted || '') }
 }
 
@@ -593,8 +600,8 @@ async function maybeGenerate($, e, prev) {
   // brought (a cleared chat's first list says first_task and goes on with it).
   // A plan picked by folder from an earlier chat grows only by a list that
   // says it goes on with it.
-  const carried = plan && (plan.why === 'generated' || plan.why === 'handoff')
-  const grows = e.scope === 'continuation' || (carried && e.scope !== 'new_task')
+  const ours = plan && (plan.why === 'generated' || plan.why === 'handoff')
+  const grows = e.scope === 'continuation' || (ours && e.scope !== 'new_task')
   if (gen && grows) return appendItems($, steps, prev)
   // Another task from here on: its list's completed steps were not done for
   // the plan that goes, so they tick nothing in it (ticked)
@@ -672,16 +679,17 @@ async function appendItems($, steps, prev) {
 const quoted = (list) => list.map((s) => JSON.stringify(clip(s, 80))).join(', ')
 
 async function noteRemoved($, path, items) {
-  removed = [...removed, { path, items, said: false }].slice(-REMOVED_MAX)
+  removed = [...removed, { path, items, said: false }]
   await saveRemoved($)
   $.ui.toast(`Plan Keeper removed ${quoted(items)} from ${basename(path)}, left out by the new task list. /plan-keeper undo puts it back.`)
 }
 
-// The removals Claude has not been told of, as note lines; told once
-async function sayRemoved($) {
-  const news = removed.filter((r) => !r.said)
+// The removals not yet told, as note lines. The chat that lost the items hears
+// them once; the chat after a /clear hears them once too, told before or not.
+async function sayRemoved($, afterClear) {
+  const news = removed.filter((r) => !(afterClear ? r.cleared : r.said))
   if (!news.length) return []
-  removed = removed.map((r) => ({ ...r, said: true }))
+  removed = removed.map((r) => ({ ...r, said: true, ...(afterClear && { cleared: true }) }))
   await saveRemoved($)
   return [
     'Plan Keeper: a newer task list left these open items out, so they were removed from the plan:',
@@ -707,14 +715,16 @@ async function undoRemoval($) {
   }
   // An item the plan holds again is not doubled: a step naming two ticks neither
   const have = new Set(parsePlan(text).items.map((it) => norm(it.text)))
-  const add = last.items.filter((s) => !have.has(norm(s))).map((s) => '- [ ] ' + s)
+  const back = last.items.filter((s) => !have.has(norm(s)))
+  const add = back.map((s) => '- [ ] ' + s)
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
   if (add.length && !(await writeOrToast($, last.path, text.replace(/\s*$/, eol) + add.join(eol) + eol))) return `Plan Keeper could not write ${last.path}: nothing was put back.`
   await forget()
   // A plan let go as finished has open items again
   if (plan && key(plan.path) === key(last.path)) await refresh($)
   else if (!plan && !ui.off) await setPlan($, last.path, 'generated')
-  return `Plan Keeper put ${quoted(last.items)} back as open in ${last.path}.`
+  if (!back.length) return `Plan Keeper had nothing to put back: ${last.path} already holds ${quoted(last.items)}.`
+  return `Plan Keeper put ${quoted(back)} back as open in ${last.path}.`
 }
 
 // A gh pr merge that merges now: one command of the line (after any VAR=value),
@@ -865,7 +875,7 @@ async function startNote($, source, e) {
   }
   await refresh($, text === null ? undefined : text)
   const o = text !== null && openItems(text)
-  const gone = await sayRemoved($)
+  const gone = await sayRemoved($, source === 'clear')
   if (!o) return gone.length ? gone.join('\n') : null
   $.ui.toast(`Plan Keeper: ${o.open} open item${o.open === 1 ? '' : 's'} in ${basename(plan.path)}, listed for Claude.`)
   return [
@@ -1249,13 +1259,26 @@ export function register(on, options) {
     return r
   })
 
-  // The removals come back with the plan (a resume, a fork or a rewind)
+  // The goal and the removals come back with the plan (a resume, a fork or a rewind)
+  on('state.set', { plugin: 'plan-keeper', key: 'goal' }, async ($, e, next) => {
+    const r = await next(e)
+    try {
+      if (next.origin && next.origin.plugin === 'engine') {
+        await ready($)
+        takeGoal(e.value)
+      }
+    } catch {
+      // kept as it was
+    }
+    return r
+  })
+
   on('state.set', { plugin: 'plan-keeper', key: 'removed' }, async ($, e, next) => {
     const r = await next(e)
     try {
       if (next.origin && next.origin.plugin === 'engine') {
         await ready($)
-        removed = Array.isArray(e.value) ? e.value : []
+        removed = usable(e.value)
       }
     } catch {
       // kept as they were
@@ -1303,10 +1326,11 @@ export function register(on, options) {
       // The list goes first, so letting the plan go ticks nothing
       await forgetTasks($)
       ui = { ...ui, hidden: false }
-      goal = '' // another chat: its goal is not this one's
-      await saveGoal($)
+      // The first start of a process keeps the chat's own goal and removals
       if (!first) {
-        // The other chat's removals go with its plan
+        // Another chat: the old one's goal and removals go with its plan
+        takeGoal()
+        await saveGoal($)
         await dropPlan($, false)
         removed = []
         await saveRemoved($)
@@ -1323,13 +1347,17 @@ export function register(on, options) {
     // Cache Keeper's handoff after a clear: only its "Plan:" line names the
     // plan, the handoff's other paths are files it mentions
     const pickup = kind === 'plugin' && /^cache-keeper(?:@|$)/.test(String(e.origin.name || ''))
-    if (pickup) carried = false // the chat goes on with the goal it was carried
-    const handoff = pickup ? String(e.text || '').match(HANDOFF_PLAN) : null
-    if (handoff) {
+    if (pickup) {
       try {
         await ready($)
+        // The chat goes on with the goal it was carried
+        if (carried) {
+          carried = false
+          await saveGoal($)
+        }
+        const handoff = String(e.text || '').match(HANDOFF_PLAN)
         // Wherever it lies: Plan Keeper tracked it in the chat before
-        if (!ui.off) await adoptPlan($, resolvePath(handoff[1]), 'handoff')
+        if (handoff && !ui.off) await adoptPlan($, resolvePath(handoff[1]), 'handoff')
       } catch {
         // the plan stays as it was
       }
