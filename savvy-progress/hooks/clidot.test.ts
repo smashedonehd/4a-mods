@@ -22,10 +22,17 @@ function session(on: On, id: string, env: Record<string, string> = {}, wasOn = f
   on('store.set', () => ({ value: { isSet: true, version: 1 } }) as never)
   on('store.keys', () => ({ value: [] }) as never)
   on('tool.register', () => ({ value: {} }) as never)
-  on('command.register', () => ({ value: {} }) as never)
+  const commands: string[] = []
+  on('command.register', (_$, e) => {
+    commands.push(e.name)
+    return { value: {} } as never
+  })
   mock.env(on, env)
   on('env.set', () => ({ value: {} }) as never)
-  on('session.id', () => ({ value: id }) as never)
+  on('session.id', () => {
+    if (!id) throw new Error('no id')
+    return { value: id } as never
+  })
   on('session.model', () => ({ value: 'claude-haiku-5-5' }) as never)
   on('session.start', () => ({ cwd: '.' }) as never)
   on('classic.SessionStart', () => ({}) as never)
@@ -46,7 +53,7 @@ function session(on: On, id: string, env: Record<string, string> = {}, wasOn = f
     entered.push(e)
     return { text: e.text, context: e.context } as never
   })
-  return { flag, status, toasts, entered }
+  return { commands, flag, status, toasts, entered }
 }
 
 const submit = ($: Engine, e: Record<string, unknown>) =>
@@ -54,7 +61,7 @@ const submit = ($: Engine, e: Record<string, unknown>) =>
 const cleared = ($: Engine) => ($.classic.SessionStart as (e: unknown) => Promise<unknown>)({ source: 'clear' })
 const cliWorkers = ($: Engine) => $.command.run({ command: 'cli-workers', args: '' } as never)
 
-test('clidot: with the flag on, a typed prompt gets the brief with the parent id, and keeps earlier context', async ($, on) => {
+test('clidot: with the flag on, a typed or Remote Control prompt gets the brief with the parent id, and keeps earlier context', async ($, on) => {
   const { entered } = session(on, 'P')
   await $.session.start(start as never)
   await cliWorkers($)
@@ -65,6 +72,16 @@ test('clidot: with the flag on, a typed prompt gets the brief with the parent id
   expect(context[1]).toContain("$env:SAVVY_PROGRESS_PARENT = 'P'")
   for (const name of ['SAVVY_PROGRESS_PARENT', 'SAVVY_PROGRESS_TASK', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE']) expect(context[1]).toContain(name)
   expect(context[1]).not.toContain('<PARENT ID>')
+  await submit($, { origin: { kind: 'bridge' } })
+  expect(entered[1]?.context?.length).toBe(1)
+})
+
+test('clidot: with no session id, nothing is added', async ($, on) => {
+  const { entered } = session(on, '')
+  await $.session.start(start as never)
+  await cliWorkers($)
+  await submit($, {})
+  expect(entered[0]?.context ?? []).toEqual([])
 })
 
 test('clidot: with the flag off, the prompt passes unchanged', async ($, on) => {
@@ -94,9 +111,10 @@ test('clidot: a prompt not typed by the user, a meta prompt and a slash command 
   for (const e of entered) expect(e.context ?? []).toEqual([])
 })
 
-test('clidot: /cli-workers flips the flag and the status both ways, with a toast', async ($, on) => {
-  const { flag, status, toasts } = session(on, 'P')
+test('clidot: /cli-workers is registered, and flips the flag and the status both ways, with a toast', async ($, on) => {
+  const { commands, flag, status, toasts } = session(on, 'P')
   await $.session.start(start as never)
+  expect(commands).toContain('cli-workers')
   expect(status).toEqual([])
   await cliWorkers($)
   expect(flag.isOn).toBe(true)
@@ -123,6 +141,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 }
+
+test('clidot: desktop: the compact header has the CLI button too', async ($, on) => {
+  const { flag } = session(on, 'P')
+  await $.session.start(start as never)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  await ui.press({ key: 'compact' } as never)
+  expect(await ui.find({ text: /Expand/ })).toBeDefined()
+  await ui.press({ key: 'cli' } as never)
+  expect(flag.isOn).toBe(true)
+  await ui.unmount()
+})
 
 test('clidot: the flag survives the /clear hook', async ($, on) => {
   const { flag, entered, status } = session(on, 'P')

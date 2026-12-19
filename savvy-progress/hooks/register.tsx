@@ -1611,10 +1611,8 @@ export const register: Register = (on, options) => {
     })
     await $.command.register({
       name: 'cli-workers',
-      description: 'Turn CLI workers mode on or off: while on, each prompt asks Claude to start suitable subagent tasks as CLI Code Mode workers',
+      description: 'Turn CLI workers mode on or off: while on, each prompt you type asks Claude to start suitable subagent tasks as CLI Code Mode workers',
     })
-    // A reload keeps the state but not the status line
-    if (await read($, cliMode)) await $.ui.status(tr().cli.status)
 
     try {
       isInteractive = e.isInteractive
@@ -1666,6 +1664,8 @@ export const register: Register = (on, options) => {
         await update($, now, () => at)
       })()
     })
+    // A reload keeps the state but not the status line
+    if (await read($, cliMode)) await $.ui.status(tr().cli.status)
     return started
   })
 
@@ -1686,10 +1686,10 @@ export const register: Register = (on, options) => {
     return {}
   })
 
-  // Only the user's own typed prompt in a session that is no worker gets the brief
+  // Only the user's own prompt (typed here or through Remote Control) in a session that is no worker gets the brief
   on('prompt.submit', async ($, e, next) => {
-    const isAsked = selfId && !w.key && e.origin.kind === 'composer' && !e.isMeta && !e.command && (await read($, cliMode))
-    return next(isAsked ? { ...e, context: [...(e.context ?? []), CLI_BRIEF.replace('<PARENT ID>', selfId)] } : e)
+    const isAsked = selfId && !w.key && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
+    return next(isAsked ? { ...e, context: [...(e.context ?? []), CLI_BRIEF.replace('<PARENT ID>', () => selfId)] } : e)
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
@@ -1806,14 +1806,13 @@ export const register: Register = (on, options) => {
       }
     }
 
-    // The status line follows the flag as the new session finds it
-    await $.ui.status((await read($, cliMode)) ? tr().cli.status : undefined)
-
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {
       if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '')
     }
+    // The status line follows the flag as the new session finds it
+    await $.ui.status((await read($, cliMode)) ? tr().cli.status : undefined)
     return next(e)
   })
 
