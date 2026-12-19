@@ -59,11 +59,14 @@ for (const surface of ['terminal', 'desktop'] as const) {
     on('ui.open', () => ({ value: { isPlaced: true } }))
     on('clock.now', () => ({ value: 0 }) as never)
     on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a' }) as never)
+    on('turn.complete', () => ({ text: '' }) as never)
     const long = 'L'.repeat(500)
     const tasks = [{ title: 'One', tier: 'light' }, { title: 'Two', tier: 'light' }]
 
     await $.tool.call({ tool: PROGRESS, title: long, tasks } as never)
     await $.agent.spawn({ tool_use_id: 'a', prompt: 'p', description: 'One', subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+    // Ended, or a new flow would keep the run too
+    await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: 'a', reason: 'answer', answer: 'ok' })
     await $.tool.call({ tool: PROGRESS, title: long, tasks } as never)
 
     // The same list, not a new one: its run stays in the panel and is not planned again

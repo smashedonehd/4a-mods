@@ -266,7 +266,7 @@ const prefs = { hidden: false, off: false, listGone: false }
 
 // Plan Keeper's state as it publishes it, and its plan file
 function planKeeper(on: On, state: Record<string, unknown>, file: string | null = BOXED) {
-  on('state.get', (_$, e, next) => (e.plugin === 'plan-keeper' ? ({ value: { value: state[e.key], version: 1 } } as never) : next(e)))
+  on('state.get', (_$, e, next) => ((e.plugin as string) === 'plan-keeper' ? ({ value: { value: state[e.key], version: 1 } } as never) : next(e)))
   on('fs.read', () => {
     if (file === null) throw new Error('gone')
     return { value: file } as never
