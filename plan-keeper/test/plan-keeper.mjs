@@ -64,8 +64,16 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const panes = new Set()
   const commands = []
   let draws = 0
+  const timers = [] // $.clock.after calls not yet cancelled
   const $ = {
-    clock: { now: async () => T },
+    clock: {
+      now: async () => T,
+      after: (ms, fn) => {
+        const t = { ms, fn, cancel: () => void timers.splice(timers.indexOf(t) >>> 0, 1) }
+        timers.push(t)
+        return t
+      },
+    },
     fs: disk.fs,
     env: { get: async (n) => (n === 'USERPROFILE' ? HOME : '') },
     session: { cwd: async () => cwd, ...(sid !== undefined && { id: async () => sid }) },
@@ -88,7 +96,15 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
       close: async ({ id }) => void panes.delete(id),
     },
     command: { register: async (c) => void commands.push(c) },
+    agent: {
+      list: async () => {
+        if (agents.fail) throw new Error('no agents')
+        if (agents.hang) return new Promise(() => {})
+        return agents
+      },
+    },
   }
+  const agents = [] // the session's agents as $.agent.list() names them; fail: the list throws
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   let nexts = 0 // how often any handler called next(e)
   // below: what next(e) resolves to
@@ -124,6 +140,8 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     },
     toasts,
     state,
+    agents,
+    timers,
     sets,
     commands,
     // The engine putting a kept value back (a resume, a fork, a rewind)
@@ -2561,6 +2579,139 @@ test('an error inside the reminder lets the call through', async () => {
   const n = s.nexts()
   assert.equal(await denied(s), undefined)
   assert.equal(s.nexts(), n + 1)
+})
+
+// ---- the last step of the app's list, with no wrap-up
+
+// A written plan and update_plan at A running, B pending
+async function lastStep() {
+  const path = PLANS + '/last.md'
+  const disk = makeFs({ [path]: '- [ ] A\n- [ ] B\n' })
+  const s = await boot(disk)
+  await s.call('Write', { file_path: path, content: 'x' })
+  await s.call(UP, { items: items('A', 'B') })
+  const end = (reason) => s.fire('turn.complete', { turnId: 't', answer: '', durationMs: 1, isAborted: reason === 'aborted', reason })
+  return { disk, s, path, end }
+}
+const BOTH = '- [x] A\n- [x] B\n'
+
+test('the running last step of the app\'s list is checked off at a normal turn end, as the app does', async () => {
+  const { disk, s, path } = await lastStep()
+  await s.call(UP, { advance: true }) // A done, B running: the last step, left for the app
+  await s.turnEnd()
+  assert.equal(disk.text(path), BOTH)
+  assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['completed', 'completed'])
+  assert.match(flat(await s.band()), /2\/2/)
+})
+
+test('a running step with a pending one after it stays open at a turn end', async () => {
+  const { disk, s } = await lastStep()
+  await s.turnEnd()
+  assert.deepEqual(disk.writes, [])
+  assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['in_progress', 'pending'])
+})
+
+test('an interrupted, refused or failed turn leaves the last step open; the next normal end checks it off', async () => {
+  const { disk, s, path, end } = await lastStep()
+  await s.call(UP, { advance: true })
+  for (const reason of ['aborted', 'error', 'refusal']) await end(reason)
+  assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
+  await end('answer')
+  assert.equal(disk.text(path), BOTH)
+})
+
+test('the last step stays open while an agent of the session works or the list cannot be read, and is checked off at the turn end after', async () => {
+  const { disk, s, path } = await lastStep()
+  await s.call(UP, { advance: true })
+  const open = '- [x] A\n- [ ] B\n'
+  s.agents.push({ id: 'a1', status: 'running' }, { id: 'tm', status: 'idle' })
+  await s.turnEnd()
+  assert.equal(disk.text(path), open, 'a running agent')
+  s.agents[0].status = 'waiting'
+  await s.turnEnd()
+  assert.equal(disk.text(path), open, 'a waiting agent')
+  s.agents[0].status = 'completed'
+  s.agents.fail = true
+  await s.turnEnd()
+  assert.equal(disk.text(path), open, 'no word on the agents')
+  s.agents.fail = false
+  await s.turnEnd('a1') // the agent's own end checks nothing off
+  assert.equal(disk.text(path), open)
+  await s.turnEnd() // an idle teammate is not work going on
+  assert.equal(disk.text(path), BOTH)
+})
+
+test('a list of agents that never answers gives up after its wait: the step stays open and the turn end goes on', async () => {
+  const { disk, s, path } = await lastStep()
+  await s.call(UP, { advance: true })
+  s.agents.hang = true
+  const ending = s.turnEnd()
+  for (let i = 0; i < 20 && !s.timers.length; i++) await null
+  assert.equal(s.timers.length, 1, 'one wait armed')
+  s.timers[0].fn()
+  await ending
+  assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
+  s.agents.hang = false
+  await s.turnEnd()
+  assert.equal(disk.text(path), BOTH)
+  assert.equal(s.timers.length, 0, 'an answered list cancels its wait')
+})
+
+test('a new list after a cut-off turn drops the old running last step unfinished', async () => {
+  const { disk, s, path, end } = await lastStep()
+  await s.call(UP, { advance: true })
+  await end('aborted')
+  await s.call(UP, { items: items('C'), scope: 'continuation' })
+  assert.equal(disk.text(path).includes('- [x] B'), false)
+})
+
+test('a TodoWrite list\'s running last step stays open at a turn end: the model checks those off itself', async () => {
+  const path = PLANS + '/last.md'
+  const disk = makeFs({ [path]: '- [ ] A\n- [ ] B\n' })
+  const s = await boot(disk)
+  await s.call('Write', { file_path: path, content: 'x' })
+  await s.call('TodoWrite', { todos: [{ content: 'A', status: 'completed' }, { content: 'B', status: 'in_progress' }] })
+  await s.turnEnd()
+  assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
+})
+
+test('a wrap-up that stops on a question keeps the last step open over its turn end; a later end without one checks it off', async () => {
+  const { disk, s, path } = await lastStep()
+  await s.call(UP, { advance: true })
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r', ask: 'Deploy now?' })
+  await s.turnEnd()
+  assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
+  await s.turnEnd()
+  assert.equal(disk.text(path), BOTH)
+})
+
+test('a new list completes the old list\'s running last step instead of removing it, unless it carries it on', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { intro: 'Fix it', items: THREE() })
+  const path = genPath(disk)
+  await s.call(UP, { done: [1, 2], start: 3 })
+  await s.call(UP, { items: items('Delta', 'Epsilon'), scope: 'continuation' })
+  assert.match(disk.text(path), /- \[x\] Alpha\n- \[x\] Beta\n- \[x\] Verify the fix\n- \[ \] Delta\n- \[ \] Epsilon\n$/)
+  assert.ok(!s.toasts.some((t) => /removed/.test(t)), 'nothing removed')
+  assert.deepEqual(s.state.get('removed') || [], [])
+
+  const d = makeFs({})
+  const t = await boot(d, { sid: 's1' })
+  await t.call(UP, { intro: 'Fix it', items: THREE() })
+  const p = genPath(d)
+  await t.call(UP, { done: [1, 2], start: 3 })
+  await t.call(UP, { items: [{ content: 'Verify the fix', status: 'in_progress' }, { content: 'Delta', status: 'pending' }], scope: 'continuation' })
+  assert.match(d.text(p), /- \[x\] Alpha\n- \[x\] Beta\n- \[ \] Verify the fix\n- \[ \] Delta\n$/)
+
+  // A step still pending before it: the running last step was not the only one open
+  const d2 = makeFs({})
+  const u = await boot(d2, { sid: 's1' })
+  await u.call(UP, { intro: 'Fix it', items: THREE() })
+  const p2 = genPath(d2)
+  await u.call(UP, { done: [1], start: 3 })
+  await u.call(UP, { items: items('Delta', 'Epsilon'), scope: 'continuation' })
+  assert.doesNotMatch(d2.text(p2), /\[x\] Verify the fix/)
 })
 
 let failed = 0
