@@ -200,9 +200,11 @@ test('clidot: a /clear that finds the flag off clears the status line', async ($
 })
 
 test('clidot: a session start with the flag already on lights the status again', async ($, on) => {
-  const { status } = session(on, 'P', {}, true)
+  const { status, store } = session(on, 'P', {}, true)
   await $.session.start(start as never)
   expect(status).toEqual(['● CLI workers'])
+  // Turned on before the store kept it: the next /clear must find it
+  expect(store.has('mode/P')).toBe(true)
 })
 
 // ---- the footer ----

@@ -1534,26 +1534,31 @@ async function togglePane($: EngineInterface): Promise<boolean> {
 async function flipCli($: EngineInterface, selfId: string): Promise<boolean> {
   const isOn = await update($, cliMode, v => !v)
   await $.ui.status(isOn ? tr().cli.status : undefined)
-  if (selfId) {
-    try {
-      if (isOn) await $.store.set(`${MODE_PREFIX}${selfId}`, { at: await $.clock.now() } as never)
-      else await $.store.delete(`${MODE_PREFIX}${selfId}`)
-    } catch {
-      // The store is out of reach: the flip holds until the next clear
-    }
-  }
+  await keepCli($, selfId, isOn)
   return isOn
+}
+
+async function keepCli($: EngineInterface, selfId: string, isOn: boolean): Promise<void> {
+  if (!selfId) return
+  try {
+    if (isOn) await $.store.set(`${MODE_PREFIX}${selfId}`, { at: await $.clock.now() } as never)
+    else await $.store.delete(`${MODE_PREFIX}${selfId}`)
+  } catch {
+    // The store is out of reach: the mode holds until the next clear
+  }
 }
 
 // The mode as this session left it, put back where a clear dropped the state; true when it is on.
 async function restoreCli($: EngineInterface, selfId: string): Promise<boolean> {
-  if (await read($, cliMode)) return true
+  let isOn = await read($, cliMode)
   try {
-    if (selfId && (await $.store.get(`${MODE_PREFIX}${selfId}`))) return await update($, cliMode, () => true)
+    if (!isOn && selfId && (await $.store.get(`${MODE_PREFIX}${selfId}`))) isOn = await update($, cliMode, () => true)
   } catch {
     // The store is out of reach: the mode is off
   }
-  return false
+  // Also a mode an older version turned on, which the store does not hold yet
+  if (isOn) await keepCli($, selfId, true)
+  return isOn
 }
 
 async function autoOpen($: EngineInterface, key: string): Promise<void> {
