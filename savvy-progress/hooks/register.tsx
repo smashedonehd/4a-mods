@@ -194,6 +194,9 @@ const isNewFlow = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): b
 const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
 const isSkipped = (f: Flow, a: AgentRun): boolean => !!f.skip?.includes(endKey(a))
 
+// Ended: a list that has its `ran`, or a finished flow that never had a list (not one only marked)
+const isOver = (f: Flow): boolean => !!f.ran || (f.isFinished && !f.skip)
+
 // No run since an ended list but its own: the row still shows it
 const isShown = (f: Flow, list: AgentRun[]): boolean => list.every(a => f.ran?.includes(a.id) || isSkipped(f, a))
 
@@ -564,8 +567,7 @@ const elapsed = (a: AgentRun, at: number): number => (a.endedAt ?? Math.max(at, 
 type Planned = PlannedTask & { n: number }
 
 const plannedOf = (f: Flow | null, list: AgentRun[]): Planned[] => {
-  // None for an ended list, nor for a finished flow that never had one
-  if (!f || f.ran || (f.isFinished && !f.skip)) return []
+  if (!f || isOver(f)) return []
   const started = new Set(list.map(a => norm(a.description)))
   return (f.tasks ?? []).map((t, i) => ({ ...t, n: i + 1 })).filter(t => !started.has(norm(t.title)))
 }
@@ -1813,7 +1815,7 @@ export const register: Register = (on, options) => {
     await update($, now, () => at)
     if (e.subagentType.startsWith('savvy-')) {
       const f = await read($, flow)
-      await autoOpen($, f && !f.isFinished ? f.title : 'savvy-flow')
+      await autoOpen($, f && !isOver(f) ? f.title : 'savvy-flow')
     } else if (options.autoOpen === 'any') {
       await autoOpen($, 'any-agent')
     }
@@ -1919,7 +1921,7 @@ export const register: Register = (on, options) => {
     const planned = plannedOf(f, countedRuns(f, list).runs)
     const t = totals(list, at)
     // The pane's title says "Agents"; inside, only the flow's own name.
-    const title = f && !f.isFinished ? f.title : ''
+    const title = f && !isOver(f) ? f.title : ''
 
     const toggleCompact = (
       <Button

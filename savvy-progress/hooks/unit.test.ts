@@ -140,6 +140,8 @@ test('unit: finished: true changes nothing on the call; the list ends at the nex
   await progress($, { finished: true })
   expect(await count($)).toBe('1/8')
   expect(await panel($)).toContain('Planned · 5')
+  // A marked list is still open: the panel keeps the flow's name
+  expect(await panel($)).toMatch(/(^| )Plan \|/)
   // Runs still at work hold the marked list
   await turnEnd($)
   expect(await count($)).toBe('1/8')

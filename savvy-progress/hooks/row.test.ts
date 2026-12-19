@@ -8,7 +8,7 @@ import type { Engine } from 'claude-code/testing'
 const PLUGIN = 'savvy-progress'
 const PROGRESS = 'mcp__savvy-progress__progress'
 const STEP = 'mcp__savvy-progress__step'
-const band = { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: 100, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+const band = { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: 100, scroll: { offset: 0, bodyRows: 4 }, view: {}, isCollapsed: false }
 
 function session(on: On) {
   const clock = { now: Date.parse('2026-12-19T10:00:00Z') }
@@ -306,6 +306,7 @@ test('row: a narrow terminal row cuts the name, never the step', async ($, on) =
   await report($, 'a', 5, 8)
   for (const [cols, note] of [
     [100, '· Independent review of t…: step 5/8'],
+    [80, '· Independent review of t…: step 5/8'],
     [70, /^· Ind.*…: step 5\/8$/],
   ] as const) {
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: narrow(cols) })
@@ -313,6 +314,9 @@ test('row: a narrow terminal row cuts the name, never the step', async ($, on) =
     await ui.unmount()
     const said = texts.find(s => s.startsWith('· ')) ?? ''
     expect(said).toMatch(note)
+    // The texts, `Agents` in its 10 cells, the ✕ and six gaps of 2 fit the row
+    const rest = texts.filter(s => !['● ', 'Agents'].includes(s)).join('').length
+    expect(10 + rest + 1 + 12).toBeLessThanOrEqual(cols)
     if (cols === 70) expect(said.length).toBeLessThan(30)
   }
 })
