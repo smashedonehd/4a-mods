@@ -14,6 +14,12 @@ const transcript = [
   .map(l => JSON.stringify(l))
   .join('\n')
 
+const base64 = (u: Uint8Array) => {
+  let s = ''
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
 // The engine beneath: savvy-progress's agents and cliView, the projects folder, sends
 function world(on: On, agents: unknown[], start = `${transcript}\n`) {
   const clock = mock.clock(on, { now: T0 })
@@ -36,7 +42,8 @@ function world(on: On, agents: unknown[], start = `${transcript}\n`) {
     const from = e.offset ?? 0
     calls.push(`read@${from}`)
     if (file.hold) await file.hold
-    return { value: new TextDecoder().decode(file.bytes.slice(from, from + (e.length ?? file.bytes.length))) } as never
+    const part = file.bytes.slice(from, from + (e.length ?? file.bytes.length))
+    return { value: e.as === 'bytes' ? { base64: base64(part) } : new TextDecoder().decode(part) } as never
   })
   const panes: string[] = []
   on('ui.open', (_$, e) => {
@@ -207,4 +214,48 @@ test('pane: a long transcript draws its newest rows', async ($, on) => {
     expect(await ui.find({ text: /row 299 / }), `newest row drawn on ${surface}`).toBeDefined()
     await ui.unmount()
   }
+})
+
+test('pane: thousands of short tool calls still draw, newest row and message box included', async ($, on) => {
+  const step = (i: number) =>
+    `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `b${i}`, name: 'Bash', input: { command: 'sleep 30' } }] } })}\n` +
+    `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `b${i}`, content: i === 3499 ? 'last ok' : 'ok' }] } })}\n`
+  const { clock, state } = world(on, [run], Array.from({ length: 3500 }, (_, i) => step(i)).join(''))
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(1000)
+  expect(drawn(state).length).toBe(2000)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ text: /last ok/ }), `newest row on ${surface}`).toBeDefined()
+    expect(await ui.find({ type: 'Input' }), `message box on ${surface}`).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('pane: bytes that are not UTF-8 in an over-cap line are read past, not over and over', async ($, on) => {
+  const READ_MAX = (4 << 20) - 1
+  const { clock, state, calls, file } = world(on, [run])
+  const tail = new TextEncoder().encode(`\n${line('after')}`)
+  file.bytes = new Uint8Array([...new Uint8Array(READ_MAX + 10).fill(0xff), ...tail])
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(4000)
+  expect(drawn(state)).toEqual(['after'])
+  expect(calls.filter(c => c === 'read@0').length).toBe(1)
+})
+
+test("a Transcript press opens the pane once; later ticks leave it as the person left it", { plugins: [savvy] }, async ($, on) => {
+  const { clock, panes } = world(on, [run, { ...run, id: 'cli:other', description: 'Other worker' }])
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await clock.advance(1000)
+  await $.command.run({ command: 'press-transcript', args: '' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.input({ key: 'message', text: 'Go on.' })
+  await ui.unmount()
+  await clock.advance(3000)
+  expect(panes.filter(p => p === 'cli-agents').length).toBe(1)
+  // A later tick does not show the worker again, which would wipe the note
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await after.find({ text: /Sent to Other worker/ })).toBeDefined()
 })

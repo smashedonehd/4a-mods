@@ -8,6 +8,8 @@ const PANE = 'cli-agents'
 // The engine draws the first 100,000 characters of a pane's texts; the newest rows are
 // kept within this, which also stays under the state limit even fully JSON-escaped.
 const DRAW_MAX = 80_000
+// And at most this many rows: a row is up to 3 nodes, a pane at most 20,000.
+const ROWS_MAX = 2_000
 // The most one tick reads of a transcript; a larger backlog comes over the next ticks.
 const READ_MAX = (4 << 20) - 1
 
@@ -56,7 +58,7 @@ const listWorkers = async ($: EngineInterface): Promise<Worker[]> => {
   const { value = [] } = await $.state.get(savvyAgents)
   return value
     .filter(a => a.id.startsWith('cli:'))
-    .map(a => ({ id: a.id.slice(4), title: a.description || 'CLI worker', model: a.model, status: a.status }))
+    .map(a => ({ id: a.id.slice(4), title: (a.description || 'CLI worker').slice(0, 120), model: a.model, status: a.status }))
     .reverse()
 }
 
@@ -73,27 +75,40 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [] })
   if (size === f.offset) return
   const length = Math.min(READ_MAX, size - f.offset)
-  const text = (await $.fs.read(f.path, { offset: f.offset, length }))
-  // Only whole lines are taken, so a read that ends mid-line or mid-character takes
-  // nothing of that line; it comes whole with the next tick.
-  const end = text.lastIndexOf('\n') + 1
-  // A line over READ_MAX comes in pieces, each cut before a character the read split
-  // (U+FFFD at its end), so every read starts on a character and the byte count holds.
-  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text.replace(/\uFFFD+$/, '') || text : ''
-  if (!whole) return
-  f.offset += new TextEncoder().encode(whole).length
+  const { base64 } = await $.fs.read(f.path, { as: 'bytes', offset: f.offset, length })
+  const bytes = Uint8Array.fromBase64(base64)
+  // Bytes are cut, not text, so the offset is exact whatever the file holds: whole
+  // lines only, and a line over READ_MAX in pieces cut before a split character.
+  let cut = bytes.lastIndexOf(10) + 1
+  if (!cut) {
+    if (length < READ_MAX) return
+    cut = charStart(bytes)
+  }
+  f.offset += cut
+  const whole = new TextDecoder().decode(bytes.subarray(0, cut))
   const parsed = parseChunk(f.rest, whole, f.skip)
   f.rest = parsed.rest
   if (!parsed.rows.length) return
   const all = [...f.rows, ...parsed.rows]
+  const floor = Math.max(0, all.length - ROWS_MAX)
   let i = all.length
-  for (let n = 0; i > 0 && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
-  f.rows = all.slice(i)
+  for (let n = 0; i > floor && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
+  // the newest row always shows, however long
+  f.rows = all.slice(Math.min(i, all.length - 1))
   if (follow === f) await update($, rows, () => f.rows)
 }
 
 // The picked worker while savvy-progress still lists it, else the newest one
 const pickOf = (list: Worker[], sel: string): string => (list.some(w => w.id === sel) ? sel : list[0]?.id ?? '')
+
+// Where a chunk ends on a whole character: before a UTF-8 sequence the chunk cut short.
+const charStart = (bytes: Uint8Array): number => {
+  let k = bytes.length - 1
+  while (k > 0 && bytes.length - k < 4 && (bytes[k] & 0xc0) === 0x80) k--
+  const lead = bytes[k]
+  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+  return k > 0 && bytes.length - k < need ? k : bytes.length
+}
 
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
