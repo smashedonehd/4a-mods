@@ -1,5 +1,5 @@
 import type { On } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 // The row counts one unit: ended runs out of runs handed out. Only the engine's
@@ -598,4 +598,179 @@ test('unit: a turn end does not take a later wave into an ended list, a follow-u
   await progress($, { tasks: titles(4, 11) })
   await spawn($, 'n', 'Task 11')
   expect(await count($)).toBe('0/4')
+})
+
+// ---- old calls after 1.11.0 ----
+
+const alt = async ($: Engine) => {
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: { ...band, isCollapsed: false } })
+  const svg = await ui.find({ type: 'Svg' })
+  await ui.unmount()
+  return svg ? String(svg.props.alt) : null
+}
+
+// Every value written to the flow, as stored
+function stored(on: On) {
+  const writes: Record<string, unknown>[] = []
+  on('state.set', async (_$, e, next) => {
+    if ((e as { key: string }).key === 'flow') writes.push((e as { value: Record<string, unknown> }).value)
+    return next(e)
+  })
+  return writes
+}
+
+for (const [name, isOld] of [['as the 1.10.0 description asked', true], ['with title and tasks only', false]] as const) {
+  test(`unit: a whole flow ${name} draws the same rows`, async ($, on) => {
+    const clock = session(on)
+    const rows: (string | null)[] = []
+    // A call with nothing left once the old fields are dropped is not made
+    const call = async (input: Record<string, unknown>) => {
+      const { total: _t, done: _d, phase: _p, finished: _f, ...now } = input
+      const sent = isOld ? input : now
+      if (Object.keys(sent).length) expect(await progress($, sent)).toMatchObject({ result: 'ok' })
+      rows.push(await alt($))
+    }
+    const run = async (id: string) => {
+      clock.now += 1000
+      await spawn($, id)
+      rows.push(await alt($))
+      await finish($, id)
+    }
+    await call({ title: 'Plan', total: 2, phase: 'delegate', tasks: titles(2) })
+    await run('1')
+    await call({ done: 1 })
+    await call({ phase: 'review' })
+    await call({ title: 'Plan', total: 3, phase: 'delegate', tasks: titles(3) })
+    await run('2')
+    await call({ done: 2 })
+    await run('3')
+    await call({ done: 3 })
+    await call({ phase: 'close' })
+    await call({ finished: true })
+    await turnEnd($)
+    rows.push(await alt($))
+    expect(rows).toEqual([
+      null,
+      'Agents: 0/2 agents, 0%, 1 running, 1 waiting',
+      'Agents: 1/2 agents, 50%',
+      'Agents: 1/2 agents, 50%',
+      'Agents: 1/3 agents, 33%',
+      'Agents: 1/3 agents, 33%, 1 running, 1 waiting',
+      'Agents: 2/3 agents, 66%',
+      'Agents: 2/3 agents, 66%, 1 running',
+      'Agents: 3/3 agents, 100%, ended',
+      'Agents: 3/3 agents, 100%, ended',
+      'Agents: 3/3 agents, 100%, ended',
+      'Agents: 3/3 agents, 100%, ended',
+    ])
+  })
+}
+
+test('unit: junk in the dropped fields answers ok, stores nothing and changes nothing', async ($, on) => {
+  session(on)
+  const writes = stored(on)
+  await progress($, { title: 'Plan', tasks: titles(3), total: 'many', done: -1, phase: 'nonsense' })
+  await spawn($, '1')
+  await finish($, '1')
+  const row = await alt($)
+  const texts = await panel($)
+  const flow = writes.at(-1)
+  for (const input of [
+    { total: -5, done: -5 },
+    { total: 2.5, done: 0.5 },
+    { total: 1e12, done: 1e12 },
+    { phase: 'nonsense' },
+    { total: 'many', done: {}, phase: 7 },
+    { total: [1], done: null, phase: null },
+  ]) {
+    expect(await progress($, input)).toMatchObject({ result: 'ok' })
+    expect(await alt($)).toBe(row)
+    expect(await panel($)).toBe(texts)
+    expect(writes.at(-1)).toEqual(flow)
+  }
+  for (const value of writes) for (const key of ['total', 'done', 'phase']) expect(Object.keys(value)).not.toContain(key)
+})
+
+for (const [name, extra] of [['with', { total: 9, done: 7, phase: 'close' }], ['without', {}]] as const) {
+  test(`unit: a flow stored ${name} the 1.10.0 keys gives the same row, list end and reopen`, async ($, on) => {
+    session(on)
+    // The flow as 1.10.0 left it in the state: today's, plus the old keys on its first write
+    let isSeeded = false
+    const writes: unknown[] = []
+    on('state.set', async (_$, e, next) => {
+      const write = e as unknown as { key: string; value: object }
+      if (write.key !== 'flow') return next(e)
+      const value = isSeeded ? write.value : { ...write.value, ...extra }
+      isSeeded = true
+      writes.push(value)
+      return next({ ...write, value } as never)
+    })
+    await plan($, 3)
+    expect(await panel($)).toContain('Planned · 3')
+    for (const id of ['1', '2']) await spawn($, id)
+    for (const id of ['1', '2']) await finish($, id)
+    expect(await alt($)).toBe('Agents: 2/3 agents, 66%')
+    await turnEnd($)
+    expect(await alt($)).toBe('Agents: 2/2 agents, 100%, ended')
+    expect(await panel($)).not.toContain('Planned')
+    await progress($, { title: 'Plan', tasks: titles(3) })
+    expect(await alt($)).toBe('Agents: 2/3 agents, 66%')
+    // The old keys linger through every later write, read by nothing
+    expect(writes.at(-1)).toMatchObject(extra)
+  })
+}
+
+test('unit: the registered progress tool turns no old call away and asks only for title and tasks', async ($, on) => {
+  session(on)
+  mock.env(on, {})
+  on('session.start', () => ({ cwd: '.' }) as never)
+  on('command.register', () => ({ value: {} }) as never)
+  const tools: { name: string; description: string; inputSchema: Record<string, unknown> }[] = []
+  on('tool.register', (_$, e) => {
+    tools.push(e as never)
+    return { value: {} } as never
+  })
+  await $.session.start({ source: 'startup', cwd: '.', surface: null, isInteractive: true } as never)
+  const tool = tools.find(t => t.name === 'progress')
+  const schema = tool?.inputSchema as { properties: Record<string, object>; required?: unknown; additionalProperties?: unknown }
+  expect(Object.keys(schema.properties).sort()).toEqual(['done', 'finished', 'phase', 'tasks', 'title', 'total'])
+  // Nothing a client could turn an old value away by
+  for (const key of ['total', 'done', 'phase']) expect(Object.keys(schema.properties[key] ?? {})).toEqual(['description'])
+  expect(schema.required).toBeUndefined()
+  expect(schema.additionalProperties).toBeUndefined()
+  expect(tool?.description).toContain('`tasks`')
+  expect(tool?.description).not.toMatch(/\b(done|total|phase|finished)\b/i)
+})
+
+// ---- a worker's step ----
+
+test('unit: a step past its total is stored as the total', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 3, done: 9 } as never)
+  const texts = await panel($)
+  expect(texts).toContain('3/3')
+  expect(texts).not.toContain('9/3')
+})
+
+test('unit: a step from a subagent with no row is ignored', async ($, on) => {
+  session(on)
+  expect(await $.tool.call({ tool: STEP, agentId: 'ghost', done: 1 } as never)).toMatchObject({ result: 'ignored: no panel row for agent ghost' })
+})
+
+test('unit: a finished run’s bar is full, whatever its last step said', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 5, done: 1 } as never)
+  await finish($, 'a')
+  // The pane is 60 columns wide: its bars are 20 cells
+  expect(await panel($)).toContain(`| ${'█'.repeat(20)} |`)
+})
+
+test('unit: a later step without a total keeps the earlier one', async ($, on) => {
+  session(on)
+  await spawn($, 'a')
+  await $.tool.call({ tool: STEP, agentId: 'a', total: 5, done: 1 } as never)
+  await $.tool.call({ tool: STEP, agentId: 'a', done: 2 } as never)
+  expect(await panel($)).toContain('2/5')
 })
