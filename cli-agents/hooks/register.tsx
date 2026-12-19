@@ -1,0 +1,193 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Row, Worker, WorkerStatus } from '../types'
+import { parseChunk } from './parse'
+
+const PANE = 'cli-agents'
+const ROWS_MAX = 300
+// The most one tick reads of a transcript; a larger backlog comes over the next ticks.
+const READ_MAX = (4 << 20) - 1
+
+const workers = atom({ plugin: 'cli-agents', key: 'workers' } as const, [])
+const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
+const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
+const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
+// savvy-progress lists the CLI workers and says which one the person asked for
+const savvyAgents = { plugin: 'savvy-progress', key: 'agents' } as const
+const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
+
+// The follower of the shown worker's transcript file; it starts over on a reload or another pick.
+type Follow = { id: string; path: string; offset: number; rest: string; skip: Set<string>; rows: Row[] }
+let follow: Follow | undefined
+const paths = new Map<string, string>()
+let viewVersion = -1
+
+const GLYPH: Record<WorkerStatus, string> = { running: '●', done: '✓', failed: '✕' }
+
+// Finds `<id>.jsonl` under ~/.claude/projects; a worker runs in a project folder of its own.
+const findPath = async ($: EngineInterface, id: string): Promise<string> => {
+  const known = paths.get(id)
+  if (known) return known
+  const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/')
+  const root = `${home}/.claude/projects`
+  for (const dir of await $.fs.list(root).catch(() => [])) {
+    const p = `${root}/${dir.name}/${id}.jsonl`
+    if (await $.fs.exists(p)) {
+      paths.set(id, p)
+      return p
+    }
+  }
+  return ''
+}
+
+const listWorkers = async ($: EngineInterface): Promise<Worker[]> => {
+  const { value = [] } = await $.state.get(savvyAgents)
+  return value
+    .filter(a => a.id.startsWith('cli:'))
+    .map(a => ({ id: a.id.slice(4), title: a.description || 'CLI worker', model: a.model, status: a.status }))
+    .reverse()
+}
+
+// Reads what the shown worker's file gained since the last tick.
+const pull = async ($: EngineInterface, id: string): Promise<void> => {
+  if (follow?.id !== id) {
+    follow = { id, path: '', offset: 0, rest: '', skip: new Set(), rows: [] }
+    await update($, rows, () => [])
+  }
+  const f = follow
+  if (!f.path) f.path = await findPath($, id)
+  if (!f.path) return
+  const { size } = await $.fs.stat(f.path)
+  if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [] })
+  if (size === f.offset) return
+  const length = Math.min(READ_MAX, size - f.offset)
+  // shortcut: a capped read can cut a character (U+FFFD in that one line); only a
+  // backlog over READ_MAX hits it. Read bytes and decode them if that ever shows.
+  const text = (await $.fs.read(f.path, { offset: f.offset, length })) as string
+  f.offset += length
+  const parsed = parseChunk(f.rest, text, f.skip)
+  f.rest = parsed.rest
+  if (!parsed.rows.length) return
+  f.rows = [...f.rows, ...parsed.rows].slice(-ROWS_MAX)
+  if (follow === f) await update($, rows, () => f.rows)
+}
+
+const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
+  await update($, selected, () => id)
+  await update($, sent, () => '')
+  await $.ui.open({ id: PANE, title: 'CLI agents' })
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'cli-agents', description: "Show a CLI worker's transcript, Code Mode steps included, and message it" })
+    $.clock.every(1000, () => {
+      void (async () => {
+        const list = await listWorkers($)
+        const old = await read($, workers)
+        if (JSON.stringify(old) !== JSON.stringify(list)) await update($, workers, () => list)
+        // A Transcript press in savvy-progress the hook below did not see
+        const view = await $.state.get(savvyView)
+        if (viewVersion < 0) viewVersion = view.version
+        else if (view.version !== viewVersion) {
+          viewVersion = view.version
+          if (view.value?.id) await showWorker($, view.value.id)
+        }
+        const open = (await $.ui.panes()).some(p => p.id === PANE)
+        const pick = (await read($, selected)) || list[0]?.id || ''
+        if (open && pick) await pull($, pick)
+      })().catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
+    })
+    return next(e)
+  })
+
+  on('command.run', { command: 'cli-agents' }, async $ => {
+    await $.ui.open({ id: PANE, title: 'CLI agents' })
+    return { text: 'CLI agents pane opened.' }
+  })
+
+  // savvy-progress's Transcript button: opened in the press's own dispatch
+  on('state.set', { plugin: 'savvy-progress', key: 'cliView' }, async ($, e, next) => {
+    const done = await next(e)
+    const id = (e.value as { id?: string } | null)?.id
+    if (id) {
+      viewVersion = done.version
+      await showWorker($, id)
+    }
+    return done
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Input, Code, Markdown } = $.ui.resolve(e)
+    const list = await read($, workers)
+    const pick = (await read($, selected)) || list[0]?.id || ''
+    const shown = list.find(w => w.id === pick)
+    const drawn = follow?.id === pick ? await read($, rows) : []
+    const note = await read($, sent)
+
+    if (!list.length) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>No CLI workers yet. Start one with SAVVY_PROGRESS_PARENT set to this session's id (see the cli-agents README); savvy-progress lists it and it shows here.</Text>
+        </Box>
+      )
+    }
+    const firstPrompt = drawn.findIndex(r => r.kind === 'prompt')
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          {list.map(w => (
+            w.id === pick ? (
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} onPress={() => update($, selected, () => w.id)} />
+            ) : (
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} plain onPress={() => update($, selected, () => w.id)} />
+            )
+          ))}
+        </Box>
+        {shown && (
+          <Text dimColor>
+            Model {shown.model || '?'} · {shown.status}
+          </Text>
+        )}
+        {drawn.length === 0 && <Text dimColor>Reading the transcript…</Text>}
+        {drawn.map((r, i) =>
+          r.kind === 'prompt' ? (
+            <Box key={`r${i}`} borderStyle="round" paddingX={1}>
+              <Text wrap="wrap">{i === firstPrompt ? r.text : `▶ ${r.text}`}</Text>
+            </Box>
+          ) : r.kind === 'text' ? (
+            <Markdown key={`r${i}`} text={r.text} />
+          ) : r.kind === 'repl' ? (
+            <Code key={`r${i}`} source={r.text} language="javascript" />
+          ) : r.kind === 'tool' ? (
+            <Text key={`r${i}`} dimColor wrap="truncate-end">
+              ↳ {r.text}
+            </Text>
+          ) : (
+            <Text key={`r${i}`} dimColor color={r.isError ? 'red' : undefined} wrap="wrap">
+              ⎿ {r.text}
+            </Text>
+          ),
+        )}
+        {note && <Text dimColor>{note}</Text>}
+        {shown && (
+          <Input
+            key="message"
+            placeholder="Message this agent"
+            submitLabel="send"
+            onSubmit={async text => {
+              if (!text.trim()) return
+              try {
+                const r = await $.session.send({ to: { sessionId: shown.id }, text })
+                await update($, sent, () => ('isDelivered' in r && r.isDelivered ? `Sent to ${shown.title}.` : `Not delivered: ${JSON.stringify(r)}`))
+              } catch (err) {
+                await update($, sent, () => `Not sent: ${String(err)}`)
+              }
+            }}
+          />
+        )}
+      </Box>
+    )
+  })
+}

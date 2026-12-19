@@ -52,6 +52,11 @@ export type AgentRun = {
   stepNote?: string
 }
 
+export type CliView = {
+  id: string
+  at: number
+}
+
 export type Panel = {
   isCompact: boolean
   isDoneCollapsed: boolean
@@ -68,6 +73,8 @@ declare module 'claude-code' {
       now: number
       dismissed: string
       pose: 'think' | 'write' | 'wait' | 'delegate'
+      /** The CLI worker (its session id) whose transcript the person last asked for, and when; read by the cli-agents mod. */
+      cliView: CliView | null
     }
   }
 }

@@ -18,6 +18,8 @@ const mainPose = atom({ plugin: 'savvy-progress', key: 'pose' } as const, 'wait'
 const dismissed = atom({ plugin: 'savvy-progress', key: 'dismissed' } as const, '')
 // An open plan from before a /clear, for the next call that goes on with it
 const kept = atom({ plugin: 'savvy-progress', key: 'kept' } as const, null)
+// The CLI worker whose transcript the person asked for (the cli-agents mod opens it)
+const cliView = atom({ plugin: 'savvy-progress', key: 'cliView' } as const, null)
 
 // The plan a call goes on with: the flow, else the one kept aside at a /clear
 const planOf = async ($: EngineInterface): Promise<Flow | null> => (await read($, flow)) ?? (await read($, kept))
@@ -79,6 +81,7 @@ const STRINGS = {
     tokens: 'Tokens',
     time: 'Time',
     collapse: 'Collapse',
+    transcript: 'Transcript',
     expand: 'Expand',
     running: 'Running',
     finished: 'Finished',
@@ -113,6 +116,7 @@ const STRINGS = {
     tokens: 'Токены',
     time: 'Время',
     collapse: 'Свернуть',
+    transcript: 'Транскрипт',
     expand: 'Развернуть',
     running: 'Работают',
     finished: 'Завершены',
@@ -147,6 +151,7 @@ const STRINGS = {
     tokens: 'טוקנים',
     time: 'זמן',
     collapse: 'כיווץ',
+    transcript: 'תמליל',
     expand: 'הרחבה',
     running: 'פועלים',
     finished: 'הסתיימו',
@@ -1887,8 +1892,19 @@ export const register: Register = (on, options) => {
         onPress={() => update($, panel, prev => ({ ...prev, isDoneCollapsed: !prev.isDoneCollapsed }))}
       />
     )
+    // A CLI worker's row opens its transcript in the cli-agents mod's pane
+    const transcript = (a: AgentRun) =>
+      a.id.startsWith('cli:') ? (
+        <Button
+          key={`transcript-${a.id}`}
+          label={`${s.transcript} ›`}
+          plain
+          onPress={() => update($, cliView, () => ({ id: a.id.slice(4), at }))}
+        />
+      ) : null
+    const cliRows = (rows: AgentRun[]) => rows.filter(a => a.id.startsWith('cli:')).length
     const isEmpty = list.length === 0 && planned.length === 0
-    const summary = `≈${fmtCost(t.cost)}, ${fmtTokens(t.tokens)} ${s.tokensWord}, ${fmtTime(t.time)}`
+    const summary =`≈${fmtCost(t.cost)}, ${fmtTokens(t.tokens)} ${s.tokensWord}, ${fmtTime(t.time)}`
 
     if (e.surface === 'desktop' && 'Svg' in ui) {
       const { Svg } = ui
@@ -1915,7 +1931,8 @@ export const register: Register = (on, options) => {
       const boss = `${(PERSONAS[persona] ?? (PERSONAS.claude as Persona)).name}: ${s.pose[bossPose]}`
       const shownDone = p.isDoneCollapsed ? 0 : finished.length
       const lines = 1 + (isEmpty ? 1 : 0) + (running.length > 0 ? 1 : 0) + (finished.length > 0 ? 1 : 0) + (planned.length > 0 ? 1 : 0)
-      const gridH = AVATAR_H + headerHeight(title) + lines * LINE_H + (running.length + shownDone) * 66 + planned.length * 46
+      const buttons = cliRows(running) + (p.isDoneCollapsed ? 0 : cliRows(finished))
+      const gridH = AVATAR_H + headerHeight(title) + (lines + buttons) * LINE_H + (running.length + shownDone) * 66 + planned.length * 46
       return (
         <Box flexDirection="column">
           {/* The grid sizes the pane; the content is placed over it, as an
@@ -1929,14 +1946,16 @@ export const register: Register = (on, options) => {
             {toggleCompact}
             {isEmpty && <Text dimColor>{s.empty}</Text>}
             {running.length > 0 && section('h-run', `${s.running} · ${running.length}`)}
-            {running.map(a => (
-              <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.isRunning}`} width={W} height={66} />
-            ))}
+            {running.flatMap(a => [
+              <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.isRunning}`} width={W} height={66} />,
+              transcript(a),
+            ])}
             {finished.length > 0 && toggleDone}
             {!p.isDoneCollapsed &&
-              finished.map(a => (
-                <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.isFinished}`} width={W} height={66} />
-              ))}
+              finished.flatMap(a => [
+                <Svg key={a.id} source={agentSvg(W, a, at)} alt={`${a.description}: ${modelName(a.model)}, ${s.isFinished}`} width={W} height={66} />,
+                transcript(a),
+              ])}
             {planned.length > 0 && section('h-plan', `${s.planned} · ${planned.length}`)}
             {planned.map(pl => (
               <Svg key={`plan-${pl.n}`} source={plannedSvg(W, pl)} alt={`${pl.n}. ${pl.title}: ${s.isPlanned}`} width={W} height={46} />
@@ -1978,6 +1997,7 @@ export const register: Register = (on, options) => {
               {steps}{s.ctx} {ctx}% · {fmtTokens(a.contextTokens)} ≈{fmtCost(a.costUsd)} {fmtTime(elapsed(a, at))}
             </Text>
           </Text>
+          {transcript(a)}
         </Box>
       )
     }
