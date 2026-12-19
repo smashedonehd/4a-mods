@@ -1,5 +1,3 @@
-export type Phase = 'plan' | 'design' | 'delegate' | 'review' | 'close'
-
 export type PlannedTask = {
   title: string
   tier: string
@@ -8,9 +6,6 @@ export type PlannedTask = {
 
 export type Flow = {
   title: string
-  total: number
-  done: number
-  phase: Phase
   isFinished: boolean
   /** When a call with a title began the flow: at its list the panel keeps the runs that ended after it. */
   began?: number

@@ -173,3 +173,32 @@ test('cli: a parent reloaded after a /clear goes on under its old id, not as a w
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
   expect(await ui.find({ text: /Before clear/ })).toBeDefined()
 })
+
+// ---- a worker's step ----
+
+test('cli: a worker’s step past its total is stored as the total', async ($, on) => {
+  const { store } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P' })
+  await $.session.start(start as never)
+  await $.tool.call({ tool: STEP, done: 9, total: 3, task: 'Count me' } as never)
+  expect(store.get('cli/P/W')).toMatchObject({ stepDone: 3, stepTotal: 3 })
+})
+
+test('cli: a worker’s later step without a total keeps the earlier one', async ($, on) => {
+  const { store } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P' })
+  await $.session.start(start as never)
+  await $.tool.call({ tool: STEP, done: 1, total: 5, task: 'Count me' } as never)
+  await $.tool.call({ tool: STEP, done: 2 } as never)
+  expect(store.get('cli/P/W')).toMatchObject({ stepDone: 2, stepTotal: 5 })
+})
+
+// The parent takes a record's steps as written, another version's worker included
+test('cli: a record with more steps done than planned draws a full bar, not a longer one', async ($, on) => {
+  const record = { title: 'Over', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0, stepDone: 9, stepTotal: 5 }
+  const { clock } = session(on, 'P', {}, { 'cli/P/W': record })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  const bars = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? '')).filter(t => /^[█░]+$/.test(t))
+  expect(bars).toEqual(['█'.repeat(20)])
+  await ui.unmount()
+})

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRun, Flow, Panel, Phase, PlannedTask } from '../types'
+import type { AgentRun, Flow, Panel, PlannedTask } from '../types'
 
 const flow = atom({ plugin: 'savvy-progress', key: 'flow' } as const, null)
 const agents = atom({ plugin: 'savvy-progress', key: 'agents' } as const, [])
@@ -30,7 +30,6 @@ const STEP_BRIEF = `
 
 Progress reporting: before any other work, call \`${STEP_TOOL}\` with \`total\` (your plan in 3-8 steps) and \`done: 0\`; call it again with \`done\` and a few-word \`note\` as each step finishes. It only draws a progress bar. If the tool is deferred, load it with ToolSearch first; if you have no such tool at all, skip this.`
 const PANE = 'savvy-agents'
-const PHASES: readonly Phase[] = ['plan', 'design', 'delegate', 'review', 'close']
 const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light']
 // The tools' schemas are advice to the model, not a check: what a call may ask
 // the band and the panel to draw is bounded here.
@@ -44,9 +43,6 @@ const ACCENT = '#8f8cf4'
 const STEP_MAX = 3
 type ProgressInput = {
   title?: string
-  total?: number
-  done?: number
-  phase?: Phase
   finished?: boolean
   tasks?: { title?: string; tier?: string; after?: number[] }[]
 }
@@ -176,9 +172,6 @@ async function detectLang($: EngineInterface, option: unknown): Promise<Lang> {
 
 const blank = (): Flow => ({
   title: 'savvy-flow',
-  total: 0,
-  done: 0,
-  phase: 'plan',
   isFinished: false,
   tasks: [],
 })
@@ -217,21 +210,15 @@ const cleanTasks = (tasks: ProgressInput['tasks']): PlannedTask[] | undefined =>
     }))
 
 const merge = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): Flow => {
-  // A new title means a new flow: never carry counters over from an earlier one.
+  // A new title means a new flow: never carry tasks over from an earlier one.
   const base = isNewFlow(prev, input, list) || !prev ? blank() : { ...blank(), ...prev }
   const tasks = cleanTasks(input.tasks) ?? base.tasks
-  const total = Math.min(MAX_TASKS, Math.max(0, Math.round(input.total ?? (input.tasks ? tasks.length : base.total))))
-  const done = Math.min(total || Infinity, Math.max(0, Math.round(input.done ?? base.done)))
-  const phase = input.phase && PHASES.includes(input.phase) ? input.phase : base.phase
   // Tasks reopen an ended list and take back a `finished`: there is work again
   const isFinished = !input.tasks?.length && base.isFinished
   return {
     ...base,
     ran: input.tasks?.length ? undefined : base.ran,
     title: clip(input.title?.trim() || base.title, MAX_TITLE),
-    total,
-    done,
-    phase: isFinished ? 'close' : phase,
     isFinished,
     tasks,
     // A list begins with its first tasks: a run that had ended by then is never counted
@@ -1550,18 +1537,19 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'progress',
       description:
-        'Report /savvy-flow progress to the progress bar above the prompt and the agents panel. ' +
-        'Call it after presenting the plan (title, total, tasks, phase "delegate"), each time a task is accepted (done), ' +
-        'when switching phase or re-planning (tasks), and once at the end with finished: true. Fields left out keep their previous value. ' +
+        'Name the planned worker tasks for the progress bar above the prompt and the agents panel. ' +
+        'Call it once, before the first subagent starts, with `title` and `tasks`; send `tasks` again under the same `title` when the plan changes. ' +
+        'The bar counts ended runs itself, so send no counts and no closing call. ' +
         'For the main session only: a call from a subagent is ignored (workers report with `step`).',
       inputSchema: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short name of the overall task, a few words.' },
-          total: { type: 'integer', minimum: 0, description: 'Number of planned worker tasks.' },
-          done: { type: 'integer', minimum: 0, description: 'Number of tasks accepted after review.' },
-          phase: { type: 'string', enum: [...PHASES] },
-          finished: { type: 'boolean', description: 'True once the flow is closed.' },
+          // Old callers still send these: the 1.10.0 definitions, so a client takes their call as before
+          total: { type: 'integer', minimum: 0, description: 'Legacy: accepted and ignored.' },
+          done: { type: 'integer', minimum: 0, description: 'Legacy: accepted and ignored.' },
+          phase: { type: 'string', enum: ['plan', 'design', 'delegate', 'review', 'close'], description: 'Legacy: accepted and ignored.' },
+          finished: { type: 'boolean', description: 'Legacy, no longer needed: still accepted, true still marks the list to end with the turn.' },
           tasks: {
             type: 'array',
             description:
