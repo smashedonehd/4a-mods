@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, pruneNames, latestName, LATEST_HOURS, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -298,7 +298,8 @@ function fileStamp(ms) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
 }
 
-const LATEST_MAX_AGE = LATEST_HOURS * 60 * MIN
+
+const handoffDir = () => handoffFile('').replace(/\/$/, '')
 
 function handoffProject() {
   return basename(S.cwd).replace(/[^A-Za-z0-9-]+/g, '-') || 'session'
@@ -369,7 +370,7 @@ async function saveHandoff($, name, text, plan) {
       latest = false
     }
   }
-  return { path, fid: latest ? fid : '', latest, file: latest ? file : '', plan }
+  return { path, fid: latest ? fid : '', file: latest ? file : '' }
 }
 
 // Marks a latest handoff as used. file and fid are the entry the caller holds
@@ -397,7 +398,7 @@ async function dropLatestHandoff($, fid, file) {
 async function latestEntries($) {
   const own = latestPath()
   const key = folderKey()
-  const dir = handoffFile('').replace(/\/$/, '')
+  const dir = handoffDir()
   let names = []
   try {
     names = (await $.fs.list(dir)).filter((e) => e && e.kind === 'file' && latestName(e.name) && latestName(e.name).key === key).map((e) => `${dir}/${e.name}`)
@@ -409,8 +410,9 @@ async function latestEntries($) {
     try {
       if (!file || !(await $.fs.exists(file))) continue
       const saved = JSON.parse(await $.fs.read(file))
-      if (file === own) out.own = { file, saved }
-      else out.others.push({ file, saved })
+      // Own loaded: the pick needs nothing else (own comes first in the set)
+      if (file === own) return { ...out, own: { file, saved } }
+      out.others.push({ file, saved })
     } catch {
       out.unreadable++
     }
@@ -438,7 +440,6 @@ async function loadLatestHandoff($) {
   H.path = ''
   H.fid = ''
   H.file = ''
-  H.plan = null
   H.fromDisk = false
   if (!pick) return others.length ? 'The last handoff was already used or is out of date.' : 'No handoff is saved for this folder.'
   if (!saved || !saved.at) return 'The last handoff was already used or is out of date.'
@@ -626,9 +627,9 @@ async function runPipeline($, after = 'ask') {
       if (back !== text) throw new Error('the saved file does not read back the same')
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, mine: true, plan: saved.plan, at: now, fromDisk: false, kept: false })
+    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, at: now, fromDisk: false, kept: false })
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
-    const lost = saved.latest ? '' : ' It will not survive a restart: the latest copy could not be written.'
+    const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
       // Set before anything awaits: the hold must not lapse before the clear
       H.clearDue = true
@@ -823,8 +824,7 @@ export function planFacts(path, text) {
 async function activePlan($) {
   try {
     const { value } = await $.state.get(PLAN_KEEPER_REF)
-    if (!value || !value.path) return null
-    return planFacts(String(value.path), await $.fs.read(value.path))
+    return await recordedPlan($, value && value.path ? String(value.path) : '')
   } catch {
     return null
   }
@@ -917,7 +917,6 @@ async function clearAndSend($) {
   H.text = ''
   H.path = ''
   H.fid = ''
-  H.plan = null
   H.fromDisk = false
   P.phase = ''
   const rest = [await live, body]
@@ -1246,7 +1245,7 @@ async function cardPress($, key) {
 // open (a heartbeat in the store); used or expired latest files go too. Never throws.
 async function pruneHandoffs($) {
   try {
-    const dir = handoffFile('').replace(/\/$/, '')
+    const dir = handoffDir()
     const [entries, keys] = await Promise.all([$.fs.list(dir), $.store.keys()]) // no folder: list throws
     const live = [S.id, ...keys.filter((k) => k.startsWith('hb:')).map((k) => k.slice(3))]
     // A latest file is used when its at is 0
@@ -2011,7 +2010,6 @@ async function tick($) {
     H.path = ''
     H.fid = ''
     H.file = ''
-    H.plan = null
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
@@ -2176,7 +2174,6 @@ export function register(on, options) {
       H.path = ''
       H.fid = ''
       H.file = ''
-      H.plan = null
       cancelAutoClear()
       if (P.phase === 'ready') P.phase = ''
       // What the countdown held goes on, after this hook: so after the typed

@@ -535,6 +535,7 @@ export const PRUNE_DAYS = 30
 
 // How long a saved latest handoff stays eligible for "continue", also after a restart
 export const LATEST_HOURS = 12
+export const LATEST_MAX_AGE = LATEST_HOURS * 3600e3
 
 // The latest-handoff files: latest-<folder hash>-<session id>.json per chat, and the
 // folder's single slot latest-<folder hash>.json an older version wrote (id: '')
@@ -554,7 +555,7 @@ const HANDOFF_NAME = /^\d{4}-\d{2}-\d{2}-[A-Za-z0-9-]+-[0-9a-f]{8}(?:-\d+)?(?:\.
 export function pruneNames(entries, nowMs, liveIds, usedNames = []) {
   const live = new Set([...liveIds].map((x) => String(x).slice(0, 8)))
   const used = new Set(usedNames)
-  const latestCutoff = nowMs - LATEST_HOURS * 3600e3
+  const latestCutoff = nowMs - LATEST_MAX_AGE
   const stale = (entries || [])
     .filter((e) => e && e.kind === 'file' && latestName(e.name))
     .filter((e) => (used.has(e.name) || e.mtimeMs < latestCutoff) && !live.has(latestName(e.name).id.slice(0, 8)))
