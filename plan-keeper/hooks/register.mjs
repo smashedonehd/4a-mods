@@ -50,6 +50,7 @@ let unmatched = []
 // The goal prompt of this chat (noteGoal), and the removals of plan items,
 // { path, items, said } each, oldest first; said: Claude was told once
 let goal = ''
+let carried = false // the goal came over a /clear and no pickup has taken it up
 let removed = []
 // What the person chose for this chat: the band hidden, tracking stopped; when
 // the plan was last ticked, and the finished task list the closing note last
@@ -413,11 +414,9 @@ async function forgetTasks($) {
   tasks = []
   used = new Set()
   unmatched = []
-  goal = '' // another chat: its goal is not this one's
   await saveTasks($)
   await saveUsed($)
   await saveUnmatched($)
-  await saveGoal($)
   if (ui.noted) {
     ui = { ...ui, noted: '' }
     await saveUi($)
@@ -537,12 +536,15 @@ const stamp = (ms) => {
 // neither a slash command nor a short reply (fewer than 6 words AND under 40
 // characters: "ok, do it"). A short reply is the goal only when the chat has
 // none yet. A plugin's prompt (Cache Keeper's handoff pickup) is not the
-// person's words and never comes here.
+// person's words and never comes here. The goal comes over a /clear for that
+// pickup to go on with; with no pickup the chat is a new one, and the first
+// typed prompt replaces it, short or not.
 async function noteGoal($, text) {
   const t = String(text || '').trim()
   if (!t || SLASH.test(t)) return
   const line = oneLine(t)
-  if (goal && line.length < 40 && line.split(' ').length < 6) return
+  if (goal && !carried && line.length < 40 && line.split(' ').length < 6) return
+  carried = false
   goal = t.slice(0, GOAL_MAX)
   await saveGoal($)
 }
@@ -856,6 +858,8 @@ async function startNote($, source, e) {
   }
   // /clear empties what lasts with the transcript: the plan goes in again
   if (source === 'clear') {
+    carried = true
+    await saveGoal($)
     await savePlan($)
     await saveRemoved($)
   }
@@ -1150,7 +1154,7 @@ async function togglePane($) {
   return !up
 }
 
-// /plan-keeper: the pane; with off, on, hide, show or a plan file's path
+// /plan-keeper: the pane; with undo, off, on, hide, show or a plan file's path
 async function command($, args) {
   await ready($)
   const a = String(args || '').trim()
@@ -1299,6 +1303,8 @@ export function register(on, options) {
       // The list goes first, so letting the plan go ticks nothing
       await forgetTasks($)
       ui = { ...ui, hidden: false }
+      goal = '' // another chat: its goal is not this one's
+      await saveGoal($)
       if (!first) {
         // The other chat's removals go with its plan
         await dropPlan($, false)
@@ -1316,7 +1322,9 @@ export function register(on, options) {
     const kind = e.origin && e.origin.kind
     // Cache Keeper's handoff after a clear: only its "Plan:" line names the
     // plan, the handoff's other paths are files it mentions
-    const handoff = kind === 'plugin' && /^cache-keeper(?:@|$)/.test(String(e.origin.name || '')) ? String(e.text || '').match(HANDOFF_PLAN) : null
+    const pickup = kind === 'plugin' && /^cache-keeper(?:@|$)/.test(String(e.origin.name || ''))
+    if (pickup) carried = false // the chat goes on with the goal it was carried
+    const handoff = pickup ? String(e.text || '').match(HANDOFF_PLAN) : null
     if (handoff) {
       try {
         await ready($)

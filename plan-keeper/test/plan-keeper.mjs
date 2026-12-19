@@ -1633,7 +1633,7 @@ test('a short reply does not replace the goal prompt, and is it only when there 
   assert.equal((await planned([goal, 'do it all for me'])).title, goal)
 })
 
-test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is; a reload keeps it, /clear does not', async () => {
+test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is; a reload keeps it', async () => {
   const goal = 'Make the importer survive a broken row'
   assert.equal((await planned([goal, '/code-review high and look at all of it please'])).title, goal)
   assert.equal((await planned(['/home/u/x.log shows where the importer dies today'])).title, '/home/u/x.log shows where the importer dies today')
@@ -1654,13 +1654,32 @@ test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is;
   const reloaded = await boot(d2, { sid: 's1', state })
   await reloaded.call(UP, { items: STEPS() })
   assert.match(d2.text(genPath(d2)), new RegExp('\\n# ' + goal + '\\n'))
+})
 
-  const d3 = makeFs({})
-  const c = await boot(d3, { sid: 's1' })
-  await c.prompt(goal)
-  await c.start('clear')
-  await c.call(UP, { items: STEPS() })
-  assert.match(d3.text(genPath(d3)), /\n# Task list\n/)
+test('the goal comes over a /clear to a handoff pickup; a typed prompt there replaces it, and another chat has none', async () => {
+  const goal = 'Make the importer survive a broken row'
+  const from = { kind: 'plugin', name: 'cache-keeper' }
+  const after = async (...steps) => {
+    const disk = makeFs({})
+    const state = new Map()
+    const s = await boot(disk, { sid: 's1', state })
+    await s.prompt(goal)
+    state.clear() // the engine empties plain state at a /clear
+    await s.start('clear')
+    for (const step of steps) await step(s)
+    // a reload: what was not saved again is gone
+    const t = await boot(disk, { sid: 's1', state })
+    if (!steps.length) return state.get('goal')
+    await s.call(UP, { items: STEPS() })
+    return disk.text(genPath(disk)).match(/^# (.*)$/m)[1]
+  }
+  const pickup = (s) => s.promptFrom('Continue with the next open step.', from)
+  assert.equal(await after(), goal)
+  assert.equal(await after(pickup), goal)
+  assert.equal(await after(pickup, (s) => s.prompt('ok, do it')), goal)
+  assert.equal(await after((s) => s.prompt('fix the tests')), 'fix the tests')
+  assert.equal(await after((s) => s.prompt('/compact'), (s) => s.prompt('fix the tests'), (s) => s.prompt('ano')), 'fix the tests')
+  assert.equal(await after((s) => s.start('resume')), 'Task list')
 })
 
 test("the file name follows the title", async () => {
@@ -1782,6 +1801,7 @@ test('the next closing note names a removal once, with nothing open', async () =
   assert.match(note, /removed from the plan/)
   assert.ok(note.includes(path + ': "Verify the fix"'))
   assert.match(note, /\/plan-keeper undo/)
+  assert.equal(s.state.get('removed')[0].said, true)
   assert.equal(await s.batch(), undefined)
   assert.equal(await s.start('clear'), undefined, 'said once: the start note does not repeat it')
   // Said, not forgotten: it can still be undone
@@ -1832,6 +1852,11 @@ test('a removal outlives the finished plan being let go, and undo takes the plan
   await s.cmd('undo')
   assert.match(disk.text(path), BACK)
   assert.deepEqual(s.state.get('plan'), { path, why: 'generated' })
+
+  // With no plan left, the closing note still tells it
+  const c = await dropped()
+  await c.s.prompt('and now something quite different, please')
+  assert.match(await c.s.batch(), /"Verify the fix"/)
 
   // Tracking stopped by hand stays stopped
   const b = await dropped()
