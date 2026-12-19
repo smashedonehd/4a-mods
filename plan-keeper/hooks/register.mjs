@@ -532,7 +532,8 @@ function startsStep(e) {
 // The one reminder: with an active plan that has open items and no step in
 // progress, the first edit or delegation is denied, once. Returns the denial's
 // text, or null to let the call pass. A subagent's call, and a write to a plan
-// file (revising the plan is a way on), are never denied.
+// file (revising the plan is a way on), are never denied. An edit written ahead
+// of the list call of its own message may be denied that once: the retry passes.
 async function reminder($, e) {
   if (!GUARDED.includes(e.tool) || e.agentId) return null
   await ready($)
@@ -543,7 +544,9 @@ async function reminder($, e) {
     return null
   }
   if (!armed || ui.off || !plan || starting || running(tasks)) return null
-  armed = false // claimed before the read: calls that overlap this one pass
+  // Claimed: no await between the check and this line, so of calls that overlap
+  // only one is denied
+  armed = false
   const text = await readOr($, plan.path)
   const o = text !== null && openItems(text)
   if (!o) {
@@ -840,8 +843,8 @@ async function observe($, e, result) {
     // The wrap-up checks the running step off, unless the turn stops on a question
     if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
-  // A whole new list brings its intro; one that goes on with the last keeps it
-  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'continuation' ? ui.intro : '')) : t === 'TodoWrite' ? '' : ui.intro
+  // A whole new list brings its intro; without one the last stays, unless it is a new task
+  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'new_task' ? '' : ui.intro)) : t === 'TodoWrite' ? '' : ui.intro
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = true
   if (intro !== ui.intro || (changed && ui.listGone)) {
@@ -1302,6 +1305,7 @@ export function register(on, options) {
     const below = drawn && typeof drawn === 'object' && drawn.type !== 'engine' ? drawn : null
     try {
       await ready($)
+      // Hidden hides every row, a list's too; with tracking stopped none is drawn
       if (!bandOn || ui.hidden || ui.off || (e.props && e.props.hasSurvey)) return drawn
       // Read here without asking for another draw: this is one
       if (plan && view === null) await load($)

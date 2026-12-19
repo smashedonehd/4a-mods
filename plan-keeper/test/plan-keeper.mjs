@@ -2144,6 +2144,10 @@ test('a list of one step gets a row of its own, and writes no file and no plan',
   assert.deepEqual(disk.writes, [])
   assert.ok(!s.state.get('plan'))
   assert.ok(!s.sets.some((x) => x.key === 'plan'), 'nothing for Cache Keeper')
+  // Above what lies below, and the engine's placeholder is never nested
+  const over = (below) => s.render({ component: 'AbovePrompt', surface: 'terminal', props: {} }, below)
+  assert.match(flat(await over({ type: 'Text', props: { children: 'below' } })), /0\/1 tasks[^]*below\n$/)
+  assert.doesNotMatch(JSON.stringify(await over({ type: 'engine' })), /"engine"/)
   const svg = svgOf(await desk(s))
   assert.match(svg.source, />0\/1 tasks</)
   assert.equal(svg.alt, 'Task list: 0 of 1 tasks done, next: Fix the rounding')
@@ -2164,8 +2168,10 @@ test('the planless row is named by the intro, else the goal prompt; next is the 
   assert.match(flat(await again.band()), /▣ Harden the importer━.*\n0\/2 tasks/)
   await s.call(UP, { done: [2] })
   assert.match(flat(await s.band()), /▣ Harden the importer━.*\n1\/2 tasks· next: First/)
+  await s.call(UP, { items: two })
+  assert.match(flat(await s.band()), /▣ Harden the importer━/, 'an unscoped list keeps it too')
   await s.call(UP, { items: two, scope: 'new_task' })
-  assert.match(flat(await s.band()), /▣ Make the importer/, 'a new list without one does not keep the old intro')
+  assert.match(flat(await s.band()), /▣ Make the importer/, 'a new task without one does not keep the old intro')
   await s.call(UP, { items: two, intro: 'Other' })
   await s.call('TodoWrite', { todos: [{ content: 'A', status: 'pending' }] })
   assert.match(flat(await s.band()), /▣ Make the importer.*\n0\/1 tasks· next: A/)
@@ -2314,6 +2320,14 @@ test('no denial: a step in progress, a subagent, tracking off, no plan, a plan w
     throw new Error('EBUSY')
   }
   assert.equal(await denied(f.s), undefined, 'unreadable')
+})
+
+test('a plan put back while tracking is stopped is neither reminded of nor drawn', async () => {
+  const s = await boot(small())
+  await s.cmd('off')
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  assert.equal(await denied(s), undefined)
+  assert.equal(await s.band(), null)
 })
 
 test('a write to the active plan or to a plans folder passes and uses nothing up', async () => {
