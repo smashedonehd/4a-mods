@@ -1,4 +1,5 @@
-import type { Engine, On } from 'claude-code'
+import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 
 // CLI workers mode: a flag in the session's state that adds a hidden brief beside each prompt the user types.
