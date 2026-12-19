@@ -1670,7 +1670,7 @@ test('the goal comes over a /clear to a handoff pickup; a typed prompt there rep
     // a reload: what was not saved again is gone
     const t = await boot(disk, { sid: 's1', state })
     if (!steps.length) return state.get('goal').text
-    await s.call(UP, { items: STEPS() })
+    await t.call(UP, { items: STEPS() })
     return disk.text(genPath(disk)).match(/^# (.*)$/m)[1]
   }
   const pickup = (s) => s.promptFrom('Continue with the next open step.', from)
@@ -1875,6 +1875,12 @@ test('a removal the closing note told is told again to the chat after a clear, o
   await u.s.batch()
   await u.s.cmd('undo')
   assert.doesNotMatch((await u.s.start('clear')) || '', /removed from the plan/)
+})
+
+test('a later startup does not repeat a removal the closing note told', async () => {
+  const { s } = await dropped()
+  await s.batch()
+  assert.doesNotMatch((await s.start()) || '', /removed from the plan/)
 })
 
 test('a reload keeps the removals', async () => {
