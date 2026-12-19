@@ -137,7 +137,7 @@ export const register: Register = on => {
     const { Box, Button } = $.ui.resolve(e)
     return (
       <Box key="footer" gap={1}>
-        {footerRow(drawn, <Button key="translate" label="🌐 EN" dimColor={busy} onPress={() => translateDraft($)} />)}
+        {footerRow(drawn, <Button key="translate" label={busy ? '🌐 Translating…' : '🌐 EN'} dimColor={busy} onPress={() => translateDraft($)} />)}
       </Box>
     )
   })

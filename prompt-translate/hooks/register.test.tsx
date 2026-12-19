@@ -182,7 +182,7 @@ test('desktop: EN sits in the footer, a press translates, no line above', async 
   await Promise.all([foot.unmount(), band.unmount()])
 })
 
-test('desktop: EN in the footer is dim while a translation runs', async ($, on) => {
+test('desktop: EN in the footer is dim and says Translating while a translation runs', async ($, on) => {
   let release = () => {}
   const held = new Promise<void>(r => (release = r))
   box(on, ['Ahoj'], async () => {
@@ -191,12 +191,13 @@ test('desktop: EN in the footer is dim while a translation runs', async ($, on) 
   })
   const foot = await $.ui.mount(FOOT)
   const press = foot.press({ key: 'translate' })
-  const dim = async () => (await foot.find({ key: 'translate' }))?.props.dimColor
-  for (let i = 0; i < 50 && !(await dim()); i++);
-  expect(await dim()).toBe(true)
+  const props = async () => (await foot.find({ key: 'translate' }))?.props
+  for (let i = 0; i < 50 && !(await props())?.dimColor; i++);
+  // The desktop draws a dim button at full strength under the pointer: the label says it too
+  expect(await props()).toMatchObject({ dimColor: true, label: '🌐 Translating…' })
   release()
   await press
-  expect(await dim()).toBe(false)
+  expect(await props()).toMatchObject({ dimColor: false, label: '🌐 EN' })
   await foot.unmount()
 })
 

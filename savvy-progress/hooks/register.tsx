@@ -753,6 +753,7 @@ const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => Cl
 const cliCollect = async ($: EngineInterface): Promise<void> => {
   const at = await $.clock.now()
   for (const key of await $.store.keys()) {
+    // shortcut: a session with no start, clear or turn-on for 30 days loses its kept mode at its next clear; refresh `mode/` on each turn if that bites
     const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : key.startsWith(ROOT_PREFIX) || key.startsWith(MODE_PREFIX) ? ROOT_GC_MS : 0
     if (!ttl) continue
     const r = (await $.store.get(key)) as { at?: number } | undefined
@@ -1543,12 +1544,12 @@ async function keepCli($: EngineInterface, selfId: string, isOn: boolean): Promi
     if (isOn) await $.store.set(`${MODE_PREFIX}${selfId}`, { at: await $.clock.now() } as never)
     else await $.store.delete(`${MODE_PREFIX}${selfId}`)
   } catch {
-    // The store is out of reach: the mode holds until the next clear
+    // The store is out of reach: the next clear may find the mode as it was before this flip
   }
 }
 
-// The mode as this session left it, put back where a clear dropped the state; true when it is on.
-async function restoreCli($: EngineInterface, selfId: string): Promise<boolean> {
+// The mode as this session left it, put back where a clear dropped the state.
+async function restoreCli($: EngineInterface, selfId: string): Promise<void> {
   let isOn = await read($, cliMode)
   try {
     if (!isOn && selfId && (await $.store.get(`${MODE_PREFIX}${selfId}`))) isOn = await update($, cliMode, () => true)
@@ -1557,7 +1558,6 @@ async function restoreCli($: EngineInterface, selfId: string): Promise<boolean> 
   }
   // Also a mode an older version turned on, which the store does not hold yet
   if (isOn) await keepCli($, selfId, true)
-  return isOn
 }
 
 async function autoOpen($: EngineInterface, key: string): Promise<void> {
