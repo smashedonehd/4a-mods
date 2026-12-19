@@ -1806,6 +1806,9 @@ export const register: Register = (on, options) => {
       }
     }
 
+    // The status line follows the flag as the new session finds it
+    await $.ui.status((await read($, cliMode)) ? tr().cli.status : undefined)
+
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {

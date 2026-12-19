@@ -50,6 +50,7 @@ function session(on: On, id: string, env: Record<string, string> = {}, wasOn = f
 
 const submit = ($: Engine, e: Record<string, unknown>) =>
   ($.prompt.submit as (e: unknown) => Promise<unknown>)({ text: 'do it', wait: false, origin: typed, ...e })
+const cleared = ($: Engine) => ($.classic.SessionStart as (e: unknown) => Promise<unknown>)({ source: 'clear' })
 const cliWorkers = ($: Engine) => $.command.run({ command: 'cli-workers', args: '' } as never)
 
 test('clidot: with the flag on, a typed prompt gets the brief with the parent id, and keeps earlier context', async ($, on) => {
@@ -123,13 +124,22 @@ for (const surface of ['terminal', 'desktop'] as const) {
 }
 
 test('clidot: the flag survives the /clear hook', async ($, on) => {
-  const { flag, entered } = session(on, 'P')
+  const { flag, entered, status } = session(on, 'P')
   await $.session.start(start as never)
   await cliWorkers($)
-  await ($.classic.SessionStart as (e: unknown) => Promise<unknown>)({ source: 'clear' })
+  await cleared($)
   expect(flag.isOn).toBe(true)
+  expect(status.at(-1)).toBe('● CLI workers')
   await submit($, {})
   expect(entered[0]?.context?.length).toBe(1)
+})
+
+// The engine may hand the new session its state anew: the status line must not stay lit then
+test('clidot: a /clear that finds the flag off clears the status line', async ($, on) => {
+  const { status } = session(on, 'P')
+  await $.session.start(start as never)
+  await cleared($)
+  expect(status).toEqual([undefined])
 })
 
 test('clidot: a session start with the flag already on lights the status again', async ($, on) => {
