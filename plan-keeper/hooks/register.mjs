@@ -20,6 +20,7 @@ const TASKS_REF = { plugin: 'plan-keeper', key: 'tasks' }
 const USED_REF = { plugin: 'plan-keeper', key: 'used' }
 const UNMATCHED_REF = { plugin: 'plan-keeper', key: 'unmatched' }
 const PREFS_REF = { plugin: 'plan-keeper', key: 'prefs' }
+const STARTED_REF = { plugin: 'plan-keeper', key: 'started' }
 const PANE = 'plan-keeper'
 const UNMATCHED_MAX = 20 // completed steps that named no item, newest kept
 const BAR = 18 // the band's bar, in cells
@@ -371,16 +372,15 @@ const saveUsed = ($) => $.state.set(USED_REF, [...used]).catch(() => {})
 const saveUnmatched = ($) => $.state.set(UNMATCHED_REF, unmatched).catch(() => {})
 const saveUi = ($) => $.state.set(PREFS_REF, ui).catch(() => {})
 
-// The first SessionStart of this module load: a new process, where a resume or
-// a fork is followed by the engine putting the chat's kept plan back (adoptKept),
-// not a switch of chats inside a running process. shortcut: a plugin reload
-// makes the next switch look first, so it keeps the old chat's plan; upgrade
-// when the engine says which it is.
-let firstStart = true
-const takeFirst = () => {
-  const first = firstStart
-  firstStart = false
-  return first
+// True at the first SessionStart of a process: a resume or a fork there is
+// followed by the engine putting the chat's kept plan back (adoptKept), unlike
+// a switch of chats inside a running process. Told by a value kept WITHOUT
+// lasts: a reload keeps it, a new process and a /clear start without it, so
+// every start sets it again.
+async function takeFirst($) {
+  const was = await kept(() => $.state.get(STARTED_REF))
+  await $.state.set(STARTED_REF, true).catch(() => {})
+  return !was
 }
 
 // The engine put a kept plan back (a resume, a fork or a rewind): it is the active one
@@ -532,7 +532,12 @@ export function generatedText(steps, { cwd, session, replaces }) {
 // observe ticked the old plan with the old list before this list replaced it.
 async function maybeGenerate($, e, prev) {
   if (!Array.isArray(e.items) || ui.off) return false
-  const gen = !!plan && isGenerated(plan.path)
+  let gen = !!plan && isGenerated(plan.path)
+  // A generated plan whose file is gone (restored by a resume, say) is no plan
+  if (gen && (await readOr($, plan.path)) === null) {
+    await dropPlan($, false, { ticked: true })
+    gen = false
+  }
   if (plan && !gen) {
     // A plan with items stays the plan; one without (a plan mode plan in
     // prose) or one that cannot be read any more is replaced
@@ -1150,7 +1155,7 @@ export function register(on, options) {
 
   // A fresh chat, or one /clear emptied: the open items go in with it
   on('classic.SessionStart', { source: ['startup', 'clear'] }, async ($, e, next) => {
-    takeFirst()
+    await takeFirst($)
     const r = await next(e)
     let note = null
     try {
@@ -1167,7 +1172,7 @@ export function register(on, options) {
   // go on with another chat: its plan is not known, so none is active until it
   // writes or names one.
   on('classic.SessionStart', { source: ['resume', 'fork'] }, async ($, e, next) => {
-    const first = takeFirst()
+    const first = await takeFirst($)
     try {
       await ready($)
       await chatIds($, e)

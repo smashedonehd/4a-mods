@@ -1137,6 +1137,61 @@ test('the chat\'s id and folder are read again at each start', async () => {
   assert.match(path, /newchat9\.md$/)
 })
 
+test('a /clear names the new chat\'s plan after the cleared chat, not the one before', async () => {
+  const d = makeFs({})
+  const s = await boot(d, { sid: 'old-chat' })
+  await s.start()
+  await s.fire('classic.SessionStart', { source: 'clear', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  assert.match(d.writes[0] || '', /plans\/other-.*newchat9\.md$/)
+})
+
+test('only the engine restores the plan: another plugin\'s write or the module\'s own changes nothing', async () => {
+  const s = await boot(small())
+  await s.start()
+  await s.fire('state.set', { plugin: 'plan-keeper', key: 'plan', value: null }, {}, { plugin: 'plan-keeper', tier: 'user' })
+  assert.match(flat(await s.band()), /0\/3/)
+})
+
+test('a restored plan replaces the active one, a null restore lets it go, and the band follows', async () => {
+  const d = makeFs({ [PLANS + '/s.md']: SMALL, [PLANS + '/t.md']: '- [ ] Only\n', [CWD + '/src/x.js']: '' })
+  const s = await boot(d)
+  await s.start()
+  await s.band()
+  await s.restore('plan', { path: PLANS + '/t.md', why: 'named' })
+  assert.match(flat(await s.band()), /0\/1/)
+  await s.restore('plan', null)
+  assert.equal(await s.band(), null)
+})
+
+test('a reload keeps the chat: a switch to another chat after it leaves no plan active', async () => {
+  const disk = small()
+  const state = new Map()
+  const s = await boot(disk, { state })
+  await s.start()
+  assert.match(s.state.get('plan').path, /s\.md$/)
+  const again = await boot(disk, { state })
+  await again.start('resume')
+  assert.equal(again.state.get('plan'), null)
+  assert.match(flat(await again.pane()), /No plan is active in this chat/)
+  // The marker is not kept with the transcript: a new process must start without it
+  assert.ok(s.sets.some((x) => x.key === 'started' && !x.opts), 'started is written without lasts')
+})
+
+test('a restored generated plan whose file is gone does not block the next plan', async () => {
+  const state = new Map()
+  const first = makeFs({})
+  const s = await boot(first, { state })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  const gone = s.state.get('plan').path
+  const empty = makeFs({})
+  const t = await boot(empty, { state })
+  await t.call(UP, { items: items('X one', 'Y two', 'Z three'), scope: 'first_task' })
+  const path = genPath(empty)
+  assert.ok(path && k(path) !== k(gone), 'a new plan is written')
+  assert.equal(t.state.get('plan').path, path)
+})
+
 // ---- plans written from the task list
 
 const { djb2, slugOf, planRowSvg } = await import('../hooks/register.mjs?helpers')
