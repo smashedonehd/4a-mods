@@ -44,7 +44,7 @@ for (const [loaded, stacked] of [
       return <Box flexDirection="column">{e.props.rows.map(r => r.tree)}</Box>
     })
     const rows = loaded?.map(plugin => ({ plugin, tree: { type: 'Text', children: [plugin] } }))
-    const ui = await $.ui.mount({ plugin: 'savvy-progress', surface: 'desktop', component: 'AbovePromptList', props: { ...BAND.props, rows } as never })
+    const ui = await $.ui.mount({ plugin: 'savvy-progress', surface: 'desktop', component: 'AbovePromptList', props: { ...(BAND.props as object), rows } as never })
     expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toEqual(stacked)
     await ui.unmount()
   })
