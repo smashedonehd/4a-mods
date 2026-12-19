@@ -72,3 +72,9 @@ test('parse: a long text, prompt or REPL script is shortened too', () => {
   ].map(l => `${JSON.stringify(l)}\n`).join('')
   expect(parseChunk('', chunk, new Set()).rows.map(r => r.text.length)).toEqual([4002, 4002, 4002, 4002])
 })
+
+test('parse: a cut never splits an emoji', () => {
+  const text = `${'x'.repeat(3999)}😀 and on`
+  const [row] = parseChunk('', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`, new Set()).rows
+  expect(row.text).toBe(`${'x'.repeat(3999)} …`)
+})

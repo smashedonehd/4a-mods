@@ -14,6 +14,9 @@ const ROWS_MAX = 2_000
 // its base64 answer is exactly 4 MiB, the most fs.read answers
 const READ_MAX = 3 << 20
 
+// savvy-progress's CLI workers, copied only when they change: its `agents` is rewritten
+// every second, and a pane that read it would redraw all its rows as often
+const workers = atom({ plugin: 'cli-agents', key: 'workers' } as const, [])
 const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
 const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
 const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
@@ -51,7 +54,7 @@ const findPath = async ($: EngineInterface, id: string): Promise<string> => {
   const root = `${await configDir($)}/projects`
   const dirs = (await $.fs.list(root).catch(() => [])).filter(d => d.kind !== 'file')
   const candidates = dirs.map(d => `${root}/${d.name}/${id}.jsonl`)
-  const found = await Promise.all(candidates.map(p => $.fs.exists(p)))
+  const found = await Promise.all(candidates.map(p => $.fs.exists(p).catch(() => false)))
   const p = candidates[found.indexOf(true)]
   if (p) paths.set(id, p)
   else misses.set(id, now)
@@ -117,7 +120,16 @@ const select = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
   await update($, sent, () => '')
 }
-const openPane = ($: EngineInterface) => $.ui.open({ id: PANE, title: 'CLI agents' })
+const syncWorkers = async ($: EngineInterface): Promise<Worker[]> => {
+  const [list, old] = await Promise.all([listWorkers($), read($, workers)])
+  if (JSON.stringify(old) !== JSON.stringify(list)) await update($, workers, () => list)
+  return list
+}
+// the list is copied only while the pane is open, so it is brought up to date first
+const openPane = async ($: EngineInterface) => {
+  await syncWorkers($)
+  await $.ui.open({ id: PANE, title: 'CLI agents' })
+}
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await select($, id)
   await openPane($)
@@ -138,7 +150,7 @@ export const register: Register = on => {
           if (view.value?.id) await showWorker($, view.value.id)
         }
         if (!(await $.ui.panes()).some(p => p.id === PANE)) return
-        const [list, sel] = await Promise.all([listWorkers($), read($, selected)])
+        const [list, sel] = await Promise.all([syncWorkers($), read($, selected)])
         const pick = pickOf(list, sel)
         if (pick) await pull($, pick)
       })()
@@ -168,8 +180,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Code, Markdown } = $.ui.resolve(e)
-    // read while drawing, so the pane redraws when savvy-progress's list changes
-    const list = await listWorkers($)
+    const list = await read($, workers)
     const pick = pickOf(list, await read($, selected))
     const shown = list.find(w => w.id === pick)
     const drawn = follow?.id === pick ? await read($, rows) : []

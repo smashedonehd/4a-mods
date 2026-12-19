@@ -20,6 +20,7 @@ export type Row = {
 declare module 'claude-code' {
   interface PluginState {
     'cli-agents': {
+      workers: Worker[]
       /** The worker shown, by session id; '' for the first one. */
       selected: string
       /** The shown worker's rows, the newest that the pane draws (DRAW_MAX, ROWS_MAX). */

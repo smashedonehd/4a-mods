@@ -21,9 +21,9 @@ const base64 = (u: Uint8Array) => {
 }
 
 // The engine beneath: savvy-progress's agents and cliView, the projects folder, sends
-function world(on: On, agents: unknown[], start = `${transcript}\n`) {
+function world(on: On, agents: unknown[], start = `${transcript}\n`, env: Record<string, string> = { USERPROFILE: 'C:\\Users\\me' }) {
   const clock = mock.clock(on, { now: T0 })
-  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  mock.env(on, env)
   const state = new Map<string, { value: unknown; version: number }>([['savvy-progress/agents', { value: agents, version: 1 }]])
   on('state.get', (_$, e) => ({ value: state.get(`${e.plugin}/${e.key}`) ?? { value: undefined, version: 0 } }) as never)
   on('state.set', (_$, e) => {
@@ -258,4 +258,13 @@ test("a Transcript press opens the pane once; later ticks leave it as the person
   // A later tick does not show the worker again, which would wipe the note
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await after.find({ text: /Sent to Other worker/ })).toBeDefined()
+})
+
+test('pane: CLAUDE_CONFIG_DIR is where the transcripts are looked for', async ($, on) => {
+  const { clock, calls, state } = world(on, [run], undefined, { USERPROFILE: 'C:\\Users\\other', CLAUDE_CONFIG_DIR: 'C:\\Users\\me\\.claude\\' })
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(2000)
+  expect(calls.find(c => c.startsWith('list'))?.replace(/\\+/g, '/'), 'the projects folder under it').toContain('C:/Users/me/.claude/projects')
+  expect(drawn(state)).toContain('List the folder.')
 })
