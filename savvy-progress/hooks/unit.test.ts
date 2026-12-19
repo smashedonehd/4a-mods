@@ -161,6 +161,16 @@ test('unit: a marked list with no run yet goes at that turn end', async ($, on) 
   expect(await count($)).toBe('0/1')
 })
 
+test('unit: tasks sent again take a finished back, so a list with no run yet waits again', async ($, on) => {
+  session(on)
+  await plan($, 3)
+  await progress($, { finished: true })
+  await plan($, 3)
+  await turnEnd($)
+  await spawn($, '1')
+  expect(await count($)).toBe('0/3')
+})
+
 test('unit: a plan shown before approval outlives that turn and counts its first run', async ($, on) => {
   const clock = session(on)
   await spawn($, 'old', 'Old run')
