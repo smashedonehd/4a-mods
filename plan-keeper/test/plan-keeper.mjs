@@ -1426,10 +1426,10 @@ test('under a busy savvy-progress band the plan row keeps its bar and is not dim
   const state = new Map()
   const s = await boot(disk, { state })
   await s.call(UP, { items: items('Read the code', 'Write the fix', 'Run the tests') })
-  const alone = flat(await s.band())
+  const alone = JSON.stringify(await s.band())
   state.set('flow', { title: 'x', total: 2, done: 0, isFinished: false })
   state.set('agents', [{ status: 'running' }])
-  assert.equal(flat(await s.band()), alone)
+  assert.equal(JSON.stringify(await s.band()), alone)
   assert.ok(alone.includes('━'))
   const desk = await s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
   assert.doesNotMatch(desk.props.children.find((c) => c.type === 'Svg').props.source, /opacity="0\.6"/)
@@ -2134,6 +2134,49 @@ for (const [path, run] of [
 const desk = (s) => s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
 const svgOf = (tree) => tree.props.children.find((c) => c.type === 'Svg').props
 
+test('/plan-keeper on clears a stop also when the engine has put a plan back', async () => {
+  const { s } = await planned3()
+  const was = s.state.get('plan')
+  await s.cmd('off')
+  await s.restore('plan', was)
+  assert.equal(await s.band(), null)
+  assert.match(await s.cmd('on'), /tracks .*s\.md/)
+  assert.ok(await s.band())
+  assert.ok(await denied(s))
+})
+
+test('another plan the engine puts back is reminded of; the same one is not', async () => {
+  const { s, disk } = await planned3()
+  assert.ok(await denied(s))
+  assert.equal(await denied(s), undefined)
+  await s.restore('plan', s.state.get('plan'))
+  assert.equal(await denied(s), undefined)
+  await disk.fs.write(CWD + '/docs/plans/n.md', '- [ ] z\n')
+  await s.restore('plan', { path: CWD + '/docs/plans/n.md', why: 'written' })
+  assert.match(await denied(s), /n\.md has 1 of 1/)
+})
+
+test('a new list after a finished one went is not named by the old intro', async () => {
+  for (const scope of [undefined, 'first_task']) {
+    const s = await boot(makeFs({}))
+    await s.call(UP, { items: items('One', 'Two'), intro: 'VAT rounding' })
+    await s.call(UP, { done: [1, 2] })
+    await s.prompt('Look at the staging server')
+    await s.call(UP, { items: items('Three', 'Four'), ...(scope && { scope }) })
+    assert.match(flat(await s.band()), /▣ Look at the staging server━/, String(scope))
+  }
+})
+
+test('on the narrowest row the pill drops its unit and stays inside the bar', () => {
+  const row = { name: 'x'.repeat(40), done: 10, total: 12, next: '', state: 'run' }
+  const svg = planRowSvg(row, 180)
+  const barW = Number(svg.match(/<clipPath id="pk"><rect x="0" y="0" width="(\d+)"/)[1])
+  const [, x, w] = svg.match(/<rect x="(\d+)" width="(\d+)" height="16"/)
+  assert.ok(Number(x) + Number(w) <= barW, `${x}+${w} > ${barW}`)
+  assert.match(svg, />10\/12</)
+  assert.match(planRowSvg(row, 400), />10\/12 tasks</)
+})
+
 test('a list of one step gets a row of its own, and writes no file and no plan', async () => {
   const disk = makeFs({})
   const s = await boot(disk)
@@ -2144,6 +2187,7 @@ test('a list of one step gets a row of its own, and writes no file and no plan',
   assert.deepEqual(disk.writes, [])
   assert.ok(!s.state.get('plan'))
   assert.ok(!s.sets.some((x) => x.key === 'plan'), 'nothing for Cache Keeper')
+  assert.match(flat(await s.pane()), /No plan is active/, 'nor in memory')
   // Above what lies below, and the engine's placeholder is never nested
   const over = (below) => s.render({ component: 'AbovePrompt', surface: 'terminal', props: {} }, below)
   assert.match(flat(await over({ type: 'Text', props: { children: 'below' } })), /0\/1 tasks[^]*below\n$/)

@@ -409,7 +409,10 @@ async function takeFirst($) {
 // The engine put a kept plan back (a resume, a fork or a rewind): it is the active one
 async function adoptKept($, value) {
   await ready($)
+  const was = plan ? key(plan.path) : ''
   plan = value && value.path ? { path: slash(value.path), why: String(value.why || 'folder') } : null
+  // Another plan becomes active: reminded of anew
+  if (plan && key(plan.path) !== was) armed = true
   choices = null
   await refresh($)
 }
@@ -1058,8 +1061,11 @@ export function planRowSvg({ name, done, total, next, state }, W) {
   for (let c = cols; c < Math.floor(runW / ROW_CELL); c++) {
     for (let r = 0; r < ROW_ROWS; r++) if (noise(c + 7, r + 3) < 0.2) faint.push(`<rect x="${c * ROW_CELL + 1}" y="${r * ROW_CELL + 1}" width="1.7" height="1.7"/>`)
   }
-  const pill = state === 'done' ? 'done' : state === 'stuck' ? `${total - done} open` : `${done}/${total} tasks`
-  const pillW = Math.round(18 + pill.length * 6.6)
+  const widthOf = (s) => Math.round(18 + s.length * 6.6)
+  // A narrow bar drops the unit, so the pill does not run over the percent
+  const counted = `${done}/${total} tasks`
+  const pill = state === 'done' ? 'done' : state === 'stuck' ? `${total - done} open` : widthOf(counted) > barW ? `${done}/${total}` : counted
+  const pillW = widthOf(pill)
   const pillX = Math.max(0, Math.min(barW - pillW, fillW - pillW))
   // What is next, in the bar's empty part after the pill
   const nextX = pillX + pillW + 8
@@ -1260,6 +1266,8 @@ async function command($, args) {
   if (word === 'on') {
     // A plan already tracked stays: on only starts what off stopped
     const offer = plan ? '' : await trackAgain($)
+    // Also with a plan set: a rewind puts one back while tracking is stopped
+    ui = { ...ui, off: false }
     await setHidden($, false)
     if (plan) return `Plan Keeper tracks ${plan.path}.`
     return 'Plan Keeper is on. ' + (offer || 'No plan of this folder has open items: name one with /plan-keeper <path>.')
@@ -1452,7 +1460,8 @@ export function register(on, options) {
         await noteGoal($, e.text)
         // A finished list's row goes now, as a finished plan does
         if (!SLASH.test(String(e.text || '')) && listDone() && !ui.listGone) {
-          ui = { ...ui, listGone: true }
+          // Its intro goes with it: the next list is not named by it
+          ui = { ...ui, listGone: true, intro: '' }
           await saveUi($)
           redraw($)
         }
