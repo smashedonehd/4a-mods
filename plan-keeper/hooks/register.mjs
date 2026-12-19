@@ -45,6 +45,7 @@ const S = { home: '', cwd: '', sid: '', ready: null }
 // Mirrored in $.state, kept across a reload.
 let plan = null
 let tasks = []
+let wrapped = false // a wrap-up ran in this turn: it said how the turn ended
 let used = new Set()
 // Completed steps that named no item of the plan, or more than one
 let unmatched = []
@@ -501,9 +502,10 @@ const completed = () => tasks.filter((x) => x.status === 'completed').map((x) =>
 const toTasks = (list, status0) => list.map((x) => ({ text: String((x && x.content) || ''), status: String((x && x.status) || status0) }))
 
 // The desktop app's update_plan: a whole list, or a step finished or started.
-// The list given stays as it was: the new one is returned.
+// The list given stays as it was: the new one is returned. Its steps are
+// marked app: the app, not the model, checks its last step off (lastRunning).
 function applyPlanUpdate(list, e) {
-  const out = Array.isArray(e.items) ? toTasks(e.items, 'pending') : list.map((x) => ({ ...x }))
+  const out = Array.isArray(e.items) ? toTasks(e.items, 'pending').map((x) => ({ ...x, app: true })) : list.map((x) => ({ ...x }))
   for (const n of [].concat(e.done || [])) if (out[n - 1]) out[n - 1].status = 'completed'
   if (e.advance) {
     const at = out.findIndex((x) => x.status === 'in_progress')
@@ -843,6 +845,11 @@ async function observe($, e, result) {
   } else if (t === PLAN_TOOL) {
     // A whole new list replaces the old one: what the old one completed ticks first
     if (Array.isArray(e.items)) {
+      // The old list's last step, its only one open, was done: the model went on
+      // to new work. Unless the new list carries it on unfinished.
+      const x = lastRunning()
+      const carries = (n) => norm((n && n.content) || '') === norm(x.text) && (n && n.status) !== 'completed'
+      if (x && tasks.every((k) => k === x || k.status === 'completed') && !e.items.some(carries)) x.status = 'completed'
       await tick($)
       // Without its own, the last stays, unless it is a new task or the last list's row is gone
       intro = String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro))
@@ -851,6 +858,7 @@ async function observe($, e, result) {
   }
   else if (t === WRAP_TOOL) {
     // The wrap-up checks the running step off, unless the turn stops on a question
+    wrapped = true
     if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
   const changed = JSON.stringify(tasks) !== before
@@ -863,6 +871,37 @@ async function observe($, e, result) {
   await saveTasks($)
   if (t === WRAP_TOOL) await tick($)
   else if (!(t === PLAN_TOOL && (await maybeGenerate($, e, prev)))) await refresh($)
+}
+
+// update_plan's one step in progress, with no pending one after it: the model
+// leaves it running, and the app checks it off when the turn ends normally,
+// which a session without the wrap-up tool never tells
+function lastRunning() {
+  const run = tasks.filter((x) => x.status === 'in_progress')
+  const x = run.length === 1 && run[0].app && run[0]
+  return x && !tasks.slice(tasks.indexOf(x) + 1).some((k) => k.status === 'pending') ? x : null
+}
+
+// A turn often ends while a background agent works on, and the step waits for it
+async function busy($) {
+  try {
+    return (await $.agent.list()).some((a) => ['pending', 'running', 'waiting'].includes(a.status))
+  } catch {
+    return true // no word on the agents: the step stays open
+  }
+}
+
+// A main turn's end checks lastRunning off, as the app does: not after a
+// wrap-up, which said itself, nor on an interrupt, a refusal or an API error
+async function finishTurn($, e) {
+  const said = wrapped
+  wrapped = false
+  await ready($)
+  const x = !said && e.reason === 'answer' && lastRunning()
+  if (!x || (await busy($))) return
+  x.status = 'completed'
+  armed = true
+  await saveTasks($)
 }
 
 // Ticks the items the newly completed steps name; writes only when one changes
@@ -1515,6 +1554,7 @@ export function register(on, options) {
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     if (!e.agentId) {
+      await finishTurn($, e).catch(() => {})
       await tick($).catch(() => {})
       // What the turn did to the plan file outside the task list is drawn too
       await refresh($).catch(() => {})
