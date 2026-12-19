@@ -44,6 +44,8 @@ const MAX_AFTER = 20
 const MAX_TITLE = 120
 // Violet is Savvy's colour; Plan Keeper's row above is blue
 const ACCENT = '#8f8cf4'
+// The lit >_ badge sits on a dark chip, where ACCENT is too dark to read
+const BADGE_ON = '#d4d2ff'
 // Top to bottom above the prompt; every other mod's row comes after these
 const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
 // The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
@@ -2003,7 +2005,7 @@ export const register: Register = (on, options) => {
       <Box key="controls" flexDirection="row" gap={1}>
         {toggleCompact}
         <Button key="cli" label={isCli ? s.cli.on : s.cli.off} plain dimColor={!isCli} onPress={() => flipCli($, selfId)}>
-          <Text color={isCli ? ACCENT : undefined} bold={isCli} dimColor={!isCli}>
+          <Text color={isCli ? BADGE_ON : undefined} bold={isCli} dimColor={!isCli}>
             {'>_'}
           </Text>
         </Button>
@@ -2195,7 +2197,7 @@ export const register: Register = (on, options) => {
         {footerRow(
           drawn,
           <Button key="cli" label={isOn ? tr().cli.on : tr().cli.off} dimColor={!isOn} onPress={() => flipCli($, selfId)}>
-            <Text color={isOn ? ACCENT : undefined} bold={isOn} dimColor={!isOn}>
+            <Text color={isOn ? BADGE_ON : undefined} bold={isOn} dimColor={!isOn}>
               {'>_'}
             </Text>
           </Button>,
