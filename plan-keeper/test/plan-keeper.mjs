@@ -2042,6 +2042,27 @@ test('the removals are saved again on every clear', async () => {
   assert.match(disk.text(path), BACK)
 })
 
+test('an item dropped again is told again', async () => {
+  const { s } = await dropped()
+  await s.call(UP, { items: items('Verify the fix'), scope: 'continuation' })
+  await s.start('clear') // silent, marked told
+  await s.call(UP, { items: items('Verify the fix', 'More'), scope: 'continuation' })
+  await s.call(UP, { items: [{ content: 'More', status: 'completed' }], scope: 'continuation' })
+  assert.match((await s.batch()) || '', /"Verify the fix"/)
+})
+test('the record is held against its own plan, not the active one', async () => {
+  const { s, path } = await dropped()
+  await s.call(UP, { items: items('Verify the fix'), scope: 'continuation' })
+  await s.call(UP, { items: items('One', 'Two', 'Three'), scope: 'new_task' })
+  assert.notEqual(s.state.get('plan').path, path)
+  assert.doesNotMatch((await s.start('clear')) || '', /removed from the plan/)
+})
+test('a removal whose plan cannot be read is told', async () => {
+  const { s, disk } = await dropped()
+  disk.fs.read = async () => { throw new Error('gone') }
+  assert.match((await s.batch()) || '', /"Verify the fix"/)
+})
+
 // ---- a step that names no single item
 
 const TWINS = '# P\n\n- [ ] Write docs\n- [ ] Write docs\n- [ ] Ship\n'
