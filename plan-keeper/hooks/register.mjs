@@ -32,8 +32,6 @@ const PANE_BAR = 8
 const PANE_OPEN = 6 // open items listed under one section of the pane
 const GEN_MIN = 3 // a task list of at least this many steps gets a plan written for it
 const GEN_ROOT = '.claude/mods-data/plan-keeper/plans' // under the home folder, one folder per working folder
-const SAVVY_FLOW_REF = { plugin: 'savvy-progress', key: 'flow' }
-const SAVVY_AGENTS_REF = { plugin: 'savvy-progress', key: 'agents' }
 
 // This session: its home, folder and id, read once
 const S = { home: '', cwd: '', sid: '', ready: null }
@@ -961,7 +959,7 @@ function fitText(s, size, maxW) {
   return out ? out + '…' : ''
 }
 
-export function planRowSvg({ name, done, total, next, state }, W, dim = false) {
+export function planRowSvg({ name, done, total, next, state }, W) {
   const color = ROW_HUE[state] || ROW_HUE.run
   const title = fitText(name, 13, Math.max(60, W * 0.32))
   const barX = Math.round(16 + textWidth(title, 13) + 12)
@@ -995,7 +993,7 @@ export function planRowSvg({ name, done, total, next, state }, W, dim = false) {
     if (x > fillW + 4 && !(x > nextX - 6 && x < nextEnd)) ticks.push(`<rect x="${x}" y="${ROW_BAR_H / 2 - 4}" width="1.5" height="8" rx="0.75"/>`)
   }
   const percent = `${Math.round(ratio * 100)}%`
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${ROW_H}" viewBox="0 0 ${W} ${ROW_H}"${dim ? ' opacity="0.6"' : ''}>
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${ROW_H}" viewBox="0 0 ${W} ${ROW_H}">
 <style>
 .t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}
 @media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}}
@@ -1025,14 +1023,14 @@ ${nextText ? `<text class="m" x="${nextX}" y="${ROW_BAR_H / 2 + 4}" font-family=
 // The last row drawn: a draw with nothing changed reuses its markup
 let lastRow = { key: '', svg: '' }
 
-function drawDeskRow($, els, e, dim) {
+function drawDeskRow($, els, e) {
   const { Box, Button, Svg } = els
   const { done, state } = rowState()
   // About 8 CSS px per reported column, less the two buttons and their gaps
   const W = Math.max(180, Math.min(1600, ((e.props && e.props.bodyColumns) || 100) * 8 - 110))
   const row = { name: planName(), done, total: view.total, next: view.next, state }
-  const key = JSON.stringify([row, W, dim])
-  if (lastRow.key !== key) lastRow = { key, svg: planRowSvg(row, W, dim) }
+  const key = JSON.stringify([row, W])
+  if (lastRow.key !== key) lastRow = { key, svg: planRowSvg(row, W) }
   return Box({
     flexDirection: 'row',
     alignItems: 'center',
@@ -1044,20 +1042,10 @@ function drawDeskRow($, els, e, dim) {
   })
 }
 
-// Whether savvy-progress draws its band now: a flow it was told of and that is
-// not finished, or a subagent at work. Its bar shows the progress then, so the
-// plan's row goes under it without a bar of its own.
-async function savvyBusy($) {
-  // savvy-progress's own values: undefined without it, then the band is as alone
-  const [flow, agents] = await Promise.all([kept(() => $.state.get(SAVVY_FLOW_REF)), kept(() => $.state.get(SAVVY_AGENTS_REF))])
-  if (flow && typeof flow === 'object' && !flow.isFinished && Number(flow.total) > 0) return true
-  return Array.isArray(agents) && agents.some((a) => a && a.status === 'running')
-}
-
 // One row: the plan, its bar and count, then what is next, that the task list
-// ended short, or that the plan is complete. Compact under savvy-progress's
-// band: no bar, dimmed, the plan's name shortened.
-function drawBand($, els, compact = false) {
+// ended short, or that the plan is complete. Never dimmed or shortened for what
+// savvy-progress draws below it.
+function drawBand($, els) {
   const { Box, Text, Button } = els
   const { done, state } = rowState()
   const tail =
@@ -1071,18 +1059,12 @@ function drawBand($, els, compact = false) {
     flexDirection: 'row',
     columnGap: 2,
     flexShrink: 1,
-    children: compact
-      ? [
-          Text({ key: 'name', dimColor: true, wrap: 'truncate-end', children: [mark, 'plan ', clip(planName(), 28)] }),
-          Text({ key: 'count', dimColor: true, children: [`${done}/${view.total}`] }),
-          Box({ key: 'tail', flexShrink: 1, children: [tail] }),
-        ]
-      : [
-          Text({ key: 'name', bold: true, wrap: 'truncate-end', children: [mark, clip(planName(), 44)] }),
-          Box({ key: 'bar', flexShrink: 0, children: [bar(Text, done, view.total, BAR)] }),
-          Text({ key: 'count', children: [`${done}/${view.total}`] }),
-          Box({ key: 'tail', flexShrink: 1, children: [tail] }),
-        ],
+    children: [
+      Text({ key: 'name', bold: true, wrap: 'truncate-end', children: [mark, clip(planName(), 44)] }),
+      Box({ key: 'bar', flexShrink: 0, children: [bar(Text, done, view.total, BAR)] }),
+      Text({ key: 'count', children: [`${done}/${view.total}`] }),
+      Box({ key: 'tail', flexShrink: 1, children: [tail] }),
+    ],
   })
   const right = Box({
     flexDirection: 'row',
@@ -1238,10 +1220,9 @@ export function register(on, options) {
       // Read here without asking for another draw: this is one
       if (view === null) await load($)
       if (!view || !view.total) return drawn
-      const busy = await savvyBusy($)
       const els = $.ui.resolve(e)
       // The terminal's element table may hold an Svg that draws nothing: test the surface too
-      const mine = e.surface !== 'terminal' && els.Svg ? drawDeskRow($, els, e, busy) : drawBand($, els, busy)
+      const mine = e.surface !== 'terminal' && els.Svg ? drawDeskRow($, els, e) : drawBand($, els)
       return below ? els.Box({ flexDirection: 'column', children: [mine, below] }) : mine
     } catch {
       return drawn
