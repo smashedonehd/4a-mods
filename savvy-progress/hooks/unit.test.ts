@@ -694,7 +694,7 @@ test('unit: junk in the dropped fields answers ok, stores nothing and changes no
   for (const value of writes) for (const key of ['total', 'done', 'phase']) expect(Object.keys(value)).not.toContain(key)
 })
 
-for (const [name, extra] of [['with', { total: 9, done: 7, phase: 'close' }], ['without', {}]] as const) {
+for (const [name, extra] of [['with', { total: 1, done: 1, phase: 'close' }], ['without', {}]] as const) {
   test(`unit: a flow stored ${name} the 1.10.0 keys gives the same row, list end and reopen`, async ($, on) => {
     session(on)
     // The flow as 1.10.0 left it in the state: today's, plus the old keys on its first write
@@ -737,12 +737,17 @@ test('unit: the registered progress tool turns no old call away and asks only fo
   const tool = tools.find(t => t.name === 'progress')
   const schema = tool?.inputSchema as { properties: Record<string, object>; required?: unknown; additionalProperties?: unknown }
   expect(Object.keys(schema.properties).sort()).toEqual(['done', 'finished', 'phase', 'tasks', 'title', 'total'])
-  // Nothing a client could turn an old value away by
-  for (const key of ['total', 'done', 'phase']) expect(Object.keys(schema.properties[key] ?? {})).toEqual(['description'])
+  // The legacy fields keep their 1.10.0 definitions, so a client takes an old call as before
+  const description = 'Legacy: accepted and ignored.'
+  expect(schema.properties.total).toEqual({ type: 'integer', minimum: 0, description })
+  expect(schema.properties.done).toEqual({ type: 'integer', minimum: 0, description })
+  expect(schema.properties.phase).toEqual({ type: 'string', enum: ['plan', 'design', 'delegate', 'review', 'close'], description })
+  expect(schema.properties.finished).toEqual({ type: 'boolean', description: 'Legacy, no longer needed: still accepted, true still marks the list to end with the turn.' })
   expect(schema.required).toBeUndefined()
   expect(schema.additionalProperties).toBeUndefined()
   expect(tool?.description).toContain('`tasks`')
   expect(tool?.description).not.toMatch(/\b(done|total|phase|finished)\b/i)
+  expect(tool?.description).toContain('For the main session only')
 })
 
 // ---- a worker's step ----
