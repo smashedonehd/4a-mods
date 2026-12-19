@@ -1545,7 +1545,7 @@ export const register: Register = (on, options) => {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short name of the overall task, a few words.' },
-          // Old callers still send these. No type or bounds, so no client turns their call away
+          // Old callers still send these: the 1.10.0 definitions, so a client takes their call as before
           total: { type: 'integer', minimum: 0, description: 'Legacy: accepted and ignored.' },
           done: { type: 'integer', minimum: 0, description: 'Legacy: accepted and ignored.' },
           phase: { type: 'string', enum: ['plan', 'design', 'delegate', 'review', 'close'], description: 'Legacy: accepted and ignored.' },
