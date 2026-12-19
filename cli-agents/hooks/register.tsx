@@ -21,7 +21,12 @@ const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 type Follow = { id: string; path: string; offset: number; rest: string; skip: Set<string>; rows: Row[] }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
+// When a transcript was last looked for in vain; it is looked for again after MISS_MS.
+const misses = new Map<string, number>()
+const MISS_MS = 10_000
 let viewVersion = -1
+// A tick still reading; the next one skips, so two never read the same bytes.
+let busy = false
 
 const GLYPH: Record<WorkerStatus, string> = { running: '●', done: '✓', failed: '✕' }
 
@@ -29,15 +34,18 @@ const GLYPH: Record<WorkerStatus, string> = { running: '●', done: '✓', faile
 const findPath = async ($: EngineInterface, id: string): Promise<string> => {
   const known = paths.get(id)
   if (known) return known
+  if (Date.now() - (misses.get(id) ?? -Infinity) < MISS_MS) return ''
   const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/')
   const root = `${home}/.claude/projects`
   for (const dir of await $.fs.list(root).catch(() => [])) {
+    if (dir.kind === 'file') continue
     const p = `${root}/${dir.name}/${id}.jsonl`
     if (await $.fs.exists(p)) {
       paths.set(id, p)
       return p
     }
   }
+  misses.set(id, Date.now())
   return ''
 }
 
@@ -62,16 +70,23 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [] })
   if (size === f.offset) return
   const length = Math.min(READ_MAX, size - f.offset)
-  // shortcut: a capped read can cut a character (U+FFFD in that one line); only a
-  // backlog over READ_MAX hits it. Read bytes and decode them if that ever shows.
   const text = (await $.fs.read(f.path, { offset: f.offset, length })) as string
-  f.offset += length
-  const parsed = parseChunk(f.rest, text, f.skip)
+  // Only whole lines are taken, so a read that ends mid-line or mid-character takes
+  // nothing of that line; it comes whole with the next tick.
+  const end = text.lastIndexOf('\n') + 1
+  // shortcut: a single line over READ_MAX is taken in pieces and can cut a character there.
+  const whole = end > 0 ? text.slice(0, end) : length === READ_MAX ? text : ''
+  if (!whole) return
+  f.offset += end > 0 ? new TextEncoder().encode(whole).length : length
+  const parsed = parseChunk(f.rest, whole, f.skip)
   f.rest = parsed.rest
   if (!parsed.rows.length) return
   f.rows = [...f.rows, ...parsed.rows].slice(-ROWS_MAX)
   if (follow === f) await update($, rows, () => f.rows)
 }
+
+// The picked worker while savvy-progress still lists it, else the newest one
+const pickOf = (list: Worker[], sel: string): string => (list.some(w => w.id === sel) ? sel : list[0]?.id ?? '')
 
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
@@ -83,6 +98,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cli-agents', description: "Show a CLI worker's transcript, Code Mode steps included, and message it" })
     $.clock.every(1000, () => {
+      if (busy) return
+      busy = true
       void (async () => {
         const list = await listWorkers($)
         const old = await read($, workers)
@@ -90,14 +107,18 @@ export const register: Register = on => {
         // A Transcript press in savvy-progress the hook below did not see
         const view = await $.state.get(savvyView)
         if (viewVersion < 0) viewVersion = view.version
-        else if (view.version !== viewVersion) {
+        else if (view.version > viewVersion) {
           viewVersion = view.version
           if (view.value?.id) await showWorker($, view.value.id)
         }
         const open = (await $.ui.panes()).some(p => p.id === PANE)
-        const pick = (await read($, selected)) || list[0]?.id || ''
+        const pick = pickOf(list, await read($, selected))
         if (open && pick) await pull($, pick)
-      })().catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
+      })()
+        .catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
+        .finally(() => {
+          busy = false
+        })
     })
     return next(e)
   })
@@ -121,7 +142,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Code, Markdown } = $.ui.resolve(e)
     const list = await read($, workers)
-    const pick = (await read($, selected)) || list[0]?.id || ''
+    const pick = pickOf(list, await read($, selected))
     const shown = list.find(w => w.id === pick)
     const drawn = follow?.id === pick ? await read($, rows) : []
     const note = await read($, sent)
@@ -134,14 +155,18 @@ export const register: Register = on => {
       )
     }
     const firstPrompt = drawn.findIndex(r => r.kind === 'prompt')
+    const choose = async (id: string) => {
+      await update($, selected, () => id)
+      await update($, sent, () => '')
+    }
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" flexWrap="wrap" gap={1}>
           {list.map(w => (
             w.id === pick ? (
-              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} onPress={() => update($, selected, () => w.id)} />
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} onPress={() => choose(w.id)} />
             ) : (
-              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} plain onPress={() => update($, selected, () => w.id)} />
+              <Button key={`w-${w.id}`} label={`${GLYPH[w.status]} ${w.title}`} plain onPress={() => choose(w.id)} />
             )
           ))}
         </Box>
@@ -180,7 +205,7 @@ export const register: Register = on => {
               if (!text.trim()) return
               try {
                 const r = await $.session.send({ to: { sessionId: shown.id }, text })
-                await update($, sent, () => ('isDelivered' in r && r.isDelivered ? `Sent to ${shown.title}.` : `Not delivered: ${JSON.stringify(r)}`))
+                await update($, sent, () => ('isDelivered' in r && r.isDelivered ? `Sent to ${shown.title}.` : `Not delivered: ${'reason' in r ? r.reason : 'no reason given'}`))
               } catch (err) {
                 await update($, sent, () => `Not sent: ${String(err)}`)
               }

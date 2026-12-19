@@ -1904,7 +1904,7 @@ export const register: Register = (on, options) => {
       ) : null
     const cliRows = (rows: AgentRun[]) => rows.filter(a => a.id.startsWith('cli:')).length
     const isEmpty = list.length === 0 && planned.length === 0
-    const summary =`≈${fmtCost(t.cost)}, ${fmtTokens(t.tokens)} ${s.tokensWord}, ${fmtTime(t.time)}`
+    const summary = `≈${fmtCost(t.cost)}, ${fmtTokens(t.tokens)} ${s.tokensWord}, ${fmtTime(t.time)}`
 
     if (e.surface === 'desktop' && 'Svg' in ui) {
       const { Svg } = ui

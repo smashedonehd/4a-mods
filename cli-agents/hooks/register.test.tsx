@@ -15,7 +15,7 @@ const transcript = [
   .join('\n')
 
 // The engine beneath: savvy-progress's agents and cliView, the projects folder, sends
-function world(on: On, agents: unknown[]) {
+function world(on: On, agents: unknown[], start = `${transcript}\n`) {
   const clock = mock.clock(on, { now: T0 })
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   const state = new Map<string, { value: unknown; version: number }>([['savvy-progress/agents', { value: agents, version: 1 }]])
@@ -29,8 +29,15 @@ function world(on: On, agents: unknown[]) {
   const calls: string[] = []
   on('fs.list', (_$, e) => (calls.push(`list ${JSON.stringify(e)}`), { value: [{ name: 'D--work', kind: 'directory' }] }) as never)
   on('fs.exists', (_$, e) => (calls.push(`exists ${e.path}`), { value: e.path.replace(/\\/g, '/') === FILE }) as never)
-  on('fs.stat', () => (calls.push('stat'), { value: { size: transcript.length + 1 } }) as never)
-  on('fs.read', () => (calls.push('read'), { value: `${transcript}\n` }) as never)
+  // The worker's file as bytes: reads honour offset and length, as the engine's do
+  const file = { bytes: new TextEncoder().encode(start), hold: undefined as Promise<void> | undefined }
+  on('fs.stat', () => (calls.push('stat'), { value: { size: file.bytes.length } }) as never)
+  on('fs.read', async (_$, e) => {
+    const from = e.offset ?? 0
+    calls.push(`read@${from}`)
+    if (file.hold) await file.hold
+    return { value: new TextDecoder().decode(file.bytes.slice(from, from + (e.length ?? file.bytes.length))) } as never
+  })
   const panes: string[] = []
   on('ui.open', (_$, e) => {
     panes.push(e.id)
@@ -44,7 +51,14 @@ function world(on: On, agents: unknown[]) {
     sends.push(e)
     return { isDelivered: true } as never
   })
-  return { clock, state, panes, sends, calls }
+  const append = (text: string) => {
+    const more = new TextEncoder().encode(text)
+    const next = new Uint8Array(file.bytes.length + more.length)
+    next.set(file.bytes)
+    next.set(more, file.bytes.length)
+    file.bytes = next
+  }
+  return { clock, state, panes, sends, calls, file, append }
 }
 
 test('pane: a worker from savvy-progress shows with its transcript, and a message reaches it', async ($, on) => {
@@ -87,4 +101,59 @@ test("savvy-progress's Transcript press opens the pane on that worker", async ($
   await clock.advance(1000)
   expect(panes).toContain('cli-agents')
   expect(state.get('cli-agents/selected')?.value).toBe(W)
+})
+
+const line = (text: string) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`
+// The rows the pane draws, as its state holds them
+const drawn = (state: Map<string, { value: unknown }>) => ((state.get('cli-agents/rows')?.value ?? []) as { text: string }[]).map(r => r.text)
+
+test('pane: a line the worker is still writing shows once, whole, when it is done', async ($, on) => {
+  const second = new TextEncoder().encode(line('Hotovo, žluťoučký kůň.'))
+  // The first tick sees the second line cut inside the two bytes of "ž"
+  const cut = new TextEncoder().encode(line('Hotovo, ').slice(0, -6)).length + 1
+  const { clock, state, file, calls } = world(on, [run], line('První řádek.'))
+  const first = file.bytes
+  file.bytes = new Uint8Array([...first, ...second.slice(0, cut)])
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(1000)
+  expect(drawn(state)).toEqual(['První řádek.'])
+  file.bytes = new Uint8Array([...first, ...second])
+  await clock.advance(2000)
+  expect(drawn(state)).toEqual(['První řádek.', 'Hotovo, žluťoučký kůň.'])
+  // The next read starts at the byte after the first line, not at its character count
+  expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${first.length}`])
+})
+
+test('pane: ticks that come while a read is still out do not read the same bytes again', async ($, on) => {
+  const { clock, calls, state, file } = world(on, [run])
+  let release = () => {}
+  file.hold = new Promise<void>(r => (release = r))
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await clock.advance(3000)
+  expect(calls.filter(c => c.startsWith('read')).length, calls.join(' | ')).toBe(1)
+  file.hold = undefined
+  release()
+  await clock.advance(2000)
+  expect(drawn(state).filter(t => t === 'List the folder.').length).toBe(1)
+})
+
+// Stands in for savvy-progress: its Transcript press is a write of its own cliView
+const savvy = {
+  name: 'savvy-progress',
+  register(on: On) {
+    on('command.run', { command: 'press-transcript' }, async $ => {
+      await $.state.set({ plugin: 'savvy-progress', key: 'cliView' }, { id: 'other', at: 0 } as never)
+      return { text: 'pressed' }
+    })
+  },
+}
+
+test("savvy-progress's Transcript press opens the pane in its own dispatch", { plugins: [savvy] }, async ($, on) => {
+  const { panes, state } = world(on, [run, { ...run, id: 'cli:other', description: 'Other worker' }])
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'press-transcript', args: '' } as never)
+  expect(panes).toContain('cli-agents')
+  expect(state.get('cli-agents/selected')?.value).toBe('other')
 })
