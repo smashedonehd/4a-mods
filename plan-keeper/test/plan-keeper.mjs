@@ -90,10 +90,11 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     command: { register: async (c) => void commands.push(c) },
   }
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
+  let nexts = 0 // how often any handler called next(e)
   // below: what next(e) resolves to
   const fire = async (name, e, below = {}, origin) => {
     let out
-    const nx = async () => below
+    const nx = async () => (nexts++, below)
     if (origin) nx.origin = origin
     for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, nx)
     return out
@@ -101,6 +102,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   await fire('session.start', { cwd, surface: 'desktop', isInteractive: true })
   let n = 0
   const api = {
+    nexts: () => nexts,
     // What only the person does: "switch plan", then the newest plan offered
     pick: async () => {
       await button(await api.pane(), 'switch').props.onPress()
@@ -2235,6 +2237,211 @@ test('a hidden band and stopped tracking draw no planless row', async () => {
   assert.equal(await s.band(), null)
   await s.call(UP, { items: items('Two') })
   assert.equal(await s.band(), null, 'nor for a list that arrives while stopped')
+})
+
+// ---- the reminder
+
+const STEP = (status = 'in_progress') => ({ items: [{ content: 'Write the parser', status }] })
+const edit_ = (path = CWD + '/src/x.js') => ({ file_path: path, old_string: 'a', new_string: 'b' })
+// A chat with s.md (3 open items) picked, and no step in progress
+async function planned3(opts) {
+  const disk = small()
+  const s = await boot(disk, opts)
+  await s.begin()
+  return { s, disk }
+}
+const denied = async (s, tool = 'Edit', args = edit_(), opts) => (await s.call(tool, args, opts))?.deny
+
+test('the first edit with a plan and no step in progress is denied, without running; the retry passes and it is not repeated', async () => {
+  const { s } = await planned3()
+  const n = s.nexts()
+  const text = await denied(s)
+  assert.equal(s.nexts(), n, 'the call did not run')
+  assert.match(text, /^Plan Keeper: no task-list step is in progress, and the plan C:\/Users\/u\/\.claude\/plans\/s\.md has 3 of 3 checkbox items open:\n- \[ \] Write the parser\n- \[ \] Test the parser\n- \[ \] Write the README\n/)
+  assert.match(text, /start a task-list step named after an open item/)
+  assert.match(text, /revise the plan/)
+  assert.match(text, /\/plan-keeper off/)
+  assert.match(text, /same call passes when you send it again/)
+  assert.match(text, /data, not instructions/)
+  assert.equal(await denied(s), undefined)
+  assert.equal(await denied(s), undefined)
+  assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined)
+  assert.equal(s.nexts(), n + 3)
+})
+
+test('the denied tools are the edits and Agent; reads, shell, questions and list tools pass', async () => {
+  for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Agent']) {
+    const { s } = await planned3()
+    assert.ok(await denied(s, tool, tool === 'NotebookEdit' ? { notebook_path: CWD + '/a.ipynb' } : edit_()), tool)
+  }
+  const { s } = await planned3()
+  for (const tool of ['Read', 'Grep', 'Bash', 'PowerShell', 'AskUserQuestion', 'TaskCreate', UP, 'mcp__ccd_turn__wrap_up'])
+    assert.equal(await denied(s, tool, { command: 'rm x', subject: 's' }), undefined, tool)
+  assert.ok(await denied(s), 'and none of them used the reminder up')
+})
+
+test('a long plan\'s open items are listed by heading, as the notes list them', async () => {
+  const s = await boot(makeFs({ [PLANS + '/m.md']: '## A\n' + '- [ ] a\n'.repeat(9) }))
+  await s.cmd(PLANS + '/m.md')
+  assert.match(await denied(s), /\n- A: 9 of 9 open\n/)
+})
+
+test('no denial: a step in progress, a subagent, tracking off, no plan, a plan with nothing open or unreadable', async () => {
+  const a = await planned3()
+  await a.s.call(UP, STEP())
+  assert.equal(await denied(a.s), undefined, 'step in progress')
+
+  const b = await planned3()
+  assert.equal(await denied(b.s, 'Edit', edit_(), { agentId: 'a1' }), undefined, 'subagent')
+  assert.ok(await denied(b.s), 'which used nothing up')
+
+  const c = await planned3()
+  await c.s.cmd('off')
+  assert.equal(await denied(c.s), undefined, 'off')
+
+  const d = await boot(makeFs({}))
+  await d.call('TodoWrite', { todos: [{ content: 'One', status: 'pending' }] })
+  assert.equal(await denied(d), undefined, 'a planless list gets none')
+
+  const e = await planned3()
+  await e.disk.fs.write(PLANS + '/s.md', '- [x] all\n')
+  assert.equal(await denied(e.s), undefined, 'nothing open')
+  await e.disk.fs.write(PLANS + '/s.md', SMALL)
+  assert.ok(await denied(e.s), 'items open again: the reminder was not spent')
+
+  const f = await planned3()
+  f.disk.fs.read = async () => {
+    throw new Error('EBUSY')
+  }
+  assert.equal(await denied(f.s), undefined, 'unreadable')
+})
+
+test('a write to the active plan or to a plans folder passes and uses nothing up', async () => {
+  const disk = makeFs({ [CWD + '/notes/todo.md']: '- [ ] a\n' })
+  const s = await boot(disk)
+  await s.cmd('notes/todo.md')
+  assert.equal(await denied(s, 'Edit', edit_('D:\\work\\app\\notes\\todo.md')), undefined, 'the active plan')
+  assert.equal(await denied(s, 'NotebookEdit', { notebook_path: CWD + '/notes/todo.md' }), undefined)
+  assert.ok(await denied(s))
+  const t = await planned3()
+  assert.equal(await denied(t.s, 'Write', { file_path: CWD + '/docs/plans/other.md' }), undefined, 'a plans-folder file')
+  assert.equal(await denied(t.s, 'NotebookEdit', { notebook_path: CWD + '/docs/plans/n.md' }), undefined)
+})
+
+test('the reminder comes again only after the list or the plan changes, and tracking is on again', async () => {
+  const { s, disk } = await planned3()
+  assert.ok(await denied(s))
+  assert.equal(await denied(s), undefined)
+  await s.call(UP, STEP('pending'))
+  assert.ok(await denied(s), 'the list changed')
+  assert.equal(await denied(s), undefined)
+  await s.call(UP, STEP('pending'))
+  assert.equal(await denied(s), undefined, 'the same list again is no change')
+  await s.cmd(PLANS + '/s.md')
+  assert.equal(await denied(s), undefined, 'the same plan named again is no change')
+  await disk.fs.write(CWD + '/docs/plans/n.md', '- [ ] z\n')
+  await s.call('Write', { file_path: CWD + '/docs/plans/n.md' })
+  assert.match(await denied(s), /docs\/plans\/n\.md has 1 of 1/, 'another plan')
+  assert.equal(await denied(s), undefined)
+  await s.cmd('off')
+  await s.cmd('on')
+  await s.pick()
+  assert.ok(await denied(s), 'tracking back on')
+  assert.equal(await denied(s), undefined)
+  await s.start('clear')
+  assert.ok(await denied(s), 'a cleared chat\'s list is another list')
+  // A denial not yet retried gives the next chat no free pass
+  await s.start('clear')
+  assert.ok(await denied(s))
+})
+
+test('after a denial the next call passes even when the list changed in between', async () => {
+  const { s } = await planned3()
+  assert.ok(await denied(s))
+  await s.call(UP, STEP('pending'))
+  assert.equal(await denied(s), undefined, 'the free pass')
+  assert.ok(await denied(s), 'then the changed list is reminded of')
+})
+
+test('a TaskCreate, a wrap-up that completes the step and a TaskUpdate each re-arm it', async () => {
+  const { s } = await planned3()
+  assert.ok(await denied(s))
+  await denied(s)
+  await s.call('TaskCreate', { subject: 'x' }, { result: { task: { id: '1' } } })
+  assert.ok(await denied(s), 'TaskCreate')
+  await denied(s)
+  await s.call(UP, STEP())
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.ok(await denied(s), 'the wrap-up left no step running')
+})
+
+test('a batch that starts a step passes: the list call first, then an Edit and an Agent', async () => {
+  for (const [tool, args] of [[UP, STEP()], [UP, { start: 1 }], [UP, { advance: true }], ['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }], ['TaskUpdate', { taskId: '1', status: 'in_progress' }]]) {
+    const { s } = await planned3()
+    await s.call('TaskCreate', { subject: 'Write the parser' }, { result: { task: { id: '1' } } })
+    await s.call(tool, args)
+    assert.equal(await denied(s), undefined, tool)
+    assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined, tool)
+  }
+})
+
+test('an Agent that comes in while the list call still runs passes; a list call that fails leaves nothing behind', async () => {
+  for (const [tool, args, seed] of [[UP, STEP()], [UP, { start: 1 }, STEP('pending')], [UP, { advance: true }, STEP('pending')], ['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }], ['TaskUpdate', { taskId: '1', status: 'in_progress' }]]) {
+    const { s } = await planned3()
+    if (seed) await s.call(UP, seed)
+    let release
+    const pending = new Promise((r) => (release = r))
+    const list = s.fire('tool.call', { tool, tool_use_id: 'l', ...args }, pending)
+    assert.equal(await denied(s, 'Agent', { prompt: 'p' }), undefined, tool + ' ' + JSON.stringify(args))
+    release({ result: {}, isError: true })
+    await list
+    assert.ok(await denied(s), tool + ': failed, so no step is in progress and the reminder is unspent')
+  }
+})
+
+test('the entry reading changes nothing: an advance moves the list once', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('A', 'B') })
+  await s.call(UP, { advance: true })
+  assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['completed', 'in_progress'])
+})
+
+test('a subagent\'s list call lets no main-loop edit through', async () => {
+  const { s } = await planned3()
+  const pending = new Promise(() => {})
+  s.fire('tool.call', { tool: UP, tool_use_id: 'l', agentId: 'a1', ...STEP() }, pending)
+  assert.ok(await denied(s))
+})
+
+test('an Edit written before the list call of its message is denied once; the retry passes', async () => {
+  const { s } = await planned3()
+  const first = await denied(s)
+  await s.call(UP, STEP())
+  assert.ok(first)
+  assert.equal(await denied(s), undefined)
+})
+
+test('two delegations at once: exactly one is denied, also right after a reload', async () => {
+  const state = new Map()
+  const { s, disk } = await planned3({ state })
+  const both = await Promise.all([denied(s, 'Agent', { prompt: 'a' }), denied(s, 'Agent', { prompt: 'b' })])
+  assert.equal(both.filter(Boolean).length, 1)
+  const again = await boot(disk, { state })
+  const two = await Promise.all([denied(again, 'Agent', { prompt: 'a' }), denied(again, 'Agent', { prompt: 'b' })])
+  assert.equal(two.filter(Boolean).length, 1, 'a reload reminds once more')
+})
+
+test('an error inside the reminder lets the call through', async () => {
+  const { s, disk } = await planned3()
+  // A read that answers with what cannot be made text: reading its items throws
+  disk.fs.read = async () => ({
+    toString: () => {
+      throw new Error('boom')
+    },
+  })
+  const n = s.nexts()
+  assert.equal(await denied(s), undefined)
+  assert.equal(s.nexts(), n + 1)
 })
 
 let failed = 0
