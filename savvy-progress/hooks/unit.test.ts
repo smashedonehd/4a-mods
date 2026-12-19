@@ -403,6 +403,16 @@ test('unit: a late finished does not mark the list a new title brings', async ($
   expect(await count($)).toBe('0/2')
 })
 
+test('unit: a new titled list over an earlier list clears the panel of its finished runs', async ($, on) => {
+  const clock = session(on)
+  await progress($, { title: 'One', tasks: titles(1) })
+  await spawn($, 'old', 'Old run')
+  await finish($, 'old')
+  clock.now += 1000
+  await progress($, { title: 'Two', tasks: titles(2) })
+  expect(await panel($)).not.toContain('Old run')
+})
+
 test('unit: the dismiss ends the list', async ($, on) => {
   const clock = session(on)
   await plan($, 3)

@@ -407,6 +407,22 @@ test('row: on a very narrow desktop row the text never runs over the percent', a
   expect(said[3]).toBe('')
 })
 
+test('row: at 38 and 30 columns neither a step nor a count runs over the percent', async ($, on) => {
+  session(on)
+  await spawn($, 'a', LONG)
+  await report($, 'a', 5, 8)
+  const at = async (cols: number) => {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: narrow(cols) })
+    const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+    await ui.unmount()
+    return noteOf(source)?.text ?? ''
+  }
+  expect(await at(38)).toBe('')
+  await finish($, 'a')
+  for (const id of ['b', 'c', 'd', 'e']) await spawn($, id)
+  expect(await at(30)).toBe('')
+})
+
 test('row: a run that ended short of its steps fills its segment', async ($, on) => {
   session(on)
   await spawn($, 'a')
