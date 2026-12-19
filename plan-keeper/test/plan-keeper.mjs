@@ -60,6 +60,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const hs = []
   register((name, a, b) => hs.push({ name, filter: b ? a : null, fn: b || a }), options)
   const toasts = []
+  const sets = [] // every $.state.set: its key and options
   const panes = new Set()
   let draws = 0
   const $ = {
@@ -72,7 +73,10 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
         if (refuse.includes(ref.key)) throw new Error('refused ' + ref.key)
         return Promise.resolve({ value: state.get(ref.key) })
       },
-      set: async (ref, v) => void state.set(ref.key, JSON.parse(JSON.stringify(v))),
+      set: async (ref, v, opts) => {
+        sets.push({ key: ref.key, opts })
+        state.set(ref.key, JSON.parse(JSON.stringify(v)))
+      },
     },
     ui: {
       toast: (t) => void toasts.push(t),
@@ -86,9 +90,11 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   }
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   // below: what next(e) resolves to
-  const fire = async (name, e, below = {}) => {
+  const fire = async (name, e, below = {}, origin) => {
     let out
-    for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, async () => below)
+    const nx = async () => below
+    if (origin) nx.origin = origin
+    for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, nx)
     return out
   }
   await fire('session.start', { cwd, surface: 'desktop', isInteractive: true })
@@ -96,6 +102,12 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   return {
     toasts,
     state,
+    sets,
+    // The engine putting a kept value back (a resume, a fork, a rewind)
+    restore: async (key, value) => {
+      state.set(key, JSON.parse(JSON.stringify(value)))
+      await fire('state.set', { plugin: 'plan-keeper', key, value }, {}, { plugin: 'engine', tier: 'core' })
+    },
     start: async (source = 'startup') => {
       const r = await fire('classic.SessionStart', { source }, { additionalContext: ['other'] })
       return r.additionalContext.length > 1 ? r.additionalContext[1] : undefined
@@ -117,6 +129,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     draws: () => draws,
     ui: $.ui,
     render: (e, below) => fire('ui.render', e, below),
+    fire,
     turnEnd: (agentId) => fire('turn.complete', { turnId: 't', answer: '', durationMs: 1, isAborted: false, reason: 'answer', ...(agentId && { agentId }) }),
   }
 }
@@ -1062,6 +1075,66 @@ test('/resume with a plan tracked ticks nothing: the list of the chat left is go
   await s.start('resume')
   assert.deepEqual(disk.writes, [])
   assert.equal(s.state.get('plan'), null)
+})
+
+test('the plan is kept with the transcript, and written again when /clear empties it', async () => {
+  const s = await boot(small())
+  await s.start()
+  const plans = () => s.sets.filter((x) => x.key === 'plan')
+  assert.ok(plans().length && plans().every((x) => x.opts && x.opts.lasts === 'transcript'), 'every write of the plan lasts')
+  s.sets.length = 0
+  await s.start('clear')
+  assert.equal(plans().length, 1, 'the cleared chat saves the plan once more')
+  assert.equal(plans()[0].opts.lasts, 'transcript')
+  assert.match(s.state.get('plan').path, /s\.md$/)
+})
+
+test('new process + restored value: the plan is active and stays in state for the next handoff', async () => {
+  for (const [source, restoredFirst] of [['resume', false], ['fork', false], ['resume', true]]) {
+    const disk = small()
+    const s = await boot(disk)
+    const kept = { path: PLANS + '/s.md', why: 'named' }
+    // The engine puts the value back after SessionStart (restoredFirst: before it, should the order differ):
+    // the start neither lets the plan go nor writes one
+    if (restoredFirst) await s.restore('plan', kept)
+    s.sets.length = 0
+    await s.start(source)
+    assert.ok(!s.sets.some((x) => x.key === 'plan'), source + ': the start writes no plan')
+    if (!restoredFirst) await s.restore('plan', kept)
+    assert.deepEqual(s.state.get('plan'), kept, source + ': PLAN_REF holds the restored plan')
+    assert.match(flat(await s.band()), /0\/3/, source + ': the band shows it')
+    assert.match(flat(await s.pane()), /s\.md/)
+    assert.deepEqual(s.state.get('tasks'), [], 'the old task list is forgotten')
+    // A tick goes to that plan
+    await s.call('TodoWrite', done('Write the README'))
+    await s.call('Bash', { command: 'cd x && gh pr merge 5 --merge' })
+    assert.match(disk.text(PLANS + '/s.md'), /\[x\] Write the README/)
+  }
+})
+
+test('a switch to another chat inside the same process leaves the old chat\'s plan inactive', async () => {
+  const s = await boot(small())
+  await s.start()
+  assert.match(s.state.get('plan').path, /s\.md$/)
+  await s.start('resume')
+  assert.equal(s.state.get('plan'), null, 'not in PLAN_REF')
+  assert.match(flat(await s.pane()), /No plan is active in this chat/)
+  await s.start('fork')
+  assert.equal(s.state.get('plan'), null)
+  // A kept plan the engine brings for the chat switched to is its own
+  await s.restore('plan', { path: PLANS + '/s.md', why: 'named' })
+  assert.match(flat(await s.band()), /0\/3/)
+})
+
+test('the chat\'s id and folder are read again at each start', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 'old-chat' })
+  await s.start()
+  await s.fire('classic.SessionStart', { source: 'resume', session_id: 'newchat99', cwd: 'D:/work/other' }, { additionalContext: [] })
+  await s.call(UP, { items: items('A one', 'B two', 'C three') })
+  const path = disk.writes.find((p) => /plans\/other-/.test(k(p)))
+  assert.ok(path, 'the plan goes under the new folder')
+  assert.match(path, /newchat9\.md$/)
 })
 
 // ---- plans written from the task list
