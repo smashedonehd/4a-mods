@@ -2011,6 +2011,7 @@ test('an item the plan holds again is not told as removed, to this chat or the o
   await a.s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   assert.match(a.disk.text(a.path), /- \[x\] Verify the fix/)
   assert.doesNotMatch((await a.s.batch()) || '', /removed from the plan/)
+  assert.equal(a.s.state.get('removed')[0].said, true)
   assert.doesNotMatch((await a.s.start('clear')) || '', /removed from the plan/)
 
   // Told, then back and open
@@ -2018,6 +2019,7 @@ test('an item the plan holds again is not told as removed, to this chat or the o
   assert.match(await b.s.batch(), /"Verify the fix"/)
   await relist(b.s)
   assert.doesNotMatch((await b.s.start('clear')) || '', /removed from the plan/)
+  assert.equal(b.s.state.get('removed')[0].cleared, true)
 
   // Of one removal only what is still gone is named
   const c = await boot(makeFs({}), { sid: 's1' })

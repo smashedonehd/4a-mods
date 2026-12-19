@@ -689,6 +689,7 @@ async function noteRemoved($, path, items) {
 async function sayRemoved($, afterClear) {
   const untold = removed.filter((r) => !(afterClear ? r.cleared : r.said))
   if (!untold.length) return []
+  // Marked whether or not anything is left to say: an item taken back out is a new record
   removed = removed.map((r) => ({ ...r, said: true, ...(afterClear && { cleared: true }) }))
   await saveRemoved($)
   const news = []
