@@ -52,8 +52,9 @@ let carried = false // the goal came over a /clear and no pickup has taken it up
 let removed = []
 // What the person chose for this chat: the band hidden, tracking stopped; when
 // the plan was last ticked, and the finished task list the closing note last
-// went out for
-let ui = { hidden: false, off: false, tickedAt: 0, noted: '' }
+// went out for. For the row of a list with no plan: the list's intro, and
+// listGone: the list was finished at a typed prompt, so its row went.
+let ui = { hidden: false, off: false, tickedAt: 0, noted: '', intro: '', listGone: false }
 // Not kept: the plan as last read (planView; false once the file could not be
 // read, so a draw does not read it again), the plans offered by "switch plan",
 // the band option
@@ -409,8 +410,8 @@ async function forgetTasks($) {
   await saveTasks($)
   await saveUsed($)
   await saveUnmatched($)
-  if (ui.noted) {
-    ui = { ...ui, noted: '' }
+  if (ui.noted || ui.intro || ui.listGone) {
+    ui = { ...ui, noted: '', intro: '', listGone: false }
     await saveUi($)
   }
 }
@@ -471,7 +472,7 @@ async function init($) {
   if (Array.isArray(m)) unmatched = m.map(String)
   takeGoal(g)
   removed = usable(r)
-  if (v && typeof v === 'object') ui = { hidden: !!v.hidden, off: !!v.off, tickedAt: Number(v.tickedAt) || 0, noted: String(v.noted || '') }
+  if (v && typeof v === 'object') ui = { hidden: !!v.hidden, off: !!v.off, tickedAt: Number(v.tickedAt) || 0, noted: String(v.noted || ''), intro: String(v.intro || ''), listGone: !!v.listGone }
 }
 
 // ---- the task list and the ticks
@@ -748,6 +749,7 @@ async function observe($, e, result) {
   const t = e.tool
   if (t === 'Bash' && merges(String(e.command || ''))) return tick($)
   if (e.agentId) return // a subagent's plan and task list are its own
+  const before = JSON.stringify(tasks)
   if (t === 'Write' || t === 'Edit' || t === 'MultiEdit') {
     if (isPlanPath(e.file_path)) return setPlan($, e.file_path, 'written')
     // The active plan edited where it lies (a tick by hand): drawn again
@@ -775,6 +777,13 @@ async function observe($, e, result) {
     // The wrap-up checks the running step off, unless the turn stops on a question
     if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
+  // A whole new list brings its intro; one that goes on with the last keeps it
+  const intro = t === PLAN_TOOL && Array.isArray(e.items) ? String(e.intro || (e.scope === 'continuation' ? ui.intro : '')) : t === 'TodoWrite' ? '' : ui.intro
+  const changed = JSON.stringify(tasks) !== before
+  if (intro !== ui.intro || (changed && ui.listGone)) {
+    ui = { ...ui, intro, listGone: ui.listGone && !changed }
+    await saveUi($)
+  }
   await saveTasks($)
   if (t === WRAP_TOOL) await tick($)
   else if (!(t === PLAN_TOOL && (await maybeGenerate($, e, prev)))) await refresh($)
@@ -893,9 +902,20 @@ async function startNote($, source, e) {
 // A plan's "# " title, else its file name (a generated one, or a superpowers
 // one, carries a date there)
 const planName = () => (view && view.title) || basename(plan.path).replace(/\.md$/i, '')
-// What the band shows of the plan: items done, and whether it runs, ended
-// short (the task list is done, items are open) or is done
-const rowState = () => ({ done: view.total - view.open, state: !view.open ? 'done' : stuck() ? 'stuck' : 'run' })
+
+// What the row shows, or null with none to show. A plan with checkbox items:
+// its items, and whether it runs, ended short (the task list is done, items are
+// open) or is done. Without one, the task list itself, even of one step, until
+// a typed prompt finds it finished (as a finished plan goes).
+function rowData() {
+  if (plan && view && view.total) {
+    const state = !view.open ? 'done' : stuck() ? 'stuck' : 'run'
+    return { name: planName(), done: view.total - view.open, total: view.total, next: view.next, state, end: 'plan complete' }
+  }
+  if (!tasks.length || ui.listGone) return null
+  const next = tasks.find((x) => x.status === 'in_progress') || tasks.find((x) => x.status !== 'completed')
+  return { name: planTitle(ui.intro), done: completed().length, total: tasks.length, next: next ? oneLine(next.text) : '', state: next ? 'run' : 'done', end: 'task list done' }
+}
 const bandButtons = ($, Button) => [
   Button({ key: 'pane', label: 'plan', plain: true, onPress: () => togglePane($) }),
   Button({ key: 'hide', label: '✕', plain: true, role: 'dismiss', onPress: () => setHidden($, true) }),
@@ -971,7 +991,7 @@ export function planRowSvg({ name, done, total, next, state }, W) {
   for (let c = cols; c < Math.floor(runW / ROW_CELL); c++) {
     for (let r = 0; r < ROW_ROWS; r++) if (noise(c + 7, r + 3) < 0.2) faint.push(`<rect x="${c * ROW_CELL + 1}" y="${r * ROW_CELL + 1}" width="1.7" height="1.7"/>`)
   }
-  const pill = state === 'done' ? 'done' : state === 'stuck' ? `${total - done} open` : `${done}/${total}`
+  const pill = state === 'done' ? 'done' : state === 'stuck' ? `${total - done} open` : `${done}/${total} tasks`
   const pillW = Math.round(18 + pill.length * 6.6)
   const pillX = Math.max(0, Math.min(barW - pillW, fillW - pillW))
   // What is next, in the bar's empty part after the pill
@@ -1015,12 +1035,11 @@ ${nextText ? `<text class="m" x="${nextX}" y="${ROW_BAR_H / 2 + 4}" font-family=
 // The last row drawn: a draw with nothing changed reuses its markup
 let lastRow = { key: '', svg: '' }
 
-function drawDeskRow($, els, e) {
+function drawDeskRow($, els, e, { end, ...row }) {
   const { Box, Button, Svg } = els
-  const { done, state } = rowState()
+  const { name, done, total, next, state } = row
   // About 8 CSS px per reported column, less the two buttons and their gaps
   const W = Math.max(180, Math.min(1600, ((e.props && e.props.bodyColumns) || 100) * 8 - 110))
-  const row = { name: planName(), done, total: view.total, next: view.next, state }
   const key = JSON.stringify([row, W])
   if (lastRow.key !== key) lastRow = { key, svg: planRowSvg(row, W) }
   return Box({
@@ -1028,7 +1047,7 @@ function drawDeskRow($, els, e) {
     alignItems: 'center',
     gap: 1,
     children: [
-      Svg({ key: 'row', source: lastRow.svg, width: W, height: ROW_H, alt: `${row.name}: ${done} of ${view.total} done${state === 'run' ? ', next: ' + view.next : ''}` }),
+      Svg({ key: 'row', source: lastRow.svg, width: W, height: ROW_H, alt: `${name}: ${done} of ${total} tasks done${state === 'run' ? ', next: ' + next : ''}` }),
       ...bandButtons($, Button),
     ],
   })
@@ -1037,24 +1056,23 @@ function drawDeskRow($, els, e) {
 // One row: the plan, its bar and count, then what is next, that the task list
 // ended short, or that the plan is complete. Never dimmed or shortened for what
 // savvy-progress draws below it.
-function drawBand($, els) {
+function drawBand($, els, { name, done, total, next, state, end }) {
   const { Box, Text, Button } = els
-  const { done, state } = rowState()
   const tail =
     state === 'done'
-      ? Text({ color: 'green', children: ['· plan complete'] })
+      ? Text({ color: 'green', children: ['· ' + end] })
       : state === 'stuck'
-        ? Text({ color: 'yellow', children: [`· task list done, ${view.open} open`] })
-        : Text({ dimColor: true, wrap: 'truncate-end', children: ['· next: ' + clip(view.next, 60)] })
+        ? Text({ color: 'yellow', children: [`· task list done, ${total - done} open`] })
+        : Text({ dimColor: true, wrap: 'truncate-end', children: ['· next: ' + clip(next, 60)] })
   const mark = state === 'done' ? Text({ key: 'mark', color: 'green', children: ['✓ '] }) : state === 'stuck' ? Text({ key: 'mark', color: 'yellow', children: ['▣ '] }) : Text({ key: 'mark', children: ['▣ '] })
   const left = Box({
     flexDirection: 'row',
     columnGap: 2,
     flexShrink: 1,
     children: [
-      Text({ key: 'name', bold: true, wrap: 'truncate-end', children: [mark, clip(planName(), 44)] }),
-      Box({ key: 'bar', flexShrink: 0, children: [bar(Text, done, view.total, BAR)] }),
-      Text({ key: 'count', children: [`${done}/${view.total}`] }),
+      Text({ key: 'name', bold: true, wrap: 'truncate-end', children: [mark, clip(name, 44)] }),
+      Box({ key: 'bar', flexShrink: 0, children: [bar(Text, done, total, BAR)] }),
+      Text({ key: 'count', children: [`${done}/${total} tasks`] }),
       Box({ key: 'tail', flexShrink: 1, children: [tail] }),
     ],
   })
@@ -1220,13 +1238,14 @@ export function register(on, options) {
     const below = drawn && typeof drawn === 'object' && drawn.type !== 'engine' ? drawn : null
     try {
       await ready($)
-      if (!bandOn || ui.hidden || !plan || (e.props && e.props.hasSurvey)) return drawn
+      if (!bandOn || ui.hidden || ui.off || (e.props && e.props.hasSurvey)) return drawn
       // Read here without asking for another draw: this is one
-      if (view === null) await load($)
-      if (!view || !view.total) return drawn
+      if (plan && view === null) await load($)
+      const row = rowData()
+      if (!row) return drawn
       const els = $.ui.resolve(e)
       // The terminal's element table may hold an Svg that draws nothing: test the surface too
-      const mine = e.surface !== 'terminal' && els.Svg ? drawDeskRow($, els, e) : drawBand($, els)
+      const mine = e.surface !== 'terminal' && els.Svg ? drawDeskRow($, els, e, row) : drawBand($, els, row)
       return below ? els.Box({ flexDirection: 'column', children: [mine, below] }) : mine
     } catch {
       return drawn
@@ -1363,6 +1382,12 @@ export function register(on, options) {
       try {
         await ready($)
         await noteGoal($, e.text)
+        // A finished list's row goes now, as a finished plan does
+        if (!SLASH.test(String(e.text || '')) && listDone() && !ui.listGone) {
+          ui = { ...ui, listGone: true }
+          await saveUi($)
+          redraw($)
+        }
         // A plan with nothing open is finished: let go, and not picked again.
         // Read now, since an item unticked by hand since the last turn keeps
         // it; a slash command (/name, not a path like /home/u/x) is no next prompt.

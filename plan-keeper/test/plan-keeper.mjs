@@ -653,7 +653,7 @@ test('the closing note ticks first, comes again when the state changes, and neve
   await s.call('TodoWrite', { todos: [{ content: 'Write the parser', status: 'completed' }, { content: 'Test the parser', status: 'completed' }, { content: 'Task 2', status: 'completed' }] })
   assert.equal(await s.batch(), undefined, 'nothing open: no note')
   assert.match(flat(await s.band()), /✓ P━/)
-  assert.match(flat(await s.band()), /3\/3· plan complete/)
+  assert.match(flat(await s.band()), /3\/3 tasks· plan complete/)
   assert.match(s.toasts.at(-1), /the plan is complete/)
 })
 
@@ -767,7 +767,7 @@ test('a complete plan is let go at the next prompt and not picked again', async 
   await s.begin()
   await s.call('mcp__ccd_turn__update_plan', list('Ship it'))
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
-  assert.match(flat(await s.band()), /1\/1· plan complete/)
+  assert.match(flat(await s.band()), /1\/1 tasks· plan complete/)
   assert.equal(await s.batch(), undefined)
   await s.prompt('next thing')
   assert.equal(await s.band(), null)
@@ -1586,7 +1586,7 @@ test('on the desktop the band is one drawn row: name, count pill, next item, per
   const svg = tree.props.children.find((c) => c.type === 'Svg')
   assert.ok(svg, 'an Svg row')
   assert.match(svg.props.source, />Look around</)
-  assert.match(svg.props.source, />1\/3</)
+  assert.match(svg.props.source, />1\/3 tasks</)
   assert.match(svg.props.source, />Fix A &amp; B</, 'the next item, escaped')
   assert.match(svg.props.source, />33%</)
   assert.ok(button(tree, 'pane') && button(tree, 'hide'))
@@ -1596,7 +1596,7 @@ test('on the desktop the band is one drawn row: name, count pill, next item, per
   assert.match(await source({ bodyColumns: 120 }), /width="850"/)
   await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, { content: 'Fix A & B', status: 'completed' }, ...items('Test A')], scope: 'continuation' })
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r', ask: 'More?' }) // a question: only the completed step ticks
-  assert.match(await source({ bodyColumns: 120 }), />2\/3</)
+  assert.match(await source({ bodyColumns: 120 }), />2\/3 tasks</)
   // The terminal keeps its text row
   assert.match(flat(await s.band()), /2\/3/)
 })
@@ -2126,6 +2126,116 @@ for (const [path, run] of [
     assert.deepEqual(s.state.get('unmatched') ?? [], path === 'a clear' ? [] : ['Nothing like it', 'Write docs'])
   })
 }
+
+// ---- a row for every task list
+
+const desk = (s) => s.render({ component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 100 } }, null)
+const svgOf = (tree) => tree.props.children.find((c) => c.type === 'Svg').props
+
+test('a list of one step gets a row of its own, and writes no file and no plan', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk)
+  await s.call(UP, { items: items('Fix the rounding') })
+  const text = flat(await s.band())
+  assert.match(text, /▣ Task list━/, 'named by the title rule, never by the step')
+  assert.match(text, /\n0\/1 tasks· next: Fix the rounding/)
+  assert.deepEqual(disk.writes, [])
+  assert.ok(!s.state.get('plan'))
+  assert.ok(!s.sets.some((x) => x.key === 'plan'), 'nothing for Cache Keeper')
+  const svg = svgOf(await desk(s))
+  assert.match(svg.source, />0\/1 tasks</)
+  assert.equal(svg.alt, 'Task list: 0 of 1 tasks done, next: Fix the rounding')
+})
+
+test('the planless row is named by the intro, else the goal prompt; next is the step in progress, else the first pending', async () => {
+  const state = new Map()
+  const s = await boot(makeFs({}), { state })
+  await s.prompt('Make the importer survive a broken row\nDetails follow.')
+  const two = [{ content: 'First', status: 'pending' }, { content: 'Second', status: 'in_progress' }]
+  await s.call(UP, { items: two })
+  assert.match(flat(await s.band()), /▣ Make the importer survive a broken row━.*\n0\/2 tasks· next: Second/)
+  await s.call(UP, { items: two, intro: 'Harden the importer' })
+  assert.match(flat(await s.band()), /▣ Harden the importer━/)
+  // A list that goes on with it keeps the intro, also over a reload
+  await s.call(UP, { items: [two[0], { content: 'Third' }], scope: 'continuation' })
+  const again = await boot(makeFs({}), { state })
+  assert.match(flat(await again.band()), /▣ Harden the importer━.*\n0\/2 tasks/)
+  await s.call(UP, { done: [2] })
+  assert.match(flat(await s.band()), /▣ Harden the importer━.*\n1\/2 tasks· next: First/)
+  await s.call(UP, { items: two, scope: 'new_task' })
+  assert.match(flat(await s.band()), /▣ Make the importer/, 'a new list without one does not keep the old intro')
+  await s.call(UP, { items: two, intro: 'Other' })
+  await s.call('TodoWrite', { todos: [{ content: 'A', status: 'pending' }] })
+  assert.match(flat(await s.band()), /▣ Make the importer.*\n0\/1 tasks· next: A/)
+})
+
+test('a plan with checkbox items owns the row; a plan without any counts as none', async () => {
+  const s = await boot(small())
+  await s.begin()
+  await s.call('TodoWrite', done('Fix the lint'))
+  assert.match(flat(await s.band()), /▣ P━.*\n0\/3 tasks/, "the plan's count, not the list's")
+  const prose = PLANS + '/prose.md'
+  const p = await boot(makeFs({ [prose]: '# Prose plan\n\nNo boxes.\n' }))
+  await p.call('ExitPlanMode', {}, { result: { filePath: prose } })
+  assert.equal(await p.band(), null)
+  await p.call('TodoWrite', { todos: [{ content: 'One', status: 'pending' }] })
+  assert.match(flat(await p.band()), /▣ Task list━.*\n0\/1 tasks/)
+})
+
+test("a subagent's list draws no row, and /clear takes the planless row with its list", async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('Sub step') }, { agentId: 'a1' })
+  assert.equal(await s.band(), null)
+  await s.call(UP, { items: items('Mine'), intro: 'My work' })
+  assert.match(flat(await s.band()), /▣ My work/)
+  await s.start('clear')
+  assert.equal(await s.band(), null)
+  await s.call('TaskCreate', { subject: 'Later', description: 'd' }, { result: { task: { id: '1' } } })
+  assert.match(flat(await s.band()), /▣ Task list/, "the old list's intro went with it")
+})
+
+test('a finished planless row goes at the next typed prompt, as a finished plan does', async () => {
+  const state = new Map()
+  const disk = makeFs({})
+  const s = await boot(disk, { state })
+  await s.call(UP, { items: items('One', 'Two') })
+  await s.prompt('keep going please')
+  assert.match(flat(await s.band()), /0\/2 tasks/, 'an unfinished list stays')
+  await s.call(UP, { done: [1, 2] })
+  assert.match(flat(await s.band()), /✓ keep going please━.*\n2\/2 tasks· task list done/)
+  await s.prompt('/compact')
+  await s.promptFrom('continue', { kind: 'plugin', name: 'cache-keeper' })
+  assert.match(flat(await s.band()), /2\/2 tasks/, 'neither is a typed prompt')
+  const draws = s.draws()
+  await s.prompt('and now?')
+  assert.ok(s.draws() > draws)
+  assert.equal(await s.band(), null)
+  assert.equal(await (await boot(disk, { state })).band(), null, 'gone stays gone over a reload')
+  await s.call(UP, { items: items('Three') })
+  assert.match(flat(await s.band()), /0\/1 tasks/, 'a changed list is drawn again')
+})
+
+test('a finished plan let go leaves no row behind for its finished list', async () => {
+  const s = await boot(makeFs({ [PLANS + '/one.md']: '- [ ] Ship it\n' }))
+  await s.cmd(PLANS + '/one.md')
+  await s.call('TodoWrite', done('Ship it'))
+  await s.turnEnd()
+  await s.prompt('next thing to do here')
+  assert.equal(await s.band(), null)
+})
+
+test('a hidden band and stopped tracking draw no planless row', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: items('One') })
+  await button(await s.band(), 'hide').props.onPress()
+  assert.equal(await s.band(), null)
+  await s.cmd('show')
+  assert.match(flat(await s.band()), /0\/1 tasks/)
+  await s.cmd('off')
+  assert.equal(await s.band(), null)
+  await s.call(UP, { items: items('Two') })
+  assert.equal(await s.band(), null, 'nor for a list that arrives while stopped')
+})
 
 let failed = 0
 for (const [name, fn] of tests) {
