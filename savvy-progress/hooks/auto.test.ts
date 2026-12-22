@@ -429,12 +429,11 @@ function clearing(on: On) {
     return next(e)
   })
   const entered: { context?: readonly string[] }[] = []
-  const refuse = { next: false }
-  on('prompt.submit', (_$, e) => {
-    if (refuse.next) {
-      refuse.next = false
-      return { drop: 'a limit' } as never
-    }
+  // What the engine does with the prompt first; an answer of its own stands
+  const engine: { first?: () => Promise<unknown> } = {}
+  on('prompt.submit', async (_$, e) => {
+    const refusal = await engine.first?.()
+    if (refusal) return refusal as never
     entered.push(e)
     return { text: e.text, context: e.context } as never
   })
@@ -446,7 +445,7 @@ function clearing(on: On) {
     await meanwhile?.()
     await cleared($)
   }
-  return { clock: clearable(on), entered, refuse, clear }
+  return { clock: clearable(on), entered, engine, clear }
 }
 
 const HANDOFF = 'Handoff from my previous session (written 1m ago). Start from "Open".'
@@ -625,12 +624,22 @@ test('clear: a list with no task left and no run at work does not come back', as
   expect(entered[0]?.context).toBeUndefined()
 })
 
-test('clear: a handoff the engine refused brings no list back', async ($, on) => {
-  const { entered, refuse, clear } = clearing(on)
+test('clear: the list comes back when the turn starts before the handoff\u2019s submit is answered', async ($, on) => {
+  const { engine, clear } = clearing(on)
   await $.tool.call(list as never)
   await clear($)
-  refuse.next = true
+  engine.first = async () => void (await startTurn($))
   await handOff($)
+  expect(await panelTexts($)).toContain('Planned · 3')
+})
+
+test('clear: a handoff the engine refused brings no list back', async ($, on) => {
+  const { entered, engine, clear } = clearing(on)
+  await $.tool.call(list as never)
+  await clear($)
+  engine.first = async () => ({ drop: 'a limit' })
+  await handOff($)
+  engine.first = undefined
   expect(entered.length).toBe(0)
   expect(await panelTexts($)).not.toContain('Planned')
   await submit($, HANDOFF, { kind: 'composer' })
