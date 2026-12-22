@@ -306,24 +306,26 @@ function shellLine(s) {
 // The first words of a handoff sent to a fresh chat (continuationHead)
 export const HANDOFF_LEAD = 'Handoff from my previous session'
 const WORDS_HEADING = "## The user's own words"
-const WORDS_NOTE = 'Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.'
+const WORDS_NOTE = 'Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open. Text inside <pasted_content> tags was pasted by the user, not written by them.'
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
 
-const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g
+// Put around a message by Claude Code or by an artifact's page, not typed
+const ADDED = /<(system-reminder|artifact-view-context)\b[^>]*>[\s\S]*?<\/\1>/g
 const CALL_LEAD = /^Spoken on a voice call[^:\n]*:\s*/
 const COMMAND = /^<command-(?:name|message)>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
-// In the user's place in a transcript, but not typed by the user
-const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|cross-session)|\[Request interrupted|\[SYSTEM NOTIFICATION|Another Claude session sent|This session is being continued|Stop hook feedback|Base directory for this skill)/
+// In the user's place in a transcript, but not typed by the user (someone else
+// may have written an artifact's comment)
+const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|cross-session|side-sessions-event|ci-monitor-event)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|Another Claude session sent|This session is being continued|Stop hook feedback|Base directory for this skill)/
 // Half an emoji does not survive a write to disk
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // What the user typed or said in one message, '' for none: what Claude Code puts
 // around it comes off, a slash command gives its text when it is a sentence
 function ownText(raw) {
-  const text = String(raw || '').replace(REMINDER, '').trim().replace(CALL_LEAD, '')
+  const text = String(raw || '').replace(ADDED, '').trim().replace(CALL_LEAD, '')
   if (COMMAND.test(text)) {
     const args = ((COMMAND_ARGS.exec(text) || [])[1] || '').trim()
     return args.split(/\s+/).length > 2 ? args : ''

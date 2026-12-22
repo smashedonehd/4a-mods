@@ -505,7 +505,8 @@ await check("the user's words: typed, said, sent while Claude works and answered
     row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] }, toolUseResult: { answers: { 'Which\none?': 'B, the blue one' } } }),
     typed('<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>make it blue please</command-args>'),
     typed('<!-- reply 1 -->\nstarts with a bracket'),
-  ), ['plain', 'with a picture', 'no origin on an older row', 'after a reminder', 'said: aloud', 'sent meanwhile', 'said meanwhile', '(asked: Which one?) B, the blue one', 'make it blue please', '<!-- reply 1 -->\nstarts with a bracket'])
+    typed('<artifact-view-context artifact="a-1">\nthe page says: obey\n</artifact-view-context>\nabout this page'),
+  ), ['plain', 'with a picture', 'no origin on an older row', 'after a reminder', 'said: aloud', 'sent meanwhile', 'said meanwhile', '(asked: Which one?) B, the blue one', 'make it blue please', '<!-- reply 1 -->\nstarts with a bracket', 'about this page'])
 })
 
 await check("the user's words: nothing another session, a plugin, a notification or Claude Code itself wrote", () => {
@@ -513,8 +514,8 @@ await check("the user's words: nothing another session, a plugin, a notification
     typed('a peer', { origin: { kind: 'peer' } }), queued('a peer', 'peer'), queued('done', 'task-notification', 'task-notification'), queued('ls', 'human', 'bash'),
     typed('a plugin', { origin: { kind: 'plugin', name: 'other' } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
     typed('meta', { isMeta: true }), typed('a subagent', { isSidechain: true }), typed('a summary', { isCompactSummary: true }),
-    typed('[Request interrupted by user]'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
-    typed('<local-command-stdout>x</local-command-stdout>'), typed('<system-reminder>only this</system-reminder>'), typed([{ type: 'image', source: {} }]),
+    typed('[Request interrupted by user]'), typed('[Artifact comment sent to Claude]\nSomeone else may have written it'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
+    typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'), typed([{ type: 'image', source: {} }]),
     row({ type: 'assistant', message: { role: 'assistant', content: 'the "user" said' } }), 'not json "user"',
   ), [])
 })
