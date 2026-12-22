@@ -366,6 +366,7 @@ await check("redaction: another service's live key, a key given as a pair, a Cze
     assert.ok(!/plainvalue99|hunter2|a1b2c3d4/.test(r.text), r.text)
   }
   for (const v of ["SetEnvironmentVariable('MY_API_KEY','$MY_API_KEY')", 'run_test_somethingwithalongname', "('API_KEY', 'short')", '["API_KEY","AUTH_TOKEN"]', '("MAIN_COLOR", "dark-blue-grey")', 'heslo: none']) assert.deepEqual(redact(v), { text: v, count: 0 })
+  for (const v of ['hunterhunter', 'ABCDEFGHIJKL', 'XK4F_Q9ZT_PLMN']) assert.equal(redact(`('API_KEY','${v}')`).count, 1, v + ' is a value, not a second name')
 })
 
 await check('the fork reply: fences and preamble off; missing sections named', () => {
