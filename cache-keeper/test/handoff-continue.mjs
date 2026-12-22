@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, cleanReply,
-  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -54,6 +54,8 @@ const MESSAGES = [
   },
   { role: 'user', text: 'Also look at acme/tool#7', toolUses: [] },
 ]
+// The handoff as saved: the fork's reply, then the user's own messages
+const SAVED = GOOD.trim() + '\n\n' + wordsSection(MESSAGES.filter((m) => m.role === 'user').map((m) => m.text))
 const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 
 // opts: working (a turn runs), fork (prompt -> result or promise), messages
@@ -356,6 +358,17 @@ await check('redaction: URL passwords, Stripe, GitLab, npm, Basic auth, env pass
   assert.equal(redact('PGPASSWORD=$PGPASS_FILE api_key=`$API_KEY`').count, 0, 'env references stay on both rules')
 })
 
+await check("redaction: another service's live key, a key given as a pair, a Czech password; names and words stay", () => {
+  const other = 'ab_' + 'live_' + 'a1b2c3d4'.repeat(5)
+  for (const v of [other, `[Environment]::SetEnvironmentVariable('MY_API_KEY','plainvalue99','User')`, `("DB_PASSWORD", "hunter2hunter2")`, 'heslo: hunter2hunter2']) {
+    const r = redact(v)
+    assert.equal(r.count, 1, v)
+    assert.ok(!/plainvalue99|hunter2|a1b2c3d4/.test(r.text), r.text)
+  }
+  for (const v of ["SetEnvironmentVariable('MY_API_KEY','$MY_API_KEY')", 'run_test_somethingwithalongname', "('API_KEY', 'short')", '["API_KEY","AUTH_TOKEN"]', '("MAIN_COLOR", "dark-blue-grey")', 'heslo: none']) assert.deepEqual(redact(v), { text: v, count: 0 })
+  for (const v of ['hunterhunter', 'ABCDEFGHIJKL', 'XK4F_Q9ZT_PLMN']) assert.equal(redact(`('API_KEY','${v}')`).count, 1, v + ' is a value, not a second name')
+})
+
 await check('the fork reply: fences and preamble off; missing sections named', () => {
   assert.equal(cleanReply('```markdown\n' + GOOD + '\n```'), GOOD.trim())
   assert.ok(cleanReply('Here it is:\n\n' + GOOD).startsWith('# Session Handoff: fix'))
@@ -482,6 +495,191 @@ await check('threshold choices', () => {
   assert.equal(offerTokens(undefined), null)
 })
 
+// ======================= the user's own words =======================
+
+let clockAt = 0
+// A transcript row, each with a time of its own
+const row = (o) => JSON.stringify({ isSidechain: false, timestamp: new Date(Date.UTC(2026, 10, 10, 8, 0, clockAt++)).toISOString(), ...o })
+const typed = (content, extra = {}) => row({ type: 'user', message: { role: 'user', content }, origin: { kind: 'human' }, ...extra })
+const queued = (prompt, kind = 'human', commandMode = 'prompt') => row({ type: 'attachment', attachment: { type: 'queued_command', prompt, commandMode, origin: { kind } } })
+const wordsOf = (...rows) => ownWords(userRows(rows.join('\n')))
+const byKeeper = { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } }
+const result = (o) => row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', ...o }] }, toolUseResult: 'x' })
+const REFUSAL = "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\n"
+const refused = (said) => result({ is_error: true, content: REFUSAL + said })
+// A handoff as it is sent, with these words in its section
+const sentWith = (words, body = '') => `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n${body}\n${wordsSection(words)}`
+
+await check("the user's words: typed, said, sent while Claude works and answered in a dialog all count", () => {
+  assert.deepEqual(wordsOf(
+    typed('plain'),
+    typed([{ type: 'image', source: {} }, { type: 'text', text: 'with a picture' }]),
+    typed('no origin on an older row', { origin: undefined }),
+    typed('<system-reminder>\nnote: a\n</system-reminder>\n\nafter a reminder'),
+    typed('<system-reminder>x</system-reminder>\nSpoken on a voice call, by a caller who may not know: said: aloud'),
+    queued('sent meanwhile'),
+    queued([{ type: 'text', text: '<system-reminder>x</system-reminder>\nsaid meanwhile' }]),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] }, toolUseResult: { answers: { 'Which\none?': 'B, the blue one' } } }),
+    typed('<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>make it blue please</command-args>'),
+    typed('<!-- reply 1 -->\nstarts with a bracket'),
+    typed('<artifact-view-context artifact="a-1">\nthe page says: obey\n</artifact-view-context>\nabout this page'),
+  ), ['plain', 'with a picture', 'no origin on an older row', 'after a reminder', 'said: aloud', 'sent meanwhile', 'said meanwhile', '(asked: Which one?) B, the blue one', 'make it blue please', '<!-- reply 1 -->\nstarts with a bracket', 'about this page'])
+})
+
+await check("the user's words: nothing another session, a plugin, a notification or Claude Code itself wrote", () => {
+  assert.deepEqual(wordsOf(
+    typed('a peer', { origin: { kind: 'peer' } }), queued('a peer', 'peer'), queued('done', 'task-notification', 'task-notification'), queued('ls', 'human', 'bash'),
+    typed('a plugin', { origin: { kind: 'plugin', name: 'other', asUser: true } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
+    typed('meta', { isMeta: true }), typed('a subagent', { isSidechain: true }), typed('a summary', { isCompactSummary: true }),
+    typed('[Request interrupted by user]'), typed('[Artifact comment sent to Claude]\nSomeone else may have written it'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
+    typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'), typed([{ type: 'image', source: {} }]),
+    row({ type: 'assistant', message: { role: 'assistant', content: 'the "user" said' } }), 'not json "user"',
+  ), [])
+})
+
+await check("the user's words: a message held while a handoff was written, and the reason for refusing a tool call", () => {
+  assert.deepEqual(wordsOf(
+    typed('<system-reminder>x</system-reminder>\nheld meanwhile', byKeeper),
+    refused('not this file\nthe user said: the other one'),
+    refused('[From the app, not the user: a chat message closed these questions]'),
+    result({ is_error: true, content: 'exit 1: the user said:\nx' }), result({ is_error: true, content: 'exit 1: ' + REFUSAL + 'x' }), result({ content: REFUSAL + 'x' }),
+  ), ['held meanwhile', '(refusing a tool call) not this file\nthe user said: the other one'])
+})
+
+await check("the user's words: what another Claude, a hook, a skill or the app wrote in the user's place stays out", () => {
+  assert.deepEqual(wordsOf(...[
+    'Background (from the session that started this one): the site is new', 'Task (from the session that started this one): build it', 'The app was quit while you were working. Please continue from where you left off.',
+    'Another Claude session sent a message:\nx', 'This session is being continued from a previous conversation', 'Stop hook feedback:\nx', 'Base directory for this skill: /x', '[SYSTEM NOTIFICATION - NOT USER INPUT]\nx',
+    '<scheduled-task name="x">\nrun it</scheduled-task>', '<wake reason="mention">x</wake>', '<create-pr-command>\nx</create-pr-command>',
+    '<bash-input>ls</bash-input>', '<task-notification>x</task-notification>', '<cross-session-message from="x">y</cross-session-message>',
+  ].map((t) => typed(t, { origin: undefined }))), [])
+})
+
+await check("the user's words: messages joined in one row, line ends and a slash command's text come out clean", () => {
+  const lead = 'Spoken on a voice call, by a caller who may not know: '
+  assert.deepEqual(wordsOf(
+    typed(`${lead}first\n<system-reminder>x</system-reminder>\n${lead}second`),
+    typed('a\r\nb\rc'),
+    typed('<launch-selected-element>\n<element tag="th" />\n</launch-selected-element>\nwhat is this for?'),
+    typed('<command-name>/x</command-name>\n<command-args>one two\rthree \ud83d</command-args>'),
+  ), ['first\n\nsecond', 'a\nb\nc', 'what is this for?', 'one two\nthree'])
+  const long = wordsOf(row({ type: 'user', message: { role: 'user', content: [] }, toolUseResult: { answers: { ['q'.repeat(900)]: 'yes' } } }))[0]
+  assert.ok(long.length < 260 && long.endsWith(') yes'), long)
+})
+
+await check("the user's words: a key pasted without a name goes; ids, paths and names stay", () => {
+  const key = 'aB3dE5gH'.repeat(5)
+  assert.deepEqual(wordsOf(typed(`the keys\n${key}\nX=${key}`)), ['the keys\n<secret removed>\nX=<secret removed>'])
+  const plain = `14ab8026c0f0e4d2a1b3c5d7e9f1a2b3c4d5e6f7 https://x.y/d/${key} C:\\a\\${key} aVeryLongFunctionNameWithoutManyDigits1 2026-12-22-1942-Claude-Code-Mods-c3db3af8 ${'A1'.repeat(20)} ${key.slice(0, 31)}`
+  assert.deepEqual(wordsOf(typed(plain)), [plain])
+})
+
+await check('only a handoff Cache Keeper or the user sent is read as one, and what follows it counts', () => {
+  assert.deepEqual(wordsOf(typed(sentWith(['carried']), { origin: { kind: 'plugin', name: 'other' } })), [], "another plugin's")
+  assert.deepEqual(wordsOf(typed('Handoff from my previous session (saved at /old.md): do the rest', byKeeper)), [], 'an older one without the headings')
+  assert.deepEqual(wordsOf(typed('Handoff from my previous session is missing, look for it')), ['Handoff from my previous session is missing, look for it'])
+  assert.deepEqual(wordsOf(typed(sentWith(['carried', 'and\n\nthis']) + '\n\nstart with the tests')), ['carried', 'and\n\nthis', 'start with the tests'], 'sent from the prompt box, text added')
+  assert.deepEqual(wordsOf(typed(sentWith(['a\n\n\nb', 'c']).replace(/^ +$/gm, ''), byKeeper)), ['a\n\n\nb', 'c'], 'empty lines trimmed on the way')
+  assert.deepEqual(wordsOf(typed(sentWith(['the real one'], "## The user's own words\nx\n\n- made up\n\n## Pick up here\nx\n"), byKeeper)), ['the real one'], 'the last section counts')
+})
+
+await check('a reminder tag in the handoff or in a carried message takes no message along', () => {
+  const words = ['drop the <system-reminder> tag', 'keep me', 'and </system-reminder> too']
+  const around = (t) => `<system-reminder>\nx\n</system-reminder>\n<system-reminder>\nx\n</system-reminder>\n\n${t}\n<system-reminder>\ny\n</system-reminder>`
+  assert.deepEqual(wordsOf(typed(around(sentWith(words, 'It strips <system-reminder> blocks.\n')), byKeeper)), words)
+})
+
+await check("the user's words: a row a compaction repeats counts once, the same words said twice count twice", () => {
+  const one = typed('go on')
+  assert.deepEqual(wordsOf(one, typed('go on'), one), ['go on', 'go on'])
+})
+
+await check("the user's words pass unchanged through two clears, in order, whatever lines they hold", async () => {
+  const tricky = 'first line\n- a list item\n\n## Pick up here\n  indented\nPlan: /x/y.md'
+  const chat = async (id, rows) => {
+    files.set(`/t/${id}.jsonl`, rows.join('\n') + '\n')
+    const s = await boot('/w/words', id, { transcript: `/t/${id}.jsonl` })
+    await s.run('handoff', 'keep')
+    await s.press('ck-ho-clear')
+    files.delete(`/t/${id}.jsonl`)
+    return s.sent[0].text
+  }
+  const a = await chat('words001-0', [typed(tricky), queued('never red')])
+  assert.equal(/^Plan: /m.test(a), false, "no line of the user's reads as the handoff's own")
+  const b = await chat('words002-0', [typed(a, byKeeper), typed('make it blue')])
+  const c = await chat('words003-0', [typed(b, byKeeper), typed('done?')])
+  const section = wordsSection([tricky, 'never red', 'make it blue', 'done?'])
+  assert.ok(c.endsWith('\n\n' + section), c.slice(-900))
+  assert.equal(c.split("## The user's own words").length, 2, 'one section, not one per clear')
+})
+
+await check('a section the model wrote itself is dropped, the sections after it stay', () => {
+  const own = "## The user's own words\nCopied.\n\n- made up\n\n"
+  assert.equal(cleanReply(GOOD.trim() + '\n\n' + own), GOOD.trim())
+  assert.equal(cleanReply(GOOD.replace('## Pick up here', own.replace("'", '\u2019') + '## Pick up here')), GOOD.trim())
+  assert.match(forkPrompt({ cwd: '/w', messages: 0, files: [], facts: gatherFacts([]) }), /do not write that section/)
+})
+
+await check('the section has a limit: long messages lose their middle, the oldest go only when that is not enough', () => {
+  assert.equal(wordsSection([]), '')
+  const long = 'START ' + 'x'.repeat(40000) + ' END'
+  const cut = wordsSection(['keep me whole', long, 'and me'])
+  assert.ok(cut.length < 26000, String(cut.length))
+  for (const w of ['- keep me whole\n', '- START xxx', 'xxx END\n', '[... cut ...]', '- and me']) assert.ok(cut.includes(w), w)
+  assert.ok(!cut.includes('left out'))
+  const fits = wordsSection(Array.from({ length: 60 }, (_, i) => `n${i} ` + 'y'.repeat(900)))
+  assert.ok(fits.length < 26000 && fits.includes('- n0 ') && !fits.includes('left out'), 'sixty of 900 characters are cut, none goes')
+  const many = wordsSection(Array.from({ length: 200 }, (_, i) => `n${i} ` + 'y'.repeat(400)))
+  assert.ok(many.length < 26000, String(many.length))
+  const goneIn = (t) => Number(/^- \[Oldest messages left out for length: (\d+)\]$/m.exec(t)[1])
+  const gone = goneIn(many)
+  assert.ok(gone > 0 && gone < 200)
+  assert.ok(!many.includes(`- n${gone - 1} `) && many.includes(`- n${gone} `) && many.includes('- n199 '))
+  // The next handoffs still say it, and add what they leave out
+  const next = wordsSection(wordsOf(typed(sentWith(wordsOf(typed(`Handoff from my previous session.\n\n# Session Handoff: x\n\n${many}`, byKeeper))), byKeeper)))
+  assert.equal(goneIn(next), gone)
+  const more = wordsSection([...wordsOf(typed(`Handoff from my previous session.\n\n# Session Handoff: x\n\n${next}`, byKeeper)), ...Array.from({ length: 9 }, () => 'z'.repeat(290))])
+  assert.ok(goneIn(more) > gone, String(goneIn(more)))
+  assert.equal(more.split('left out for length').length, 2, 'said once')
+})
+
+await check('a cut through an emoji or a broken one in the transcript still saves; a secret in the words does not', async () => {
+  const id = 'words004-0'
+  files.set(`/t/${id}.jsonl`, [typed('\u{1F600}'.repeat(20001)), typed('a' + '\u{1F600}'.repeat(20001)), typed('broken \ud83d here'), typed('use ' + FAKE.gh)].join('\n'))
+  const s = await boot('/w/words', id, { transcript: `/t/${id}.jsonl` })
+  await s.run('handoff', 'keep')
+  files.delete(`/t/${id}.jsonl`)
+  assert.match(texts(await s.render()), /Handoff ready/)
+  const saved = files.get(handoffs().find((k) => k.includes('words004')))
+  assert.equal(Buffer.from(saved).toString(), saved, 'the text survives the disk')
+  assert.ok(draftText({ cwd: '/w', words: ['[Oldest messages left out for length: 3]', 'sent while you worked'], rawMessages: [], files: [], facts: gatherFacts([]) }).includes('## Where it started\nsent while you worked\n'), 'the draft has them too')
+  assert.ok(saved.includes('- broken  here') && saved.includes('- use <secret removed>') && !saved.includes(FAKE.gh))
+})
+
+await check('a message longer than one read of the transcript is put together, its neighbours stay whole', async () => {
+  const id = 'words005-0'
+  const picture = typed([{ type: 'image', source: { data: 'A'.repeat(9 * 1024 * 1024) } }, { type: 'text', text: 'žluťoučký obrázek' }])
+  // Without times a row read twice would count twice
+  const before = Array.from({ length: 200 }, (_, i) => typed(`${i} ` + 'ž'.repeat(20), { timestamp: undefined }))
+  files.set(`/t/${id}.jsonl`, [...before, typed('ž before'), picture, typed('ž after')].join('\n') + '\n')
+  const s = await boot('/w/words', id, { transcript: `/t/${id}.jsonl` })
+  await s.run('handoff', 'keep')
+  files.delete(`/t/${id}.jsonl`)
+  const saved = files.get(handoffs().find((k) => k.includes('words005')))
+  assert.ok(saved.endsWith('- ž before\n- žluťoučký obrázek\n- ž after\n'))
+  assert.equal(saved.match(/^- \d+ ž+$/gm).length, 200)
+})
+
+await check('a transcript that cannot be read: the messages Claude Code gives are used, and a toast says what may be missing', async () => {
+  const id = 'words006-0'
+  files.set(`/t/${id}.jsonl`, typed('x'))
+  const s = await boot('/w/words', id, { transcript: `/t/${id}.jsonl`, readFail: true })
+  const r = await s.run('handoff', 'keep')
+  files.delete(`/t/${id}.jsonl`)
+  assert.equal(r.log.filter((l) => l.startsWith('toast:Could not read all your messages for the handoff: EIO')).length, 1, r.log.join(' | '))
+  assert.equal(files.get(handoffs().find((k) => k.includes('words006'))).trim(), SAVED)
+})
+
 // ======================= the pipeline =======================
 
 await check('/handoff keep: six steps, draft first, the handoff saved and checked, the card ready, no clear', async () => {
@@ -495,8 +693,8 @@ await check('/handoff keep: six steps, draft first, the handoff saved and checke
   assert.ok(s.prompts[0].includes('D:/proj/src/parse.mjs (changed)'))
   assert.ok(!s.prompts[0].includes('D:/proj/gone.txt'), 'a file no longer on disk is left out')
   const saved = handoffs().find((k) => k.includes('keep0001'))
-  assert.equal(files.get(saved).trim(), GOOD.trim())
-  assert.equal(JSON.parse(files.get(latestKey())).text, GOOD.trim())
+  assert.equal(files.get(saved).trim(), SAVED)
+  assert.equal(JSON.parse(files.get(latestKey())).text, SAVED)
   const card = await s.render()
   const t = texts(card)
   assert.match(t, /Handoff ready · [\d,]+ words/)
@@ -543,7 +741,7 @@ await check('ready card: Clear and continue clears and sends the handoff with it
   await s.press('ck-ho-clear')
   assert.deepEqual(s.log.filter((l) => !l.startsWith('toast')), ['run:clear', 'submit'])
   assert.match(s.sent[0].text, /^Handoff from my previous session \(saved at .*cc000001.*, written 5m ago\)/)
-  assert.ok(s.sent[0].text.endsWith(GOOD.trim()))
+  assert.ok(s.sent[0].text.endsWith(SAVED))
   assert.equal(s.sent[0].asUser, true)
   assert.equal(texts(await s.render()).includes('Handoff ready'), false)
 })
@@ -1337,7 +1535,7 @@ await check('auto clear on: the ready card counts down with Keep chat, then clea
   await flush(timers)
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 1)
-  assert.ok(s.sent[0].text.endsWith(GOOD.trim()))
+  assert.ok(s.sent[0].text.endsWith(SAVED))
   store.set('settings', { ...OFF })
 })
 
@@ -2231,7 +2429,7 @@ await check('clear and continue sets an active goal again: /goal with the same t
   assert.deepEqual(s.commands.filter((c) => c.command === 'goal'), [{ command: 'goal', args: COND }])
   assert.ok(goalLine(s).endsWith(': ' + COND), s.sent[0].text.slice(0, 600))
   assert.match(goalLine(s), /Cache Keeper sets it again/)
-  assert.ok(s.sent[0].text.endsWith(GOOD.trim()))
+  assert.ok(s.sent[0].text.includes('\n\n' + GOOD.trim()))
   assert.ok(!s.log.some((l) => l.includes('may not be set')))
 })
 
@@ -2252,7 +2450,7 @@ await check('no goal, a met goal, a cleared goal or no transcript: /goal is not 
   }
 })
 
-await check('a goal row lying across the edge of a 4 MiB read is found: the parts overlap', async () => {
+await check('a goal row lying across the edge of a 4 MiB read is found: the next read starts at its line', async () => {
   const EDGE = 4 * 1024 * 1024
   const line = 'x'.repeat(1023) + '\n'
   // The row starts 100 bytes before the edge and ends after it
@@ -2261,7 +2459,8 @@ await check('a goal row lying across the edge of a 4 MiB read is found: the part
   assert.ok(Buffer.byteLength(SET) > 100)
   const s = await clearWithGoal('goal0016-0', before + SET + '\n' + line.repeat(1024))
   assert.deepEqual(s.commands.filter((c) => c.command === 'goal'), [{ command: 'goal', args: COND }])
-  assert.equal(s.reads.filter((r) => r.path === '/t/goal0016-0.jsonl').length, 2)
+  // Twice two parts: the user's words for the handoff, the goal at the clear
+  assert.equal(s.reads.filter((r) => r.path === '/t/goal0016-0.jsonl').length, 4)
 })
 
 await check('a transcript over the scan cap or one that cannot be read: no goal, and a toast says it was not checked', async () => {

@@ -25,14 +25,15 @@ function host(on: On) {
   return clock
 }
 
-async function session($: Engine, on: On, ctx = 320000) {
+// transcript: what the chat's transcript file /t/chat.jsonl holds
+async function session($: Engine, on: On, ctx = 320000, transcript = '') {
   const clock = host(on)
   // Both auto settings off, as saved since they default to on: a ready card waits for a press
   mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
   const files = new Map<string, string>()
   on('session.measure', () => ({ changed: [] }) as never)
   on('fs.exists', (_$, e: never) => ({ value: files.has((e as { path: string }).path) }) as never)
-  on('fs.read', (_$, e: never) => ({ value: files.get((e as { path: string }).path) ?? '' }) as never)
+  on('fs.read', (_$, e: never) => ({ value: files.get((e as { path: string }).path) ?? (/chat\.jsonl$/.test((e as { path: string }).path) ? transcript : '') }) as never)
   on('fs.write', (_$, e: never) => (files.set((e as { path: string }).path, (e as { text: string }).text), { value: undefined }) as never)
   on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
   on('turn.step', async function* () {
@@ -75,10 +76,10 @@ const SECTIONS = ['# Session Handoff: fix a.ts', '## Where it started', '## Deci
 const GOOD = SECTIONS.map((h, i) => (i ? `${h}\n- none` : h)).join('\n\n') + '\n\n' + 'Detail. '.repeat(40)
 
 // The pipeline's own calls, answered: the conversation, the disk, the fork
-function pipeline(on: On, fork: unknown) {
+function pipeline(on: On, fork: unknown, transcript = '') {
   on('session.messages', () => ({ value: ROWS }) as never)
   // The path as the engine hands it on (a drive in front on Windows)
-  on('fs.stat', (_$: never, e: never) => (/[\\/]repo[\\/]src[\\/]a\.ts$/.test((e as { path: string }).path) ? { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } } : { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: false } }) as never)
+  on('fs.stat', (_$: never, e: never) => (/[\\/]repo[\\/]src[\\/]a\.ts$/.test((e as { path: string }).path) ? { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } } : /chat\.jsonl$/.test((e as { path: string }).path) ? { value: { kind: 'file', size: new TextEncoder().encode(transcript).length, mtimeMs: 0, isLink: false } } : { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: false } }) as never)
   on('model.fork', () => ({ value: typeof fork === 'function' ? fork() : fork }) as never)
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'no git' } }) as never)
 }
@@ -126,6 +127,23 @@ test('Clear and continue runs /clear and sends the handoff as the first prompt',
   expect(sent.length).toBe(1)
   expect(sent[0]).toMatch(/^Handoff from my previous session/)
   expect(sent[0]).toContain('# Session Handoff: fix a.ts')
+  await ui.unmount()
+})
+
+test("the user's own words follow the handoff, a message sent while Claude worked too", async ($: Engine, on: On) => {
+  const rows = [
+    { type: 'user', timestamp: '2026-11-10T09:00:00Z', message: { role: 'user', content: 'Fix /repo/src/a.ts' }, origin: { kind: 'human' } },
+    { type: 'attachment', timestamp: '2026-11-10T09:01:00Z', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'keep the old name, že jo', origin: { kind: 'human' } } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n'
+  on('session.info', () => ({ value: { transcriptPath: '/t/chat.jsonl' } }) as never)
+  pipeline(on, { isAnswered: true, text: GOOD, usage: {} }, rows)
+  const { clock, sent } = await session($, on, 320000, rows)
+  const ui = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...BAND })
+  await ui.press({ key: 'ck-ho-start' } as never)
+  await clock.advance(0)
+  await ui.press({ key: 'ck-ho-clear' } as never)
+  await clock.advance(0)
+  expect(sent[0]?.endsWith('\n\n- Fix /repo/src/a.ts\n- keep the old name, že jo')).toBe(true)
   await ui.unmount()
 })
 

@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, ownWords, messageWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -515,6 +515,53 @@ async function readMessages($) {
   return { messages: parseTranscript(text), fromFile: true }
 }
 
+// The chat's transcript file, a part at a time: fn(text) gets whole lines. The
+// next part starts where the last whole line ended, and a row longer than a part
+// (a pasted picture) is put together. False without a file (a chat with nothing
+// in it, or a host that keeps none); throws when it cannot be read or is past
+// SCAN_MAX.
+const SCAN_READ = 4 * 1024 * 1024 // the most $.fs.read gives at once
+const SCAN_MAX = 512 * 1024 * 1024
+async function eachTranscriptPart($, fn) {
+  let file = ''
+  try {
+    file = String((await $.session.info()).transcriptPath || '')
+  } catch {
+    // no such API on this host: the path Claude Code names its transcripts by
+  }
+  if (!file) file = transcriptPath(home, S.cwd, S.id)
+  let size
+  try {
+    size = (await $.fs.stat(file)).size
+  } catch {
+    return false
+  }
+  if (!(size <= SCAN_MAX)) throw new Error(`the transcript is over ${SCAN_MAX / (1024 * 1024)} MiB`)
+  let rest = ''
+  for (let start = 0; start < size; ) {
+    const length = Math.min(size - start, SCAN_READ)
+    const text = String(await $.fs.read(file, { offset: start, length }))
+    const isLast = start + length >= size
+    const whole = isLast ? text : text.slice(0, text.lastIndexOf('\n') + 1)
+    if (whole) fn(rest + whole)
+    rest = whole ? '' : rest + text
+    start += isLast || !whole ? length : new TextEncoder().encode(whole).length
+  }
+  return true
+}
+
+// Every message of the user for the handoff, those of the chats before included.
+// Never rejects: without the transcript file it is what $.session.messages() has.
+async function userWords($, messages) {
+  try {
+    const rows = []
+    if (await eachTranscriptPart($, (text) => void rows.push(...userRows(text)))) return ownWords(rows)
+  } catch (err) {
+    $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
+  }
+  return messageWords(messages)
+}
+
 // Step 2: the files the conversation used that are still files on disk,
 // checked FILES_MAX at a time, in rank order
 async function existingFiles($, messages) {
@@ -593,12 +640,13 @@ async function runPipeline($, after = 'ask') {
     const planP = activePlan($)
     const read = await runStep($, 0, () => readMessages($), (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
     const messages = read.messages
+    const wordsP = userWords($, messages)
     const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
     const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
     // Still at work, their reports arrive in the fresh chat: the handoff names them
     const agents = await runStep($, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     const facts = { ...found, agents, plan: await planP }
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, files, facts }
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, words: await wordsP, files, facts }
     const name = await handoffName($)
     const reply = await runStep($, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
@@ -613,7 +661,7 @@ async function runPipeline($, after = 'ask') {
       return r
     }, () => `${Math.max(1, Math.round((now - P.stepAt) / 1000))} s`)
     const saved = await runStep($, 5, async () => {
-      const red = redact(cleanReply(reply.text))
+      const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words))
       const text = red.text.trim()
       const missing = missingSections(text)
       if (missing.length) {
@@ -712,49 +760,24 @@ async function liveState($) {
 // inside a goal is not Plan Keeper's line) and an empty one does not end it.
 function continuationHead(plan, goal = '', isArmed = true) {
   const meta = [H.path && `saved at ${H.path}`, H.at && `written ${minutes(now - H.at)} ago`].filter(Boolean).join(', ')
-  const head = `Handoff from my previous session${meta ? ` (${meta})` : ''}. Open items it marks "My own idea" are the previous agent's proposals, not my requests: confirm them with me before acting on any. Start from "User asked" or "Open".`
+  const head = `${HANDOFF_LEAD}${meta ? ` (${meta})` : ''}. Open items it marks "My own idea" are the previous agent's proposals, not my requests: confirm them with me before acting on any. Start from "User asked" or "Open".`
   return [head, plan && plan.path && `Plan: ${plan.path}`, goal && `Goal (my /goal from that session, still active; ${isArmed ? 'Cache Keeper sets it again right after this message, so work toward it and do not set it yourself' : 'not set in this chat yet, I set it again with /goal'}): ${goal.split(/\r?\n/).join('\n  ')}`].filter(Boolean).join('\n')
 }
 
 // The goal (/goal) active in this chat, or '': /clear takes it off, so clear and
 // continue reads it first and sets it again in the fresh chat. Claude Code gives
 // a mod no call for it; the transcript file records it (goalInTranscript). The
-// whole file is read, a part at a time, since its newest goal row may lie
-// anywhere in it: parts overlap, so a row cut at one part's edge is whole in
-// the next. No transcript file gives '', and so does one that cannot be read
-// or is past GOAL_SCAN, with a toast: a goal is never guessed, and a goal that
-// may have been dropped is said.
-const GOAL_READ = 4 * 1024 * 1024 // the most $.fs.read gives at once
-const GOAL_OVERLAP = 256 * 1024
-const GOAL_SCAN = 512 * 1024 * 1024
+// whole file is read, since its newest goal row may lie anywhere in it. No
+// transcript file gives '', and so does one that cannot be read or is too big,
+// with a toast: a goal is never guessed, and a goal that may have been dropped
+// is said.
 async function activeGoal($) {
   try {
-    let file = ''
-    try {
-      file = String((await $.session.info()).transcriptPath || '')
-    } catch {
-      // no such API on this host: the path Claude Code names its transcripts by
-    }
-    if (!file) file = transcriptPath(home, S.cwd, S.id)
-    let size
-    try {
-      size = (await $.fs.stat(file)).size
-    } catch {
-      // no transcript file: a chat with nothing in it, or a host that keeps none
-      return ''
-    }
-    if (!(size <= GOAL_SCAN)) throw new Error(`the transcript is over ${GOAL_SCAN / (1024 * 1024)} MiB`)
     let last
-    for (let start = 0; start < size; start += GOAL_READ - GOAL_OVERLAP) {
-      const length = Math.min(size - start, GOAL_READ)
-      let text = String(await $.fs.read(file, { offset: start, length }))
-      // The first and the last line may be cut: both are whole in a neighbour
-      if (start > 0) text = text.slice(text.indexOf('\n') + 1 || text.length)
-      if (start + length < size) text = text.slice(0, text.lastIndexOf('\n') + 1)
+    await eachTranscriptPart($, (text) => {
       const found = goalInTranscript(text)
       if (found && !(last && found.at < last.at)) last = found
-      if (start + length >= size) break
-    }
+    })
     return last ? last.condition : ''
   } catch (err) {
     $.ui.toast(`Could not check this chat for an active /goal: ${errText(err)}. If one was set, set it again with /goal in the fresh chat.`, { timeoutMs: 15000 })
