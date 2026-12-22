@@ -1905,12 +1905,7 @@ async function heartbeat($, force) {
   } catch {
     // agent list unavailable: keep the last count
   }
-  try {
-    await $.store.set('hb:' + S.id, myHeartbeat())
-  } catch (err) {
-    if (!(await healStore($, err))) throw err
-    await $.store.set('hb:' + S.id, myHeartbeat())
-  }
+  await $.store.set('hb:' + S.id, myHeartbeat())
 }
 
 async function readFleet($) {
@@ -2031,7 +2026,8 @@ async function tick($) {
 // A power loss during the engine's write leaves the store file its full length in
 // NULs (or empty), and every $.store call then throws until the file is replaced.
 // Only such a file is replaced: it holds nothing to lose, any other malformed one
-// may still be saved by hand. True when the store works again.
+// may still be saved by hand. Called at a session's start alone: a power loss
+// ends every session. True when the store works again.
 async function healStore($, err) {
   const file = (/store file "?(.+?\.json)"? is malformed/.exec(String((err && err.message) || err)) || [])[1]
   if (!file) return false
