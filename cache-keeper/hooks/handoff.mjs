@@ -253,8 +253,9 @@ const USERINFO = /(\/\/[^\s:/@]+:)[^\s@/]+@/g
 const ENV_PASS = /\b([A-Z][A-Z0-9_]*PASS(?:WORD)?=["']?)([^\s"',;<>]{6,})/g
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi
 const BASIC = /\b(Authorization:\s*Basic\s+)[A-Za-z0-9+/]{12,}=*/gi
-// SetEnvironmentVariable('MY_API_KEY', '...'), a pair in a list
-const ENV_PAIR = /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)(["'])\s*,\s*["'])([^"'\s]{8,})(?=["'])/g
+// SetEnvironmentVariable('MY_API_KEY', '...'), a pair in a list; two names in a
+// list ("API_KEY", "AUTH_TOKEN") are no pair
+const ENV_PAIR = /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)(["'])\s*,\s*["'])(?![A-Z]+(?:_[A-Z]+)+["'])([^"'\s]{8,})(?=["'])/g
 // After a letter or digit it is part of a longer word (tokens:); after _ it is
 // the end of a name (MY_API_TOKEN=)
 const ASSIGNED = /(?<![A-Za-z0-9])((?:api[_-]?key|secret|token|password|passwd|heslo|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;<>]{8,})/gi

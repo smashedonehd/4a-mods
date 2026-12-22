@@ -365,7 +365,7 @@ await check("redaction: another service's live key, a key given as a pair, a Cze
     assert.equal(r.count, 1, v)
     assert.ok(!/plainvalue99|hunter2|a1b2c3d4/.test(r.text), r.text)
   }
-  for (const v of ["SetEnvironmentVariable('MY_API_KEY','$MY_API_KEY')", 'run_test_somethingwithalongname', "('API_KEY', 'short')", 'heslo: none']) assert.deepEqual(redact(v), { text: v, count: 0 })
+  for (const v of ["SetEnvironmentVariable('MY_API_KEY','$MY_API_KEY')", 'run_test_somethingwithalongname', "('API_KEY', 'short')", '["API_KEY","AUTH_TOKEN"]', '("MAIN_COLOR", "dark-blue-grey")', 'heslo: none']) assert.deepEqual(redact(v), { text: v, count: 0 })
 })
 
 await check('the fork reply: fences and preamble off; missing sections named', () => {
@@ -503,7 +503,9 @@ const typed = (content, extra = {}) => row({ type: 'user', message: { role: 'use
 const queued = (prompt, kind = 'human', commandMode = 'prompt') => row({ type: 'attachment', attachment: { type: 'queued_command', prompt, commandMode, origin: { kind } } })
 const wordsOf = (...rows) => ownWords(userRows(rows.join('\n')))
 const byKeeper = { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } }
-const refused = (said) => row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: `The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\n${said}` }] }, toolUseResult: 'x' })
+const result = (o) => row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', ...o }] }, toolUseResult: 'x' })
+const REFUSAL = "The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\n"
+const refused = (said) => result({ is_error: true, content: REFUSAL + said })
 // A handoff as it is sent, with these words in its section
 const sentWith = (words, body = '') => `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n${body}\n${wordsSection(words)}`
 
@@ -526,7 +528,7 @@ await check("the user's words: typed, said, sent while Claude works and answered
 await check("the user's words: nothing another session, a plugin, a notification or Claude Code itself wrote", () => {
   assert.deepEqual(wordsOf(
     typed('a peer', { origin: { kind: 'peer' } }), queued('a peer', 'peer'), queued('done', 'task-notification', 'task-notification'), queued('ls', 'human', 'bash'),
-    typed('a plugin', { origin: { kind: 'plugin', name: 'other' } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
+    typed('a plugin', { origin: { kind: 'plugin', name: 'other', asUser: true } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
     typed('meta', { isMeta: true }), typed('a subagent', { isSidechain: true }), typed('a summary', { isCompactSummary: true }),
     typed('[Request interrupted by user]'), typed('[Artifact comment sent to Claude]\nSomeone else may have written it'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
     typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'), typed([{ type: 'image', source: {} }]),
@@ -537,10 +539,10 @@ await check("the user's words: nothing another session, a plugin, a notification
 await check("the user's words: a message held while a handoff was written, and the reason for refusing a tool call", () => {
   assert.deepEqual(wordsOf(
     typed('<system-reminder>x</system-reminder>\nheld meanwhile', byKeeper),
-    refused('not this file\nthe other one'),
+    refused('not this file\nthe user said: the other one'),
     refused('[From the app, not the user: a chat message closed these questions]'),
-    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: 'exit 1: the user said:\nx' }] } }),
-  ), ['held meanwhile', '(refusing a tool call) not this file\nthe other one'])
+    result({ is_error: true, content: 'exit 1: the user said:\nx' }), result({ is_error: true, content: 'exit 1: ' + REFUSAL + 'x' }), result({ content: REFUSAL + 'x' }),
+  ), ['held meanwhile', '(refusing a tool call) not this file\nthe user said: the other one'])
 })
 
 await check("the user's words: what another Claude, a hook, a skill or the app wrote in the user's place stays out", () => {
@@ -567,7 +569,7 @@ await check("the user's words: messages joined in one row, line ends and a slash
 await check("the user's words: a key pasted without a name goes; ids, paths and names stay", () => {
   const key = 'aB3dE5gH'.repeat(5)
   assert.deepEqual(wordsOf(typed(`the keys\n${key}\nX=${key}`)), ['the keys\n<secret removed>\nX=<secret removed>'])
-  const plain = `14ab8026c0f0e4d2a1b3c5d7e9f1a2b3c4d5e6f7 https://x.y/d/${key} C:\\a\\${key} aVeryLongFunctionNameWithoutManyDigits1 2026-12-22-1942-Claude-Code-Mods-c3db3af8 ${'A1'.repeat(20)}`
+  const plain = `14ab8026c0f0e4d2a1b3c5d7e9f1a2b3c4d5e6f7 https://x.y/d/${key} C:\\a\\${key} aVeryLongFunctionNameWithoutManyDigits1 2026-12-22-1942-Claude-Code-Mods-c3db3af8 ${'A1'.repeat(20)} ${key.slice(0, 31)}`
   assert.deepEqual(wordsOf(typed(plain)), [plain])
 })
 
@@ -582,7 +584,7 @@ await check('only a handoff Cache Keeper or the user sent is read as one, and wh
 
 await check('a reminder tag in the handoff or in a carried message takes no message along', () => {
   const words = ['drop the <system-reminder> tag', 'keep me', 'and </system-reminder> too']
-  const around = (t) => `<system-reminder>\nx\n</system-reminder>\n\n${t}\n<system-reminder>\ny\n</system-reminder>`
+  const around = (t) => `<system-reminder>\nx\n</system-reminder>\n<system-reminder>\nx\n</system-reminder>\n\n${t}\n<system-reminder>\ny\n</system-reminder>`
   assert.deepEqual(wordsOf(typed(around(sentWith(words, 'It strips <system-reminder> blocks.\n')), byKeeper)), words)
 })
 
