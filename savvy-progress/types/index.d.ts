@@ -14,6 +14,8 @@ export type Flow = {
   skip?: string[]
   /** The runs an ended list counted. */
   ran?: string[]
+  /** On a list a handoff brought back after a /clear: the descriptions of the runs it had counted, which the clear took. */
+  started?: string[]
 }
 
 export type AgentStatus = 'running' | 'done' | 'failed'
