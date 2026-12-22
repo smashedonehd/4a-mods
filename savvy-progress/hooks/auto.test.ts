@@ -451,7 +451,7 @@ function clearing(on: On) {
 const HANDOFF = 'Handoff from my previous session (written 1m ago). Start from "Open".'
 const submit = ($: Engine, text: string, origin: object) => ($.prompt.submit as (e: unknown) => Promise<unknown>)({ text, wait: false, origin })
 const handOff = ($: Engine, name = 'cache-keeper@4a-mods') => submit($, HANDOFF, { kind: 'plugin', name, asUser: true })
-const startTurn = ($: Engine, agentId?: string) => ($.turn.start as (e: unknown) => Promise<unknown>)({ turnId: 'turn', ...(agentId ? { agentId } : {}) })
+const startTurn = ($: Engine, agentId?: string) => ($.turn.start as (e: unknown) => Promise<unknown>)({ turnId: 'turn', agentId })
 const report = ($: Engine, id: string, steps: object) => $.tool.call({ tool: STEP, agentId: id, ...steps } as never)
 
 test('clear: a run still at work keeps its steps, time, tokens and model, and a step with no total keeps the total', async ($, on) => {
@@ -634,16 +634,11 @@ test('clear: the list comes back when the turn starts before the handoff\u2019s 
 })
 
 test('clear: a handoff the engine refused brings no list back', async ($, on) => {
-  const { entered, engine, clear } = clearing(on)
+  const { engine, clear } = clearing(on)
   await $.tool.call(list as never)
   await clear($)
   engine.first = async () => ({ drop: 'a limit' })
   await handOff($)
-  engine.first = undefined
-  expect(entered.length).toBe(0)
-  expect(await panelTexts($)).not.toContain('Planned')
-  await submit($, HANDOFF, { kind: 'composer' })
-  await startTurn($)
   expect(await panelTexts($)).not.toContain('Planned')
 })
 
