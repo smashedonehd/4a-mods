@@ -202,3 +202,21 @@ test('cli: a record with more steps done than planned draws a full bar, not a lo
   expect(bars).toEqual(['█'.repeat(20)])
   await ui.unmount()
 })
+
+test('cli: a worker not read yet at a handoff counts its task as started', async ($, on) => {
+  const { store } = session(on, 'P', {})
+  on('classic.SessionStart', () => ({}) as never)
+  const entered: { context?: readonly string[] }[] = []
+  on('prompt.submit', (_$, e) => {
+    entered.push(e)
+    return { text: e.text } as never
+  })
+  await $.session.start(start as never)
+  await $.tool.call({ tool: PROGRESS, title: 'Ship it', tasks: [{ title: 'Build the import', tier: 'light' }, { title: 'Write the docs', tier: 'light' }] } as never)
+  await $.session.end({ reason: 'clear', sessionId: 'P' } as never)
+  await $.classic.SessionStart({ source: 'clear' } as never)
+  store.set('cli/P/W', { title: 'Build the import', model: 'claude-haiku-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
+  await $.prompt.submit({ text: 'Handoff from my previous session', origin: { kind: 'plugin', name: 'cache-keeper' } } as never)
+  expect(entered[0]?.context?.[0]).toContain('- Write the docs\n')
+  expect(entered[0]?.context?.[0]).not.toContain('Build the import')
+})

@@ -35,6 +35,8 @@ const CLI_BRIEF = `CLI workers mode is on (savvy-progress). Before each Agent to
 To start one: write the brief to a file, then run in a new terminal tab (PowerShell, cwd a full path):
 $env:SAVVY_PROGRESS_PARENT = '<PARENT ID>'; $env:SAVVY_PROGRESS_TASK = '<title>'; $env:CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = '1'; claude -n '<title>' --model <model id> --effort <effort> 'Read <brief path> and do what it says.'
 Always pass --model and --effort; never leave the worker on the default model. The brief must say: before any other work call mcp__savvy-progress__step with total (3-8 steps), done 0 and task '<title>', and again as each step ends; when finished, report to the parent session with SendMessage. <title> is the task's title in \`progress\`, word for word.`
+// How the prompt Cache Keeper sends after its clear begins: the mods share no code
+const HANDOFF_LEAD = 'Handoff from my previous session'
 const PANE = 'savvy-agents'
 const TIERS: readonly string[] = ['fable', 'heavy', 'careful', 'medium', 'light']
 // The tools' schemas are advice to the model, not a check: what a call may ask
@@ -599,9 +601,14 @@ type Planned = PlannedTask & { n: number }
 
 const plannedOf = (f: Flow | null, list: AgentRun[]): Planned[] => {
   if (!f || isOver(f)) return []
-  const started = new Set(list.map(a => norm(a.description)))
+  const started = new Set([...(f.started ?? []), ...list.map(a => a.description)].map(norm))
   return (f.tasks ?? []).map((t, i) => ({ ...t, n: i + 1 })).filter(t => !started.has(norm(t.title)))
 }
+
+// Beside the handoff that brings a list back: the titles only a `progress` call had named
+const listBrief = (title: string, left: Planned[]): string => `The task list "${title}" from before the clear is back in the agents panel (savvy-progress), so do not report it again. Its tasks not started yet:
+${left.map(t => `- ${t.title}`).join('\n')}
+This is not a request to start them: the handoff says what to do next. When you do start one, use its title here word for word as the Agent tool's \`description\` (or as a CLI worker's title), so the panel matches the run to its task. If the plan changes, send \`tasks\` to \`${TOOL}\` again with the title "${title}".`
 
 // A finished run that works again (a follow-up sent to it) goes to the end of the
 // list: it joins the current wave. Left in its old place it would reopen its own
@@ -617,13 +624,14 @@ const roundOf = (list: AgentRun[], description: string): number =>
 
 type Listed = Awaited<ReturnType<EngineInterface['agent']['list']>>[number]
 
-// Adds to `agents` a run for an agent the engine lists and this session never saw
-// start, unless it has one. Its time and tokens count from now.
-const addUnseen = async ($: EngineInterface, info: Listed, model: string): Promise<void> => {
+// Adds to `agents` a run for an agent the engine lists, unless it has one: the run it
+// had before a /clear (taken out of `kept`: once it ends, a follow-up counts anew), else
+// a new one whose time and tokens count from now.
+const addUnseen = async ($: EngineInterface, info: Listed, model: string, kept: Map<string, AgentRun>): Promise<void> => {
   const at = await $.clock.now()
   await update($, agents, list => {
     if (list.some(a => a.agentId === info.id)) return list
-    const run: AgentRun = {
+    const run: AgentRun = kept.get(info.id) ?? {
       id: info.id,
       agentId: info.id,
       type: info.type,
@@ -640,6 +648,7 @@ const addUnseen = async ($: EngineInterface, info: Listed, model: string): Promi
     }
     return [...list, run].slice(-200)
   })
+  kept.delete(info.id)
 }
 
 // The engine's own list of agents, empty when it cannot be read.
@@ -649,10 +658,10 @@ const listedAgents = ($: EngineInterface): Promise<Listed[]> => $.agent.list().c
 // a skill runs in a fork, which starts with no `agent.spawn`) gets one, from what
 // `$.agent.list()` says of it. An id that list does not name is a workflow's
 // agent or a fork of the engine's own: no run.
-const foundRun = async ($: EngineInterface, agentId: string, model: string): Promise<void> => {
+const foundRun = async ($: EngineInterface, agentId: string, model: string, kept: Map<string, AgentRun>): Promise<void> => {
   if ((await read($, agents)).some(a => a.agentId === agentId)) return
   const info = (await listedAgents($)).find(a => a.id === agentId)
-  if (info) await addUnseen($, info, model)
+  if (info) await addUnseen($, info, model, kept)
 }
 
 type TurnUsage = Parameters<typeof costOf>[1]
@@ -1607,6 +1616,10 @@ export const register: Register = (on, options) => {
   let listings = 0
   let awaited = 0
   let awaitedSince = 0
+  // What the last /clear took from the state: the runs then at work, and the open list,
+  // which waits here for Cache Keeper's handoff until the fresh chat's first turn
+  const keptRuns = new Map<string, AgentRun>()
+  let keptList: Flow | null = null
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1748,10 +1761,26 @@ export const register: Register = (on, options) => {
     return {}
   })
 
-  // Only the user's own prompt (typed here or through Remote Control) in a session that is no worker gets the brief
+  // Cache Keeper's handoff goes on with the work of the cleared chat, so its open list comes
+  // back once that prompt is in, unless nothing of it is left. The prompts it held during the
+  // clear come from it too: the text tells them apart.
+  // Only the user's own prompt (typed here or through Remote Control) in a session that is no worker gets the CLI brief
   on('prompt.submit', async ($, e, next) => {
+    const isHandoff = e.origin.kind === 'plugin' && /^cache-keeper(?:@|$)/.test(e.origin.name) && e.text.startsWith(HANDOFF_LEAD)
     const isAsked = selfId && !w.key && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
-    return next(isAsked ? { ...e, context: [...(e.context ?? []), CLI_BRIEF.replace('<PARENT ID>', () => selfId)] } : e)
+    let brief = isAsked ? CLI_BRIEF.replace('<PARENT ID>', () => selfId) : ''
+    let list = isHandoff ? keptList : null
+    if (list) {
+      // A CLI worker that reported just now has started its task
+      await readWorkers($, w, selfId)
+      const { runs } = countedRuns(list, await read($, agents))
+      const left = plannedOf(list, runs)
+      if (left.length) brief = listBrief(list.title, left)
+      else if (!runs.length) list = null
+    }
+    const entered = await next(brief ? { ...e, context: [...(e.context ?? []), brief] } : e)
+    if (list && entered.drop === undefined) await update($, flow, () => list)
+    return entered
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
@@ -1827,7 +1856,11 @@ export const register: Register = (on, options) => {
   // the person. A prompt alone moves nothing: one dropped before its turn
   // would leave the avatar thinking while idle.
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await setPose($, 'think')
+    if (e.agentId === undefined) {
+      // A fresh chat that starts with no handoff is on another topic
+      keptList = null
+      await setPose($, 'think')
+    }
     return next(e)
   })
   on('tool.call', async ($, e, next) => {
@@ -1836,6 +1869,7 @@ export const register: Register = (on, options) => {
   })
 
   // A reported list is not carried over a /clear: the row is then the runs still at work.
+  // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
     if (w.isOn && e.reason !== 'clear') {
       try {
@@ -1846,7 +1880,13 @@ export const register: Register = (on, options) => {
       }
     }
     if (e.reason === 'clear') {
+      keptRuns.clear()
+      keptList = null
       try {
+        const runs = await read($, agents)
+        const f = await read($, flow)
+        for (const a of runs) if (a.status === 'running' && a.agentId) keptRuns.set(a.agentId, a)
+        if (f?.skip && !f.isFinished) keptList = { ...f, started: [...(f.started ?? []), ...countedRuns(f, runs).runs.map(a => a.description)] }
         await update($, flow, () => null)
       } catch {
         // The end's short bound ran out: the engine's own clear takes the state
@@ -1856,8 +1896,9 @@ export const register: Register = (on, options) => {
   })
 
   // /clear starts a new session in the same process: the runs are gone, the agents
-  // are not, and no `session.start` fires. The ones still at work get a run at
-  // once, not at their next model request. Their model shows with that request.
+  // are not, and no `session.start` fires. The ones still at work get their run back at
+  // once, not at their next model request. One with no run before the clear gets a new
+  // one, and its model shows with that request.
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
     // The id stays the old one (workers report to it); a reload must know it is ours
     if (!w.key && selfId) {
@@ -1871,7 +1912,8 @@ export const register: Register = (on, options) => {
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {
-      if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '')
+      if (ENGINE_END[info.status]) keptRuns.delete(info.id)
+      if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '', keptRuns)
     }
     await restoreCli($, selfId)
     return next(e)
@@ -1937,7 +1979,7 @@ export const register: Register = (on, options) => {
     if (!agentId || !usage) return result
 
     const model = usage.model || e.model
-    await foundRun($, agentId, model)
+    await foundRun($, agentId, model, keptRuns)
     await update($, agents, list =>
       resumedLast(list, agentId).map((a): AgentRun =>
         a.agentId !== agentId
@@ -1992,7 +2034,7 @@ export const register: Register = (on, options) => {
     if (agentId) {
       // A late end of a run the list cleared from the panel does not bring it back as a new one
       const isCleared = (await read($, flow))?.skip?.some(k => k.startsWith(`${agentId}@`))
-      if (!isCleared) await foundRun($, agentId, e.usage?.model || '')
+      if (!isCleared) await foundRun($, agentId, e.usage?.model || '', keptRuns)
       await endRun($, agentId, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now(), e.usage)
     }
     return next(e)
