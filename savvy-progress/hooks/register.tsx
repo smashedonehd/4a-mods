@@ -623,14 +623,17 @@ const roundOf = (list: AgentRun[], description: string): number =>
   1 + list.filter(a => norm(a.description) === norm(description) && description).length
 
 type Listed = Awaited<ReturnType<EngineInterface['agent']['list']>>[number]
+// By agent id
+type KeptRuns = Map<string | undefined, AgentRun>
 
 // Adds to `agents` a run for an agent the engine lists, unless it has one: the run it
-// had before a /clear (one of `kept`), else a new one whose time and tokens count from now.
-const addUnseen = async ($: EngineInterface, info: Listed, model: string, kept: AgentRun[]): Promise<void> => {
+// had before a /clear (taken out of `kept`: once it ends, a follow-up counts anew), else
+// a new one whose time and tokens count from now.
+const addUnseen = async ($: EngineInterface, info: Listed, model: string, kept: KeptRuns): Promise<void> => {
   const at = await $.clock.now()
   await update($, agents, list => {
     if (list.some(a => a.agentId === info.id)) return list
-    const run: AgentRun = kept.find(a => a.agentId === info.id) ?? {
+    const run: AgentRun = kept.get(info.id) ?? {
       id: info.id,
       agentId: info.id,
       type: info.type,
@@ -647,6 +650,7 @@ const addUnseen = async ($: EngineInterface, info: Listed, model: string, kept: 
     }
     return [...list, run].slice(-200)
   })
+  kept.delete(info.id)
 }
 
 // The engine's own list of agents, empty when it cannot be read.
@@ -656,7 +660,7 @@ const listedAgents = ($: EngineInterface): Promise<Listed[]> => $.agent.list().c
 // a skill runs in a fork, which starts with no `agent.spawn`) gets one, from what
 // `$.agent.list()` says of it. An id that list does not name is a workflow's
 // agent or a fork of the engine's own: no run.
-const foundRun = async ($: EngineInterface, agentId: string, model: string, kept: AgentRun[]): Promise<void> => {
+const foundRun = async ($: EngineInterface, agentId: string, model: string, kept: KeptRuns): Promise<void> => {
   if ((await read($, agents)).some(a => a.agentId === agentId)) return
   const info = (await listedAgents($)).find(a => a.id === agentId)
   if (info) await addUnseen($, info, model, kept)
@@ -1616,7 +1620,7 @@ export const register: Register = (on, options) => {
   let awaitedSince = 0
   // What the last /clear took from the state: the runs then at work, and the open list,
   // which waits here for Cache Keeper's handoff until the fresh chat's first turn
-  let keptRuns: AgentRun[] = []
+  const keptRuns: KeptRuns = new Map()
   let keptList: Flow | null = null
 
   on('session.start', async ($, e, next) => {
@@ -1760,20 +1764,25 @@ export const register: Register = (on, options) => {
   })
 
   // Cache Keeper's handoff goes on with the work of the cleared chat, so its open list comes
-  // back. The prompts it held during the clear come from it too: the text tells them apart.
+  // back once that prompt is in, unless nothing of it is left. The prompts it held during the
+  // clear come from it too: the text tells them apart.
   // Only the user's own prompt (typed here or through Remote Control) in a session that is no worker gets the CLI brief
   on('prompt.submit', async ($, e, next) => {
     const isHandoff = e.origin.kind === 'plugin' && /^cache-keeper(?:@|$)/.test(e.origin.name ?? '') && e.text.startsWith(HANDOFF_LEAD)
     const isAsked = selfId && !w.key && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
     let brief = isAsked ? CLI_BRIEF.replace('<PARENT ID>', () => selfId) : ''
-    if (isHandoff && keptList) {
-      const list = keptList
-      keptList = null
-      await update($, flow, () => list)
-      const left = plannedOf(list, countedRuns(list, await read($, agents)).runs)
+    let list = isHandoff ? keptList : null
+    if (list) {
+      // A CLI worker that reported just now has started its task
+      await readWorkers($, w, selfId)
+      const { runs } = countedRuns(list, await read($, agents))
+      const left = plannedOf(list, runs)
       if (left.length) brief = listBrief(list.title, left)
+      else if (!runs.length) list = null
     }
-    return next(brief ? { ...e, context: [...(e.context ?? []), brief] } : e)
+    const entered = await next(brief ? { ...e, context: [...(e.context ?? []), brief] } : e)
+    if (list && entered.drop === undefined) await update($, flow, () => list)
+    return entered
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
@@ -1873,12 +1882,12 @@ export const register: Register = (on, options) => {
       }
     }
     if (e.reason === 'clear') {
-      keptRuns = []
+      keptRuns.clear()
       keptList = null
       try {
         const runs = await read($, agents)
         const f = await read($, flow)
-        keptRuns = runs.filter(a => a.status === 'running')
+        for (const a of runs) if (a.status === 'running') keptRuns.set(a.agentId, a)
         if (f?.skip && !f.isFinished) keptList = { ...f, started: [...(f.started ?? []), ...countedRuns(f, runs).runs.map(a => a.description)] }
         await update($, flow, () => null)
       } catch {
@@ -1905,6 +1914,7 @@ export const register: Register = (on, options) => {
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
     // "running": it waits for an event of its own.
     for (const info of await listedAgents($)) {
+      if (ENGINE_END[info.status]) keptRuns.delete(info.id)
       if (!info.teammateId && (info.status === 'running' || info.status === 'waiting' || info.status === 'pending')) await addUnseen($, info, '', keptRuns)
     }
     await restoreCli($, selfId)

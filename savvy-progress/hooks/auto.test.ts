@@ -429,7 +429,12 @@ function clearing(on: On) {
     return next(e)
   })
   const entered: { context?: readonly string[] }[] = []
+  const refuse = { next: false }
   on('prompt.submit', (_$, e) => {
+    if (refuse.next) {
+      refuse.next = false
+      return { drop: 'a limit' } as never
+    }
     entered.push(e)
     return { text: e.text, context: e.context } as never
   })
@@ -441,7 +446,7 @@ function clearing(on: On) {
     await meanwhile?.()
     await cleared($)
   }
-  return { clock: clearable(on), entered, clear }
+  return { clock: clearable(on), entered, refuse, clear }
 }
 
 const HANDOFF = 'Handoff from my previous session (written 1m ago). Start from "Open".'
@@ -493,6 +498,47 @@ test('clear: an agent that ended during the clear does not come back, and one wi
   expect(await shown($)).toBe('0/1')
 })
 
+test('clear: a run that ends during the clear ends with its own steps and time', async ($, on) => {
+  const { clock, clear } = clearing(on)
+  listed(on, 'x')
+  await spawn($, 'x')
+  await report($, 'x', { total: 5, done: 2 })
+  clock.now += 60_000
+  await clear($, () => finish($, 'x'))
+  expect(await panelTexts($)).toContain('5/5 · ')
+  expect(await panelTexts($)).toContain('1:00')
+})
+
+test('clear: a run kept over it is used once, and a follow-up hours later counts from its own start', async ($, on) => {
+  const { clock, clear } = clearing(on)
+  listed(on, 'x', 'y:completed')
+  for (const id of ['x', 'y']) {
+    await spawn($, id)
+    await step($, id)
+    await report($, id, { total: 5, done: 2, note: 'old note' })
+  }
+  await clear($)
+  await finish($, 'x')
+  // A new list takes the ended run from the panel
+  clock.now += 60_000
+  await $.tool.call(list as never)
+  expect(await panelTexts($)).not.toContain('Old x')
+  clock.now += 3 * 3_600_000
+  // x ended after the clear, y during it
+  for (const id of ['x', 'y']) {
+    await step($, id)
+    clock.now += 1000
+    await finish($, id)
+    clock.now += 1000
+  }
+  const texts = await panelTexts($)
+  expect(texts).toContain('Old x')
+  expect(texts).toContain('Old y')
+  expect(texts).not.toContain('/5')
+  // Two tokens and a second each
+  expect(texts).toContain('4 tokens · 0:03')
+})
+
 test('clear: the open list comes back with the handoff, and Claude is told the titles not started yet', async ($, on) => {
   const { entered, clear } = clearing(on)
   listed(on, 'x')
@@ -529,9 +575,10 @@ test('clear: a list carried over two handoffs keeps what had started before the 
   await spawn($, 'x')
   await spawn($, 'b')
   await finish($, 'b')
-  for (let i = 0; i < 2; i++) {
+  // The plugin's name comes with its marketplace or without
+  for (const name of ['cache-keeper', 'cache-keeper@4a-mods']) {
     await clear($)
-    await handOff($)
+    await handOff($, name)
     await startTurn($)
   }
   expect(entered[1]?.context?.[0]).toContain('- Task c\n')
@@ -548,6 +595,47 @@ test('clear: with every task started the list comes back and the handoff passes 
   await handOff($)
   expect(await panelTexts($)).toContain('Ship it')
   expect(entered[0]?.context).toBeUndefined()
+})
+
+test('clear: a run that ended before the list began leaves its task of the same title waiting', async ($, on) => {
+  const { clock, entered, clear } = clearing(on)
+  // The title sent first keeps the run in the panel
+  await $.tool.call({ tool: PROGRESS, title: 'Ship it' } as never)
+  clock.now += 1000
+  await spawn($, 'c')
+  await finish($, 'c')
+  await $.tool.call(list as never)
+  expect(await panelTexts($)).toContain('Task c | ✓')
+  await clear($)
+  await handOff($)
+  expect(await panelTexts($)).toContain('Planned · 3')
+  expect(entered[0]?.context?.[0]).toContain('- Task c\n')
+})
+
+test('clear: a list with no task left and no run at work does not come back', async ($, on) => {
+  const { entered, clear } = clearing(on)
+  await $.tool.call(list as never)
+  for (const id of ['x', 'b', 'c']) {
+    await spawn($, id)
+    await finish($, id)
+  }
+  await clear($)
+  await handOff($)
+  expect(await panelTexts($)).not.toContain('Ship it')
+  expect(entered[0]?.context).toBeUndefined()
+})
+
+test('clear: a handoff the engine refused brings no list back', async ($, on) => {
+  const { entered, refuse, clear } = clearing(on)
+  await $.tool.call(list as never)
+  await clear($)
+  refuse.next = true
+  await handOff($)
+  expect(entered.length).toBe(0)
+  expect(await panelTexts($)).not.toContain('Planned')
+  await submit($, HANDOFF, { kind: 'composer' })
+  await startTurn($)
+  expect(await panelTexts($)).not.toContain('Planned')
 })
 
 for (const [name, text, origin] of [
