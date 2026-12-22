@@ -11,24 +11,30 @@ const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: f
 // engine's five cells wider
 const laidOut = (columns: number) => ({ ...BAND, props: { ...(BAND.props as object), bodyColumns: columns } as never, viewport: { columns: columns + 5, rows: 40 } })
 
-async function session($: Engine, on: On, ctx = 320000) {
+// What every session's start asks of the engine, answered
+function host(on: On) {
   const clock = mock.clock(on, { now: Date.parse('2026-11-10T10:00:00Z') })
   mock.env(on, { HOME: '/home/t' })
-  // Both auto settings off, as saved since they default to on: a ready card waits for a press
-  mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
-  const files = new Map<string, string>()
   on('session.id', () => ({ value: 'abcdef01-0000' }) as never)
   on('session.cwd', () => ({ value: '/repo' }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
+  on('state.get', () => ({ value: { value: undefined } }) as never)
+  on('state.set', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }) as never)
+  on('session.start', async () => ({ cwd: '/repo' }) as never)
+  return clock
+}
+
+async function session($: Engine, on: On, ctx = 320000) {
+  const clock = host(on)
+  // Both auto settings off, as saved since they default to on: a ready card waits for a press
+  mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
+  const files = new Map<string, string>()
   on('session.measure', () => ({ changed: [] }) as never)
   on('fs.exists', (_$, e: never) => ({ value: files.has((e as { path: string }).path) }) as never)
   on('fs.read', (_$, e: never) => ({ value: files.get((e as { path: string }).path) ?? '' }) as never)
   on('fs.write', (_$, e: never) => (files.set((e as { path: string }).path, (e as { text: string }).text), { value: undefined }) as never)
-  on('state.get', () => ({ value: { value: undefined } }) as never)
-  on('state.set', () => ({ value: undefined }) as never)
   on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
-  on('agent.list', () => ({ value: [] }) as never)
-  on('session.start', async () => ({ cwd: '/repo' }) as never)
   on('turn.step', async function* () {
     return { turnId: 't', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'claude-opus-5-5', input_tokens: 10, output_tokens: 10, cache_read_input_tokens: ctx, cache_creation_input_tokens: 0 } } as never
   })
@@ -580,4 +586,59 @@ test('a survey up: the band hands the engine placeholder on untouched', async ($
   const ui = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...BAND, props: { ...(BAND.props as object), hasSurvey: true } as never })
   expect(await ui.drawn()).toMatchObject({ type: 'engine' })
   await ui.unmount()
+})
+
+// The engine's store over a file: malformed text makes every call throw, as the engine does
+const STORE = 'C:\\Users\\t\\.claude\\plugins\\store\\cache-keeper_4a-mods-0.json'
+async function tornStart($: Engine, on: On, first: string, meanwhile?: string) {
+  const disk = { text: first, writes: 0 }
+  const commands: string[] = []
+  const toasts: string[] = []
+  // A hook that denies is a $ call that throws
+  const over = (use: (data: Record<string, unknown>) => unknown) => {
+    try {
+      return { value: use(JSON.parse(disk.text)) } as never
+    } catch {
+      if (meanwhile) disk.text = meanwhile // another session replaces it right after
+      return { deny: `cache-keeper@4a-mods: store file ${STORE} is malformed (the JSON is not an object)` } as never
+    }
+  }
+  host(on)
+  on('store.get', (_$, e: never) => over((data) => data[(e as { key: string }).key]))
+  on('store.keys', () => over(Object.keys))
+  on('store.set', (_$, e: never) => over((data) => {
+    const { key, value } = e as { key: string; value: unknown }
+    disk.text = JSON.stringify({ ...data, [key]: value })
+  }))
+  on('fs.exists', () => ({ value: false }) as never)
+  on('fs.read', () => ({ value: disk.text }) as never)
+  on('fs.write', (_$, e: never) => (disk.writes++, (disk.text = (e as { text: string }).text), { value: undefined }) as never)
+  on('command.register', (_$, e: never) => (commands.push((e as { name: string }).name), { value: { command: (e as { name: string }).name } }) as never)
+  on('ui.toast', (_$, e: never) => (toasts.push(JSON.stringify(e)), { value: undefined }) as never)
+  await Promise.resolve($.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal', isInteractive: true } as never)).catch(() => {})
+  return { disk, commands, toasts }
+}
+const ZEROS = '\0'.repeat(500)
+
+for (const [name, text] of [['of NULs', ZEROS], ['of 0 bytes', '']]) test(`a store file ${name} (a power loss) is replaced at the start: commands register, the heartbeat saves`, async ($: Engine, on: On) => {
+  const { disk, commands, toasts } = await tornStart($, on, text)
+  expect(commands).toContain('cache')
+  expect(Object.keys(JSON.parse(disk.text))).toContain('hb:abcdef01-0000')
+  expect(toasts.filter((t) => t.includes('power loss')).length).toBe(1)
+})
+
+test('a store another session replaced first is used as it is', async ($: Engine, on: On) => {
+  const { disk, commands, toasts } = await tornStart($, on, ZEROS, '{"offerAt":"300k","settings":{"guard":false}}')
+  expect(commands).toContain('cache')
+  expect(disk.writes).toBe(0)
+  expect(JSON.parse(disk.text).offerAt).toBe('300k')
+  // Loading settings saved before autoV writes them back with it: they were loaded
+  expect(JSON.parse(disk.text).settings).toMatchObject({ guard: false, autoV: 1 })
+  expect(toasts.length).toBe(0)
+})
+
+for (const [name, tail] of [['cut off', ''], ['ending in NULs', ZEROS]]) test(`a malformed store file that still holds text is never overwritten (${name})`, async ($: Engine, on: On) => {
+  const text = '{"settings":{"guard"' + tail
+  const { disk } = await tornStart($, on, text)
+  expect(disk.text).toBe(text)
 })

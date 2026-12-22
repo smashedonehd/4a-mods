@@ -2023,6 +2023,26 @@ async function tick($) {
   $.ui.invalidate('ui.render')
 }
 
+// A power loss during the engine's write leaves the store file its full length in
+// NULs (or empty), and every $.store call then throws until the file is replaced.
+// Only such a file is replaced: it holds nothing to lose, any other malformed one
+// may still be saved by hand. Called at a session's start alone: a power loss
+// ends every session. True when the store works again.
+async function healStore($, err) {
+  const file = (/store file "?(.+?\.json)"? is malformed/.exec(String((err && err.message) || err)) || [])[1]
+  if (!file) return false
+  let torn = false
+  try {
+    torn = /^\0*$/.test(await $.fs.read(file))
+    if (torn) await $.fs.write(file, '{}')
+    await $.store.keys() // works too when another session replaced it first
+  } catch {
+    return false
+  }
+  if (torn) $.ui.toast('Cache Keeper: its saved settings were lost in a power loss or crash. Defaults are back; set yours again with /cache.', { timeoutMs: 15000 })
+  return true
+}
+
 async function loadSettings($) {
   const saved = await $.store.get('settings')
   if (saved && typeof saved === 'object') {
@@ -2080,7 +2100,12 @@ export function register(on, options) {
     S.model = await $.session.model()
     // A handoff saved before a restart shows up on the band and in /handoff continue
     await loadLatestHandoff($)
-    await loadSettings($)
+    try {
+      await loadSettings($)
+    } catch (err) {
+      if (!(await healStore($, err))) throw err
+      await loadSettings($)
+    }
     await loadHeld($)
     await readRecording($)
     names.cache = (await registerCommand($, 'cache', 'Cache Keeper status and settings', '[ttl 5|60|auto] [guard on|off] [big 150k] [alerts on|off] [handoff 300k|off|auto on|off] [autoclear on|off]')) || names.cache
