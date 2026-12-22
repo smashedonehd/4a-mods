@@ -2029,15 +2029,15 @@ async function tick($) {
 }
 
 // A power loss during the engine's write leaves the store file its full length in
-// NULs, and every $.store call then throws until the file is replaced. Only an
-// all-NUL file is replaced: it holds nothing to lose, and any other malformed one
-// may be another session's write caught halfway. True when the store works again.
+// NULs (or empty), and every $.store call then throws until the file is replaced.
+// Only such a file is replaced: it holds nothing to lose, any other malformed one
+// may still be saved by hand. True when the store works again.
 async function healStore($, err) {
   const file = (/store file "?(.+?\.json)"? is malformed/.exec(String((err && err.message) || err)) || [])[1]
   if (!file) return false
   let torn = false
   try {
-    torn = /^\0+$/.test(await $.fs.read(file))
+    torn = /^\0*$/.test(await $.fs.read(file))
     if (torn) await $.fs.write(file, '{}')
     await $.store.keys() // works too when another session replaced it first
   } catch {

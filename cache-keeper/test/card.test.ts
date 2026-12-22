@@ -623,8 +623,8 @@ async function tornStart($: Engine, on: On, first: string, meanwhile?: string) {
 }
 const ZEROS = '\0'.repeat(500)
 
-test('a store file of NULs (a power loss) is replaced at the start: commands register, the heartbeat saves', async ($: Engine, on: On) => {
-  const { disk, commands, toasts } = await tornStart($, on, ZEROS)
+for (const [name, text] of [['of NULs', ZEROS], ['of 0 bytes', '']]) test(`a store file ${name} (a power loss) is replaced at the start: commands register, the heartbeat saves`, async ($: Engine, on: On) => {
+  const { disk, commands, toasts } = await tornStart($, on, text)
   expect(commands).toContain('cache')
   expect(Object.keys(JSON.parse(disk.text))).toContain('hb:abcdef01-0000')
   expect(toasts.filter((t) => t.includes('power loss')).length).toBe(1)
@@ -638,14 +638,17 @@ test('a store file torn mid-session is replaced by the next turn', async ($: Eng
 })
 
 test('a store another session replaced first is used as it is', async ($: Engine, on: On) => {
-  const { disk, commands, toasts } = await tornStart($, on, ZEROS, '{"offerAt":"300k"}')
+  const { disk, commands, toasts } = await tornStart($, on, ZEROS, '{"offerAt":"300k","settings":{"guard":false}}')
   expect(commands).toContain('cache')
   expect(disk.writes).toBe(0)
   expect(JSON.parse(disk.text).offerAt).toBe('300k')
+  // Loading settings saved before autoV writes them back with it: they were loaded
+  expect(JSON.parse(disk.text).settings).toMatchObject({ guard: false, autoV: 1 })
   expect(toasts.length).toBe(0)
 })
 
-test('a malformed store file that still holds text is never overwritten', async ($: Engine, on: On) => {
-  const { disk } = await tornStart($, on, '{"settings":{"guard"')
-  expect(disk.text).toBe('{"settings":{"guard"')
+for (const [name, tail] of [['cut off', ''], ['ending in NULs', ZEROS]]) test(`a malformed store file that still holds text is never overwritten (${name})`, async ($: Engine, on: On) => {
+  const text = '{"settings":{"guard"' + tail
+  const { disk } = await tornStart($, on, text)
+  expect(disk.text).toBe(text)
 })
