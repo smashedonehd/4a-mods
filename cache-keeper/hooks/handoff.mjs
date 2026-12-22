@@ -255,7 +255,7 @@ const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi
 const BASIC = /\b(Authorization:\s*Basic\s+)[A-Za-z0-9+/]{12,}=*/gi
 // SetEnvironmentVariable('MY_API_KEY', '...'), a pair in a list; two names in a
 // list ("API_KEY", "AUTH_TOKEN") are no pair
-const ENV_PAIR = /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)(["'])\s*,\s*["'])(?![A-Z]+(?:_[A-Z]+)+["'])([^"'\s]{8,})(?=["'])/g
+const ENV_PAIR = /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)["']\s*,\s*["'])(?![A-Z]+(?:_[A-Z]+)+["'])([^"'\s]{8,})(?=["'])/g
 // After a letter or digit it is part of a longer word (tokens:); after _ it is
 // the end of a name (MY_API_TOKEN=)
 const ASSIGNED = /(?<![A-Za-z0-9])((?:api[_-]?key|secret|token|password|passwd|heslo|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;<>]{8,})/gi
@@ -283,8 +283,7 @@ export function redact(input) {
   text = text.replace(USERINFO, (_, lead) => (count++, lead + SECRET + '@'))
   text = text.replace(BEARER, (_, lead) => (count++, lead + SECRET))
   text = text.replace(BASIC, (_, lead) => (count++, lead + SECRET))
-  text = text.replace(ENV_PASS, (all, lead, value) => (value.startsWith(SECRET) || isReference(value) ? all : (count++, lead + SECRET)))
-  text = text.replace(ENV_PAIR, (all, lead, _q, value) => (value.startsWith(SECRET) || isReference(value) ? all : (count++, lead + SECRET)))
+  for (const re of [ENV_PASS, ENV_PAIR]) text = text.replace(re, (all, lead, value) => (value.startsWith(SECRET) || isReference(value) ? all : (count++, lead + SECRET)))
   text = text.replace(ASSIGNED, (all, lead, value) => (value === SECRET || isReference(value) ? all : (count++, lead + SECRET)))
   return { text, count }
 }
@@ -369,7 +368,7 @@ export function userRows(jsonl) {
     if (!queued && row.type !== 'user') continue
     const answers = !queued && row.toolUseResult && row.toolUseResult.answers
     if (answers && typeof answers === 'object') {
-      for (const [q, a] of Object.entries(answers)) out.push({ at, text: `(asked: ${clip(q.replace(/\s+/g, ' '), 200)}) ${a}` })
+      for (const [q, a] of Object.entries(answers)) out.push({ at, text: `(asked: ${clip(q, 200)}) ${a}` })
       continue
     }
     if (queued && queued.commandMode !== 'prompt') continue
@@ -409,8 +408,7 @@ function wordsIn(handoff) {
 }
 
 // Every message of the user, oldest first: those the chat's handoff brought, then
-// the chat's own. A row seen twice (parts of a file overlap, a compaction repeats
-// rows) counts once.
+// the chat's own. A row seen twice (a compaction repeats rows) counts once.
 export function ownWords(rows) {
   const seen = new Set()
   const carried = []
@@ -422,9 +420,9 @@ export function ownWords(rows) {
     // A handoff is not cleaned as a whole: a tag one of its messages names would
     // take the messages after it along
     const bare = String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
-    const handoff = bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length)) ? wordsIn(bare) : null
-    if (handoff) carried.push(...handoff.words)
-    const words = ownText(handoff ? handoff.rest : bare)
+    const handoff = bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length)) ? wordsIn(bare) : { words: [], rest: bare }
+    carried.push(...handoff.words)
+    const words = ownText(handoff.rest)
     if (words) own.push(words)
   }
   return [...carried, ...own]
@@ -436,19 +434,19 @@ export const messageWords = (messages) => ownWords((messages || []).filter((m) =
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
-export function wordsSection(all, max = WORDS_MAX) {
+export function wordsSection(all) {
   if (!all.length) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
   const row = (cap) => (t) => '- ' + (t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t).replace(/\n/g, '\n  ')
   const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
   let rows
-  for (const cap of [max, 8000, 4000, 2000, 1000, 500, 300]) {
+  for (const cap of [WORDS_MAX, 8000, 4000, 2000, 1000, 500, 300]) {
     rows = words.map(row(cap))
-    if (size(rows) <= max) break
+    if (size(rows) <= WORDS_MAX) break
   }
   let left = size(rows)
   let from = 0
-  while (left > max) left -= rows[from++].length + 1
+  while (left > WORDS_MAX) left -= rows[from++].length + 1
   const gone = all.reduce((n, w) => n + Number((WORDS_GONE.exec(w) || [])[1] || 0), from)
   return [WORDS_HEADING, WORDS_NOTE, '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
 }
@@ -541,7 +539,7 @@ ${forkPrompt(g)}`
 // The model-free draft, saved before the fork: the facts and the user's own
 // requests in the handoff's sections, so a failed fork still leaves a start
 export function draftText(g) {
-  const asks = (g.words || messageWords(g.rawMessages)).filter((t) => !WORDS_GONE.test(t)).map((t) => clip(t.replace(/\s+/g, ' '), 300))
+  const asks = (g.words || messageWords(g.rawMessages)).filter((t) => !WORDS_GONE.test(t)).map((t) => clip(t, 300))
   const first = asks[0] || 'unknown'
   return `# Session Handoff: draft without the model step (${g.cwd})
 

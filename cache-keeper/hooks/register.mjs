@@ -661,7 +661,7 @@ async function runPipeline($, after = 'ask') {
       return r
     }, () => `${Math.max(1, Math.round((now - P.stepAt) / 1000))} s`)
     const saved = await runStep($, 5, async () => {
-      const red = redact([cleanReply(reply.text), wordsSection(g.words)].filter(Boolean).join('\n\n'))
+      const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words))
       const text = red.text.trim()
       const missing = missingSections(text)
       if (missing.length) {
