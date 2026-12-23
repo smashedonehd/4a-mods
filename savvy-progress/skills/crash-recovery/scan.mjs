@@ -58,12 +58,12 @@ function transcript(file, cut) {
     const synthetic = e.message?.model === '<synthetic>'
     // A meta entry without an origin is a note Claude Code makes at any step. With one it is a request: a message from
     // another session or from the parent of an agent, a notice.
-    const note = e.isMeta && !e.origin
+    const aside = e.isMeta && !e.origin
     if (at > cut) {
       before ??= copy()
       // The old process can outlive the app and write on for a while. A new one starts with a line of the app, a prompt,
       // or a result that says the call was interrupted.
-      if (synthetic || (e.type === 'user' && ((!results.length && !note) || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
+      if (synthetic || (e.type === 'user' && ((!results.length && !aside) || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
       if (stopped && e.type === 'assistant' && !synthetic) wokenAt ||= at
     }
     // Only the text: a notice quoted in the result of a call is not one.
@@ -104,7 +104,7 @@ function transcript(file, cut) {
       continue
     }
     const said = textOf(c).replace(/<system-reminder[\s\S]*?<\/system-reminder[^>]*>/g, '').trim()
-    if (note || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
+    if (aside || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
     s.at = at
     s.done = said.startsWith('[Request interrupted')
     s.handed = false
@@ -130,13 +130,13 @@ const commands = (uses, told, died) => [...uses].filter(([id, u]) => {
 /** Unfinished agents of a session: one row per agent id, however many copies a clear left behind. */
 function deadAgents(files, told, cut, died) {
   const byId = new Map()
-  for (const session of files) {
-    const dir = subagents(session)
+  for (const file of files) {
+    const dir = subagents(file)
     for (const f of list(dir)) {
       const id = f.name.match(/^agent-([\w-]+)\.jsonl$/)?.[1]
-      const file = path.join(dir, f.name)
-      if (!id || mtime(file) < died - RECENT) continue
-      const t = transcript(file, cut)
+      const agentFile = path.join(dir, f.name)
+      if (!id || mtime(agentFile) < died - RECENT) continue
+      const t = transcript(agentFile, cut)
       const a = byId.get(id) ?? { ...t, what: '' }
       for (const when of ['before', 'stopped', 'now']) if (t[when].at > a[when].at) a[when] = t[when]
       a.wokenAt ||= t.wokenAt
