@@ -108,7 +108,7 @@ Not checked in a running app: the tests drive the module against a fake host, an
 
 ## Savvy Progress
 
-By [johnnyvizz](https://github.com/johnnyvizz), MIT, copied from [johnnyvizz/claude-kit](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-progress) (version 1.2.1), plus one 4A-Mods change in 1.3.0: the progress bar draws by itself for subagents, even when nothing reported a plan. Since 1.10.0 it counts one unit from the first run; since 1.14.0 that unit is the agents' steps, done out of total over the runs handed out (`5/9 steps`), where it was ended runs until 1.13.0. Since 1.8.0 workers started as their own `claude` process (`claude -p`, terminal workers) show too, and since 1.9.0 their rows open their transcript in [CLI Agents](#cli-agents). Since 1.15.0 a subagent still at work keeps its steps, time and cost over a `/clear`, and Cache Keeper's clear and continue brings an open task list back. Details in [savvy-progress/README.md](savvy-progress/README.md).
+By [johnnyvizz](https://github.com/johnnyvizz), MIT, copied from [johnnyvizz/claude-kit](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-progress) (version 1.2.1), plus one 4A-Mods change in 1.3.0: the progress bar draws by itself for subagents, even when nothing reported a plan. Since 1.10.0 it counts one unit from the first run; since 1.14.0 that unit is the agents' steps, done out of total over the runs handed out (`5/9 steps`), where it was ended runs until 1.13.0. Since 1.8.0 workers started as their own `claude` process (`claude -p`, terminal workers) show too, and since 1.9.0 their rows open their transcript in [CLI Agents](#cli-agents). Since 1.15.0 a subagent still at work keeps its steps, time and cost over a `/clear`, and Cache Keeper's clear and continue brings an open task list back. Since 1.16.0 the sessions Claude starts in the Desktop app (`start_session`) show in the panel too. Details in [savvy-progress/README.md](savvy-progress/README.md).
 
 - **Agents panel** (`/agents-info`): running, finished and planned subagents with model, effort, task progress, context fill, estimated cost and time.
 - **Progress bar** above the prompt: one `Agents` row counting the agents' steps, done out of total: a running agent's reported steps, all of an ended one's, `0/1` for one with no report. A task list, as the [savvy-flow](https://github.com/johnnyvizz/claude-kit/tree/main/plugins/savvy-flow) skill reports one, adds the tasks not yet started. That skill and its `savvy-*` agents are not part of 4A-Mods.
@@ -130,10 +130,10 @@ By [Kurt Buhler](https://github.com/data-goblin), MIT, copied from [data-goblin/
 
 Code Mode runs only in an interactive `claude` in a terminal, never in the Desktop app or a subagent. CLI Agents shows such a terminal session, started as a worker of the chat, the way the chat shows a subagent. Details in [cli-agents/README.md](cli-agents/README.md).
 
-- **Pane** (`/cli-agents`): the chat's CLI workers, and the shown one's transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
+- **Pane** (`/cli-agents`): the chat's CLI workers, with Savvy Progress 1.16.0 or later also the sessions it started in the Desktop app, and the shown one's transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
 - **Message this agent:** a box under the transcript sends the worker a message, as SendMessage does.
 - **From Savvy Progress:** each CLI row in its panel has a `Transcript ›` button that opens the pane on that worker. Needs Savvy Progress 1.9.0 or later.
-- Not a real Background tasks row: the Desktop app draws those only for its own subagents. The worker is started in a terminal with `SAVVY_PROGRESS_PARENT` set to the chat's id.
+- Not a real Background tasks row: the Desktop app draws those only for its own subagents. A terminal worker is started with `SAVVY_PROGRESS_PARENT` set to the chat's id; a session started with `start_session` needs nothing.
 
 ## Connector Trim
 
