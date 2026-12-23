@@ -411,11 +411,16 @@ test('the simplify skill with no branch named is about the only one worked on; a
   await skill('simplify')
   await skill('code-review', { args: '12' })
   expect(await stop($)).toContain('no review yet')
+})
+
+test('the simplify skill with no branch named and two worked on is about neither', async ($, on) => {
+  const big = { git: APP, diff: [['src/a.ts', 401]] as [string, number][] }
+  world(on, { ...app(), '/w/x': repo(big), '/w/y': repo({ branch: 'feat/y', head: 'y1', ...big }) })
+  await start($)
+  await edit($)
   await edit($, '/w/y/a.ts')
-  w.session = 's2'
-  ;(w.repos['/w/y'] as Repo).diff = [['src/a.ts', 401]]
-  await skill('simplify')
-  expect(await stop($), 'two are worked on').toContain('feat/y (401 code lines against origin/dev): over 400 and no simplify pass yet')
+  await $.tool.call({ tool: 'Skill', skill: 'simplify' } as never)
+  expect((await stop($))?.match(/no simplify pass yet/g)?.length).toBe(2)
 })
 
 test('a weak review does not move the commit a re-review starts from', async ($, on) => {
