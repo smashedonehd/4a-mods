@@ -248,6 +248,20 @@ export function restart(logText, at) {
   return { at: cut, died, since, crashed, exact: first >= 0, ended, tabs, tree: mem && `${mem.match(/tree_rss_sum=(\d+)MB/)?.[1]} MB at ${mem.slice(11, 19)}` }
 }
 
+/** A file of the app's log, with only the lines restart() looks for and the ones around each start: all the files together have 50 MB. */
+function logOf(file) {
+  const out = []
+  let last
+  for (const l of linesOf(file)) {
+    if (!/^\0*\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l)) continue
+    const start = l.includes('Starting app')
+    if (start && last) out.push(last)
+    last = l
+    if (start || !out.length || /trigger=interval|(?:Pausing|Stopping) session|iterator completed|quit|typing into|Shell PTY/.test(l)) { out.push(l); last = undefined }
+  }
+  return [...out, last ?? ''].join('\n')
+}
+
 function appPaths() {
   const { LOCALAPPDATA = '', APPDATA = '' } = process.env
   const home = os.homedir()
@@ -315,10 +329,10 @@ export function scan({ root, stores, cut, died = cut, since, ended = new Map(), 
     const { from, began } = origin(all(id)[0])
     seen.add(id)
     if (seen.has(from?.id)) return { began }
-    return ['clear', 'compact'].includes(from?.via) ? starter(from.id, seen) : { id: from?.id, began }
+    return ['clear', 'compact'].includes(from?.via) ? starter(from.id, seen) : { id: from?.id, via: from?.via, began }
   }
   // Closing a tab of the app's terminal ends the worker that was typed into it. Not known which of two tabs: the last one.
-  const closed = ({ id, began }) => Math.max(...tabs.filter(x => x.tab.split('::')[0] === owned.get(id) && x.at <= began && began - x.at < MIN).map(x => x.closed))
+  const closed = ({ id, via, began }) => Math.max(...tabs.filter(x => via === 'launch' && x.tab.split('::')[0] === owned.get(id) && x.at <= began && began - x.at < MIN).map(x => x.closed))
   // Without a record: terminals, `claude -p` workers, test runs. A chat of the app without one was deleted.
   const other = new Map()
   for (const id of files.keys()) {
@@ -396,12 +410,12 @@ function main(argv) {
   if (!(hours > 0)) return console.error('--hours needs a number, such as 6.'), 1
   const found = appPaths()
   const log = opt('log') ?? found.logs[0]
-  let text = read(log), r = restart(text, at)
+  let text = logOf(log), r = restart(text, at)
   // The app cuts its log into files of 10 MB: go back until the start of the old instance is in it.
   for (let n = 1; !r?.exact; n++) {
     const older = log?.replace(/main\.log$/, `main${n}.log`)
     if (!older || older === log || !fs.existsSync(older)) break
-    text = `${read(older)}\n${text}`
+    text = `${logOf(older)}\n${text}`
     r = restart(text, at)
   }
   if (!r) return console.error('No restart found in the app log. Pass --at "YYYY-MM-DD HH:MM", the time the app came back; without a log, the time of the crash.'), 1

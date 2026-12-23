@@ -237,6 +237,7 @@ app('byhand', ['byhand'])
 started('t5', [['launch', 'byhand']], inTab(-20), 'cli')
 started('t6', [['launch', 'byhand']], [ask(-29, 'build it'), say(-28, 'Built.')], 'cli')
 started('t7', [['clear', 't6']], inTab(-19), 'cli')
+started('t8', [['subprocess', 'byhand']], inTab(-29)) // in a shell of the chat, not in the tab
 const tabs = [['byhand::c1', -29.05, -10], ['tabs::c1', -29.05, -10], ['tabs::c2', -26.05], ['tabs::c3', -23.05, -10], ['tabs::c4', -23.05], ['tabs::c5', -20.05, -19], ['other::c1', -29.05]].map(([tab, typed, closed]) => ({ tab: `local_${tab}`, at: Date.parse(at(typed)), closed: closed && Date.parse(at(closed)) }))
 
 // A session in a terminal has no app record; one from before the app started and a desktop session without a record are left out.
@@ -260,7 +261,7 @@ const outside = ['term', 'termboss', 'termsilent', 'termwaits', 'w10', 'w11', 'w
 assert.deepEqual(r.outside.map(s => s.id).sort(), outside)
 assert.equal(r.outside.at(-1).id, 'termsilent')
 const tree = s => s.workers.length ? [s.id, ...s.workers.map(tree)] : s.id
-assert.deepEqual(['boss', 'byhand', 'sleeper', 'tabs'].map(name => tree(by[name])), [['boss2', 'w1', ['w2b', 'w3']], ['byhand', 't5'], ['sleeper', 'w5'], ['tabs', 't2', 't3', 't4']])
+assert.deepEqual(['boss', 'byhand', 'sleeper', 'tabs'].map(name => tree(by[name])), [['boss2', 'w1', ['w2b', 'w3']], ['byhand', 't5', 't8'], ['sleeper', 'w5'], ['tabs', 't2', 't3', 't4']])
 assert.deepEqual(tree(r.outside.find(s => s.id === 'termboss')), ['termboss', 'w8'])
 assert.deepEqual(['w6', 'w7', 'w9', 'w10', 'w11'].map(id => r.outside.find(s => s.id === id).starter), ['shelf', undefined, undefined, 'bare', undefined])
 assert.equal(by.boss.cut, false, 'a finished turn that waits for a worker is not cut')
@@ -358,7 +359,7 @@ assert.deepEqual(talk.tabs, [{ tab: 'local_idle::c1', at: time('10:04:00'), clos
 const local = min => { const d = new Date(cut + min * 60_000); return new Date(d - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace('T', ' ') }
 const logFile = path.join(dir, 'main.log')
 const min = t => (t - cut) / 60_000
-const events = [[-420, 'Starting app {'], ...[...ended].flatMap(([id, t]) => [[min(t) - 0.1, `Stopping session ${id}`], [min(t), `Session ${id} query iterator completed`]]),
+const events = [[-420, 'Starting app {'], [-2, '[process-memory] trigger=interval tree_rss_sum=4000MB'], [-1, 'nothing that matters'], ...[...ended].flatMap(([id, t]) => [[min(t) - 0.1, `${id === 'local_paused' ? 'Pausing' : 'Stopping'} session ${id}`], [min(t), `Session ${id} query iterator completed`]]),
   ...tabs.flatMap(x => [[min(x.at), `[terminal] typing into ${x.tab}: typed after 9 ms`], ...x.closed ? [[min(x.closed), `Shell PTY for session ${x.tab} exited (stale)`]] : []])]
   .sort((a, b) => a[0] - b[0]).map(([t, text]) => `${local(t)} [info] ${text}\n`).join('')
 fs.writeFileSync(logFile, `${local(-430)} [info] cut off\n${events}${local(-0.5)} [info] last words\n${local(0)} [info] Starting app {\n`)
@@ -368,7 +369,7 @@ const here = ['--root', root, '--store', store, '--log', logFile]
 const command = (...args) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 const run = (...more) => command(...more, ...here)
 const out = run()
-for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, `The old instance started at ${local(-420)}: everything`, `ended without a quit too, at ${local(-430)}: run this again with --at "${local(-420)}"`, 'INTERRUPTED: 22 app sessions, 9 outside the app, 22 agents, 9 workers', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term\n', `(claude -p)  w6\n   cut mid-turn, last entry ${local(-2)}; not woken\n   started by session shelf, which is not listed\n`,
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}. Memory of the app and its children: 4000 MB at ${local(-2).slice(11)}.`, `The old instance started at ${local(-420)}: everything`, `ended without a quit too, at ${local(-430)}: run this again with --at "${local(-420)}"`, 'INTERRUPTED: 22 app sessions, 9 outside the app, 22 agents, 10 workers', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term\n', `(claude -p)  w6\n   cut mid-turn, last entry ${local(-2)}; not woken\n   started by session shelf, which is not listed\n`,
   `   turn finished, still waiting, last entry ${local(-14)}; not woken\n`, `\n   worker (claude -p)  w1\n      cut mid-turn, last entry ${local(-2)}; not woken\n      folder`, `\n   turn finished, still waiting, last entry ${local(-399)}`, 'workflow wf_silent: dead, silent since', '\n   worker (terminal)  w2b\n      turn finished, still waiting', '\n      worker (claude -p)  w3\n         cut mid-turn', '      no result: Bash "its build"',
   `cut mid-turn, silent since ${local(-399).slice(5, 16)}, may have ended before the crash, last entry`, `agent a18 "job a18": dead, silent since ${local(-190).slice(5, 16)}, may have ended before the crash\n     no result: Read "" (${local(-190).slice(11)})\n   last words`,
   'NOTHING OPEN: 6, and 1 silent for more than 3 hours before the crash (--hours lists them).', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
@@ -383,14 +384,15 @@ for (const wrong of ['6h', '0']) assert.throws(() => run('--hours', wrong))
 for (const name of ['--at', '--hours']) assert.throws(() => command(...here, name), 'an option without its value')
 assert.ok(!run('--hours', '11').includes('silent for more than 11'))
 // The start of the old instance is two files back, its last line in the one between.
-fs.writeFileSync(path.join(dir, 'main2.log'), events)
-fs.writeFileSync(path.join(dir, 'main1.log'), `${local(-0.5)} [info] last words\n`)
+fs.writeFileSync(path.join(dir, 'main2.log'), `${local(-440)} [info] first\n${local(-430.5)} [info] willQuit: handler is ready for quit, so quitting\n${local(-430)} [info] bye\n${events}`)
+fs.writeFileSync(path.join(dir, 'main1.log'), `${local(-3 * 24 * 60)} [info] a file that starts long before\n${local(-0.5)} [info] last words {\n  more: 1\n`)
 fs.writeFileSync(logFile, `${local(13 * 60)} [info] Starting app {\n`)
 const rotated = run()
 for (const line of ['agent a4 "job a4": dead\n', `Last line of the old instance: ${local(-0.5)}.`, `The old instance started at ${local(-420)}: everything`, 'worker (terminal)  t2\n']) assert.ok(rotated.includes(line), `${line}\nis not in\n${rotated}`)
+assert.ok(!rotated.includes('ended without a quit'))
 assert.ok(!rotated.includes('(terminal)  t1\n'), 'the tab closed two files back')
 fs.rmSync(path.join(dir, 'main2.log'))
-assert.ok(run().includes(`The log does not say when the old instance started: only what wrote since ${local(-0.5 - 24 * 60)} is listed.`))
+assert.ok(run().includes(`The log does not say when the old instance started: only what wrote since ${local(-3 * 24 * 60)} is listed.`))
 assert.ok(!fs.existsSync(path.join(dir, 'fsmonitor-ran')), 'git status ran a program of the repository')
 
 fs.rmSync(dir, { recursive: true })
