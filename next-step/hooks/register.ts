@@ -434,8 +434,8 @@ export const register: Register = on => {
     if (e.permission_mode === 'plan') return r
     if (QUESTION.test(e.last_assistant_message ?? '')) return r
     const notes = await attempt($, async () => {
-      // A worker started with `claude -p` draws nowhere; the desktop app, a program's child too, does
-      if (!watched.size || !(await $.session.surfaces()).length) return []
+      // Nobody attends a worker started with `claude -p`. Not told by `surfaces()`, empty in the desktop app too, nor by `$.env`, which a worker inherits from the app
+      if (!watched.size || (await $.process.hookEnv()).CLAUDE_CODE_SESSION_ATTENDED !== '1') return []
       return Promise.all([...watched.values()].map(w => attempt($, () => stopNote($, w, e.stop_hook_active))))
     })
     const told = notes?.filter(t => t !== undefined) ?? []
