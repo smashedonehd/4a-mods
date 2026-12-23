@@ -49,7 +49,7 @@ An agent whose description, name or type says simplify, review or audit (or `kon
 
 **Only reviewed:** a branch no chat here ever edited or committed on gets a record of its review and no more: no next step with the report, none at the end of the turn. The edits a reviewer makes to try things out do not count as work. A branch named by one plain word (`docs`) is recognised only as `origin/docs`, in quotes or after "branch".
 
-**A session of its own:** a `claude` started with such a name (`claude -n 'Review feat/x' …`), in a terminal or with `-p`, records itself at the end of its turn, whatever folder it runs in. The branch is the one its last message names, else the one its shell commands name, else the one of its folder. A review counts only once that message gives a verdict, for the commit the branch was at when the look began; a later look in the same session replaces the record. It is told no next step, and its helpers and skills are part of it, not checks of their own. The chat that started it reads the result with its next message from the mod.
+**A session of its own:** a `claude` started with a name whose first two words say so (`claude -n 'Review feat/x' …`), in a terminal or with `-p`, records itself at the end of its turn, whatever folder it runs in. The branch is the one its last message names, else the one its shell commands name, else the one of its folder. A review counts only once that message gives a verdict, for the commit the branch was at when the look began; a later look in the same session replaces the record. It is told no next step, and its helpers and skills are part of it, not checks of their own. The chat that started it reads the result with its next message from the mod.
 
 Records are kept per repository and branch, so they outlive `/clear` and a handoff, for 30 days after the last change. A merge ends them: later work on the branch is reviewed anew.
 
@@ -65,6 +65,6 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A session counts as headless when it draws nowhere (`$.session.surfaces()` is empty).
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
 - When the reviewed commit no longer exists in the repository, the mod says nothing about the branch.
-- Built and tried on Claude Code 2.1.355 and 2.1.357; older versions were not tried.
+- Built and tried on Claude Code 2.1.357; the first version also on 2.1.355, older ones not.
 
 MIT, by 4AM.
