@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { kindOf, namedIn, skillKind, verdictOf } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf } from './checks'
 
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
@@ -8,6 +8,12 @@ test('a check is known by its description, name or type', () => {
   for (const d of ['Build the parser', 'Preview the page', 'Fix review findings', 'Apply the simplify notes', 'Kontroler dveří']) expect(kindOf(d), d).toBeUndefined()
   expect(kindOf('Look at feat/x', undefined, 'code-reviewer')).toBe('review')
   expect(kindOf('Second look', 'reviewer-2', 'general-purpose')).toBe('review')
+})
+
+test('a session is a check by the first word of its name only', () => {
+  for (const n of ['Review feat/x', 'Re-review: feat/x', 'Rereview', '"review" x']) expect(sessionKind(n), n).toBe('review')
+  expect(sessionKind('Simplify feat/x')).toBe('simplify')
+  for (const n of ['', 'Reviews page', 'Reviewer app', 'Review-tool', 'Simplifying it', 'Docker Audit', 'Audit ERP', 'Security review', 'Preview the page', 'Please review it', 'Fix review findings']) expect(sessionKind(n), n).toBeUndefined()
 })
 
 test('a very long line is read at once', () => {
@@ -68,11 +74,51 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['READY\n**Minulý verdikt:** NOT READY', 'READY'],
     ['Previous verdict: READY, now NOT READY', 'NOT READY'],
     [`${'A long paragraph. '.repeat(30)}NOT READY`, 'NOT READY'],
+    ['Verdict: not quite ready', 'NOT READY'],
+    ["Verdict: isn't ready", 'NOT READY'],
+    ['Verdict: isn’t yet READY', 'NOT READY'],
+    ['Verdikt: není READY', 'NOT READY'],
+    ['**Verdict:** cannot be called ready', 'NOT READY'],
+    ['Verdict: NOT_READY', 'NOT READY'],
+    ['Verdict: not *quite* ready', 'NOT READY'],
+    ['Verdict: the branch is not ready', 'NOT READY'],
+    ['Verdict: ✅ **READY**', 'READY'],
+    ['Verdict: far from ready', undefined],
+    ['Verdict: not a single finding, READY', undefined],
+    ['Verdict: blocked by one finding\nThe tests are READY', undefined],
+    ['NOT READY\nVerdict: see above', 'NOT READY'],
+    ['Verdict: READY once the two findings are fixed', undefined],
+    ['Verdict: READY. After the merge, watch the log.', 'READY'],
+    ['feat/x is READY once the findings are fixed.', undefined],
+    ['Once the findings are fixed, feat/x is READY.', undefined],
+    ['feat/x bude READY, až se to opraví.', undefined],
+    ['The first round was READY.\nfeat/x is READY as soon as that is fixed.', undefined],
+    ['NOT READY\nIt is READY when that is fixed.', 'NOT READY'],
+    ['feat/x is far from READY', undefined],
+    ['When it runs twice nothing breaks. READY', 'READY'],
+    ["feat/x isn't READY", 'NOT READY'],
+    ['It is not blocked any more. READY', 'READY'],
     ['The branch is ready to merge.', undefined],
     ['ALREADY done', undefined],
     ['', undefined],
   ]
   for (const [text, verdict] of cases) expect(verdictOf(text), text).toBe(verdict)
+})
+
+test('a session is asked about the one branch named by its own name, never by a path', () => {
+  const w = (branch: string, top?: string, over = {}) => ({ repo: 'R', branch, top, isBase: false, ...over })
+  const one = w('feat/one', 'D:/work/one')
+  const all = [w('dev', 'D:/work/app', { isBase: true }), one, w('fix-two', 'D:/work/fix-two'), w('feat/far', undefined, { isRemote: true })]
+  for (const text of ['Review feat/one', 'Review origin/feat/one against dev', 'feat/one, in D:/work/fix-two']) expect(nameIn(all, text), text).toBe(one as never)
+  for (const text of ['Read D:/work/one/brief.md', 'Read D:\\work\\fix-two\\brief.md', 'Read ../fix-two/brief.md', 'Review feat/one and fix-two', 'Review feat/zzz', 'Review origin/feat/far', 'Review PR 12', '']) {
+    expect(nameIn(all, text), text).toBeUndefined()
+  }
+  expect(nameIn([one, w('feat/one', undefined, { repo: 'S' })], 'Review feat/one'), 'in two repositories').toBeUndefined()
+})
+
+test('a pull request by its number', () => {
+  for (const t of ['Review PR 12', 'Review PR #12.', 'the pull request 12', 'https://github.com/o/r/pull/12', '12', '#12']) expect(namesPr(t), t).toBe(true)
+  for (const t of ['', 'Review the 12 files', 'git pull', 'APR 12', 'Fix it in 2 steps']) expect(namesPr(t), t).toBe(false)
 })
 
 test('the branch a prompt names, by name or folder', () => {

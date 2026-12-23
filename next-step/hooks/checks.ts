@@ -22,6 +22,12 @@ export const kindOf = (description: string, ...names: (string | undefined)[]): C
   return m ? (m[1] ? 'simplify' : 'review') : undefined
 }
 
+/** A session by the first word of the name it was started with. Stricter than for an agent: a chat's title may say anything. */
+export const sessionKind = (name: string): Check['kind'] | undefined => {
+  const m = /^\W*(?:(simplify)|(?:re-?)?review)(?![\w-])/i.exec(name)
+  return m ? (m[1] ? 'simplify' : 'review') : undefined
+}
+
 const SKILLS: Record<string, Check['kind']> = { simplify: 'simplify', 'code-review': 'review', 'security-review': 'review' }
 /** A skill by its name, `plugin:` in front or not. */
 export const skillKind = (name: string): Check['kind'] | undefined => {
@@ -33,15 +39,38 @@ export const skillKind = (name: string): Check['kind'] | undefined => {
 const LABEL = /^[^\p{L}]*(?:[\p{L}\p{N}]+[ *_-]+){0,2}verdi[ck]t[^\p{L}]*:/iu
 // "Previous verdict:", "Last round's verdict:", "Předchozí verdikt:"
 const OLD_LABEL = /^[^\p{L}]*(?:\p{L}+ )?(?:previous|earlier|prior|last|předchozí|minul)[^:]{0,30}verdi[ck]t[^\p{L}]*:/iu
-const SAID_THERE = /\b(?:(not)(?:\s+yet)?[\s*_-]+)?ready\b/i
-// Elsewhere capitals only, since prose says "ready to merge" too
-const SAID = /\b(?:(NOT|not|Not)(?:\s+(?:YET|yet))?[\s*_-]+)?READY\b/g
+// "NOT READY", "not quite READY", "isn't READY", "není READY"
+const NOT = "(?:\\b(?:not|never|cannot|nen[ií])|n['’]t)(?!\\p{L})"
+const SAID = new RegExp(`(?:(${NOT})(?:[\\s*_]+\\p{L}+){0,2}?[\\s*_-]+|\\b)READY\\b`, 'giu')
+const NOT_THERE = new RegExp(`${NOT}[^.,;:!?]*ready(?!\\p{L})`, 'iu')
+// What makes a READY in the same sentence none: "once that is fixed", "far from"
+const DOUBT =
+  /(?<!\p{L})(?:once|after|if|when|as soon as|unless|until|provided|assuming|pending|far from|almost|nearly|až|jakmile|pokud|když|po opravě|skoro|téměř)(?!\p{L})/iu
+const SENTENCE = /[.!?]\s|\n/
 
-/** What the last labelled line says first ("Verdict: …"); without one, the last READY or NOT READY. */
+/** What a line says behind its label: READY only as the first word. */
+const underLabel = (said: string): Check['verdict'] => {
+  const first = /^[^\p{L}]*ready(?!\p{L})/iu.exec(said)
+  if (first) return DOUBT.test(said.slice(first[0].length).split(SENTENCE)[0] ?? '') ? undefined : 'READY'
+  return NOT_THERE.test(said) ? 'NOT READY' : undefined
+}
+
+/** Every READY and NOT READY of a text without a label, in capitals only, since prose says "ready to merge" too. */
+const inProse = (text: string): Check['verdict'][] =>
+  [...text.matchAll(SAID)]
+    .filter(m => m[0].endsWith('READY'))
+    .map(m => {
+      if (m[1]) return 'NOT READY'
+      const end = m.index + m[0].length
+      const around = [text.slice(Math.max(0, m.index - 200), m.index).split(SENTENCE).at(-1), text.slice(end, end + 200).split(SENTENCE)[0]]
+      return around.some(s => DOUBT.test(s ?? '')) ? undefined : 'READY'
+    })
+
+/** What the last labelled line says ("Verdict: …"); without one, the last READY or NOT READY. Of a doubtful one only an earlier NOT READY is left. */
 export const verdictOf = (text: string): Check['verdict'] => {
   const lines = text.normalize('NFC').split('\n').filter(l => /\S/.test(l))
   const others: string[] = []
-  let labelled: RegExpExecArray | null = null
+  const labelled: Check['verdict'][] = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] as string
     // These two backtrack, so a long line is not theirs to read
@@ -55,11 +84,11 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const rest = line.slice(label[0].length)
     // A label on a line of its own is about the next one
     const about = /[\p{L}\p{N}]/u.test(rest) ? rest : (lines[++i] ?? '')
-    if (old) others.push(about.replace(SAID_THERE, ''))
-    else labelled = SAID_THERE.exec(about) ?? labelled
+    if (old) others.push(about.replace([...about.matchAll(SAID)][0]?.[0] ?? '', ''))
+    else labelled.push(underLabel(about.slice(0, 200)))
   }
-  const last = labelled ?? [...others.join('\n').matchAll(SAID)].at(-1)
-  return last && (last[1] ? 'NOT READY' : 'READY')
+  const said = [...inProse(others.join('\n')), ...labelled]
+  return said.at(-1) ?? (said.filter(Boolean).at(-1) === 'NOT READY' ? 'NOT READY' : undefined)
 }
 
 /** One spelling for `D:\a`, `D:\\a` (JSON) and `/d/a` (Git Bash), in either case. */
@@ -81,6 +110,17 @@ const namesBranch = (said: string, branch: string) =>
   new RegExp(`(?:(?<=\\b(?:origin|heads)/)|(?<=\\.\\.)|${/^[a-z]+$/i.test(branch) ? '(?<=\\bbranch |větev |větvi |větve |[`"\'])' : '(?<![\\w/-])'})${quoted(branch)}(?![\\w/-]|\\.\\w)`).test(said)
 const namesFolder = (said: string, top: string) => new RegExp(`(?<![\\w-])${quoted(top)}(?![\\w-]|\\.\\w)`).test(said)
 
+const byName = <L extends Local>(locals: readonly L[], said: string) => locals.filter(l => !l.isBase && namesBranch(said, l.branch))
+
+/** The one branch that `text` names by the branch's own name; a path names none. */
+export const nameIn = <L extends Local>(locals: readonly L[], text: string): L | undefined => {
+  const [one, another] = byName(locals, plain(text))
+  return one && !another && !one.isRemote ? one : undefined
+}
+
+/** A pull request by its number, which says nothing of the branch; a skill takes the bare number. */
+export const namesPr = (text: string): boolean => /^\s*#?\d+\s*$|\bPR[\s#]*\d|\bpull(?:\/| request[\s#]*)\d/i.test(text)
+
 /**
  * The branch that `text` names, by its name or else by the folder of its checkout. Undefined when it names none;
  * null when it names several and none clearly, one that is only on the remote, or the folder of the base branch.
@@ -91,10 +131,10 @@ export const namedIn = <L extends Local>(locals: readonly L[], text: string, hom
   const byFolder = locals.filter(l => l.top && namesFolder(said, l.top))
   // A worktree inside another checkout names both folders: the inner one is meant
   const inner = byFolder.filter(l => !byFolder.some(o => o !== l && plain(o.top ?? '').startsWith(`${plain(l.top ?? '')}/`)))
-  const byName = locals.filter(l => !l.isBase && namesBranch(said, l.branch))
-  if (byName.length) {
-    const isOneName = byName.every(l => l.branch === byName[0]?.branch)
-    return only(byName) ?? only(byName.filter(l => inner.includes(l))) ?? only(byName.filter(l => isOneName && l.repo === home))
+  const named = byName(locals, said)
+  if (named.length) {
+    const isOneName = named.every(l => l.branch === named[0]?.branch)
+    return only(named) ?? only(named.filter(l => inner.includes(l))) ?? only(named.filter(l => isOneName && l.repo === home))
   }
   return inner.length ? only(inner.filter(l => !l.isBase)) : undefined
 }
