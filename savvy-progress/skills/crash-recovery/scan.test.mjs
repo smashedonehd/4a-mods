@@ -68,6 +68,7 @@ agent('agents', 'a11', itsOwn('ab11'))
 agent('agents', 'a14', [ask(-29, 'work'), ...handback(-12), use(-1, 'y', 'Bash')])
 agent('agents', 'a15', [ask(-29, 'work'), ...[['moved', 'was moved to the background (ID: am1). Output'], ['sent back', 'Command was manually backgrounded by user with ID: am2. Output'], ['watching', 'Monitor started (task am3, expires in 30m)']]
   .flatMap(([description, out]) => [use(-20, description, description === 'watching' ? 'Monitor' : 'PowerShell', { description }), got(-20, description, out)]), say(-19, 'I wait.')])
+agent('agents', 'a16', [ask(-29, 'work'), use(-20, 'b', 'Bash', { description: 'without text' }), got(-20, 'b', '', { backgroundTaskId: 'am4' }), say(-19, 'I wait.')])
 agent('agents', 'a12', [...itsOwn('ab12'), note(-18, 'ab12')])
 agent('agents', 'a13', itsOwn('ab13')) // the parent was told
 agent('agents', 'anamed-0f3', [ask(-29, 'work'), use(-2, 'x', 'Read')])
@@ -122,6 +123,7 @@ const [cutOut, markOut, endOut, stopOut] = ['cut', 'mark', 'end', 'stop'].map(n 
 fs.writeFileSync(cutOut, 'pose 5 of 32\n')
 fs.writeFileSync(markOut, 'pose 6 of 32\n[killed]\n')
 fs.writeFileSync(endOut, 'done\n[exited with code 0]\n')
+agent('agents', 'a17', [ask(-29, 'work'), use(-20, 'b', 'Bash'), got(-20, 'b', inBackground(endOut)), say(-19, 'I wait.')]) // its command ended
 fs.writeFileSync(stopOut, 'half\n[killed]\n')
 fs.utimesSync(stopOut, new Date(cut - 9 * 60_000), new Date(cut - 9 * 60_000))
 const launched = { refused: 'Error: hook error', quoted: { stdout: 'a log' }, silent: { backgroundTaskId: 't10', backgroundOutputPath: cutOut }, 'moved': { backgroundTaskId: 't6' }, 'sent back': { backgroundTaskId: 't7' }, announced: { backgroundTaskId: 't8' }, watching: { taskId: 'tm0' }, expired: { taskId: 'tm1' }, 'called off': { taskId: 'tm2' } }
@@ -191,7 +193,7 @@ assert.deepEqual(names(by.codemode.unanswered), ['send it'])
 assert.equal(by.woken.wokenAt, Date.parse(at(3)))
 assert.deepEqual(names(by.woken.unanswered), ['cut off'])
 assert.equal(by.agents.cut, false, 'a finished turn that waits is not cut')
-const killed = ['a1', 'a10', 'a11', 'a14', 'a15', 'a4', 'a7', 'a8', 'a9', 'anamed-0f3']
+const killed = ['a1', 'a10', 'a11', 'a14', 'a15', 'a16', 'a4', 'a7', 'a8', 'a9', 'anamed-0f3']
 assert.deepEqual(by.agents.agents.map(a => a.id).sort(), killed)
 assert.ok(by.agents.agents.every(a => !a.again))
 const agentOf = (s, id) => s.agents.find(a => a.id === id)
@@ -243,7 +245,9 @@ const logFile = path.join(dir, 'main.log')
 fs.writeFileSync(logFile, `${local(-0.5)} [info] last words\n${local(0)} [info] Starting app {\n`)
 execFileSync('git', ['init', '-q', dir])
 execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran; false'])
-const run = (...more) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), ...more, '--root', root, '--store', store, '--log', logFile], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+const here = ['--root', root, '--store', store, '--log', logFile]
+const command = (...args) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+const run = (...more) => command(...more, ...here)
 const out = run()
 for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 14 app sessions, 2 outside the app', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
@@ -252,7 +256,8 @@ assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[
 assert.match(run('--store', path.join(dir, 'nowhere')), /No session store.*\n[^]*\(desktop app\)/)
 assert.throws(() => run('--at', '18:32'), 'a time without a date is no time')
 assert.throws(() => run('--at', local(0).slice(0, 10)), 'a date without a time is no time')
-assert.throws(() => run('--hours', '6h'))
+for (const wrong of ['6h', '0']) assert.throws(() => run('--hours', wrong))
+for (const name of ['--at', '--hours']) assert.throws(() => command(...here, name), 'an option without its value')
 fs.writeFileSync(path.join(dir, 'main1.log'), `${local(-0.5)} [info] last words\n`)
 fs.writeFileSync(logFile, `${local(13 * 60)} [info] Starting app {\n`)
 assert.match(run(), /agent a4 "job a4": dead/, 'the command counts from the crash too, which can be in the older log')

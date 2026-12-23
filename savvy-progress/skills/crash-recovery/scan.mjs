@@ -96,9 +96,9 @@ function transcript(file, cut) {
         const out = textOf(b.content)
         if (use?.name === 'TaskStop') s.told.set(use.input.task_id ?? '', at)
         if (['Bash', 'PowerShell', 'Monitor'].includes(use?.name)) {
-          // A session has the launch in fields, and its text can be missing or only quote one. An agent has just the text.
+          // A session has the launch in fields, and its text can be missing or only quote one. Most agents have just the text.
           const { backgroundTaskId, taskId, backgroundOutputPath } = e.toolUseResult ?? {}
-          const task = e.isSidechain ? out.match(/(?:in background with ID: |to the background \(ID: |backgrounded by user with ID: |^Monitor started \(task )([\w-]+)/)?.[1] : backgroundTaskId ?? taskId
+          const task = backgroundTaskId ?? taskId ?? (e.isSidechain ? out.match(/(?:in background with ID: |to the background \(ID: |backgrounded by user with ID: |^Monitor started \(task )([\w-]+)/)?.[1] : undefined)
           if (task) Object.assign(use, { task, output: backgroundOutputPath ?? out.match(/written to: (.+?\.output)\b/)?.[1] ?? '' })
         }
         if (use?.name !== 'Workflow') continue
@@ -320,8 +320,9 @@ function show(s, n) {
 }
 
 function main(argv) {
-  const opt = name => { const i = argv.indexOf(`--${name}`); return i < 0 ? undefined : argv[i + 1] }
-  const at = opt('at') && (/\d:\d\d/.test(opt('at')) ? Date.parse(opt('at').replace(' ', 'T')) : NaN)
+  const opt = name => { const i = argv.indexOf(`--${name}`); return i < 0 ? undefined : argv[i + 1] ?? '' }
+  const when = opt('at')
+  const at = when === undefined ? when : /\d:\d\d/.test(when) ? Date.parse(when.replace(' ', 'T')) : NaN
   if (Number.isNaN(at)) return console.error('--at needs a date and a time: "YYYY-MM-DD HH:MM".'), 1
   const hours = Number(opt('hours') ?? 3)
   if (!(hours > 0)) return console.error('--hours needs a number, such as 6.'), 1
