@@ -33,7 +33,10 @@ function world(on: On, agents: unknown[], start = `${transcript}\n`, env: Record
   on('store.set', (_$, e) => (store.set(e.key, e.value), { value: undefined }) as never)
   // Said outright, so no test reads the machine's locale
   const settings: Record<string, unknown> = { language: 'english' }
-  on('settings.read', () => ({ value: settings }) as never)
+  on('settings.read', () => {
+    if (settings.isBroken) throw new Error('no settings')
+    return { value: settings } as never
+  })
   const state = new Map<string, { value: unknown; version: number }>([['savvy-progress/agents', { value: agents, version: 1 }]])
   on('state.get', (_$, e) => ({ value: state.get(`${e.plugin}/${e.key}`) ?? { value: undefined, version: 0 } }) as never)
   on('state.set', (_$, e) => {
@@ -365,6 +368,10 @@ test('pane: the heading counts the workers by state; running first, then quiet, 
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   await ui.redraw()
   expect((await ui.findAll({ type: 'Text' }))[0]?.text).toBe('1 má hotovo')
+  // Settings that cannot be read: the locale decides, and the pane still draws
+  settings.isBroken = true
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' }))[0]?.text).toMatch(/^1 (má hotovo|done)$/)
 })
 
 test('swap: a pick changes every worker of the project at once, and a new session still has it', async ($, on) => {
@@ -390,6 +397,9 @@ test('swap: a pick changes every worker of the project at once, and a new sessio
   const picked = iconSvg({ style: 'blocks', subject: 'sheet', ...share })
   const list = { [`w-${W}`]: picked, 'w-twin': picked, 'w-bus': iconSvg({ style: 'neon', subject: 'van', ...share }) }
   expect(await icons(ui)).toEqual(list)
+  await press('w-twin')
+  expect(await ui.find({ key: 'style-neon' }), 'closed again for the next worker').toBeUndefined()
+  await press('back')
   await ui.unmount()
 
   // Another chat, meanwhile, picks for its own project; then this one starts anew
@@ -478,7 +488,7 @@ test('project: 64 KB that name no folder are not read again', async ($, on) => {
 test("detail: the worker's plan stands beside the icon, told apart by more than colour", async ($, on) => {
   const call = (input: unknown) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
   const items = ['Sand', 'Paint', 'Dry'].map((content, i) => ({ content, status: i ? 'pending' : 'in_progress' }))
-  const { clock, append } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], call({ items }) + call({ items: 'x' }))
+  const { clock, append, file } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], call({ items }) + call({ items: 'x' }))
   await $.session.start(START)
   await openWorker($)
   await clock.advance(1000)
@@ -492,6 +502,10 @@ test("detail: the worker's plan stands beside the icon, told apart by more than 
   append(call({ advance: true }))
   await clock.advance(1000)
   for (const surface of ['desktop', 'terminal'] as const) expect(await steps(surface), surface).toEqual(['✓ Sand', '▸ Paint', '○ Dry'])
+  // A transcript that starts over takes its plan with it
+  file.bytes = new TextEncoder().encode(line('Anew.'))
+  await clock.advance(1000)
+  expect(await steps('desktop')).toEqual(['Painting · 1 of 3'])
 })
 
 test('pane: a worker savvy-progress no longer lists gives way to the list', async ($, on) => {

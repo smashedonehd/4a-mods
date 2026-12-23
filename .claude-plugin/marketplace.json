@@ -43,7 +43,7 @@
     {
       "name": "cli-agents",
       "source": "./cli-agents",
-      "description": "A pane (/cli-agents) that shows a terminal claude worker, Code Mode REPL steps included, like a subagent: its transcript and a box to message it. Opened from Savvy Progress's Transcript button; needs savvy-progress"
+      "description": "A pane (/cli-agents) that lists the chat's CLI workers as cards with an animated icon per project, and shows each one, Code Mode REPL steps included, like a subagent: its plan, its transcript and a box to message it. Opened from Savvy Progress's Transcript button; needs savvy-progress"
     },
     {
       "name": "next-step",
