@@ -42,7 +42,7 @@ const SIGNS: Record<Subject, Sign> = {
     back: 'M24 34 48 14 72 34V82q0 5-5 5H29q-5 0-5-5Z',
     seams: 'M36 26V86M48 16V86M60 26V86',
     // the roof goes on where the walls end, over the right eave, so the lit part stays in one piece
-    outline: [['M24 40V82q0 5 5 5H67q5 0 5-5V40', 0, 0.56], ['M82 35 50 10', 0.56, 0.22], ['M50 10q-2-1.500-4 0L14 35', 0.78, 0.22]],
+    outline: [['M24 40V82q0 5 5 5H67q5 0 5-5V40', 0, 0.56], ['M82 35 50 10', 0.56, 0.22], ['M50 10q-2-1.5-4 0L14 35', 0.78, 0.22]],
     loose: { tube: 1, hang: 'rotate(32 50 10)', x: 66, y: 50 },
     steady: ['M62 70V77'],
     moving: [['heart-small', heart(4.5)], ['heart-big', heart(11)]],
@@ -52,17 +52,17 @@ const SIGNS: Record<Subject, Sign> = {
   van: {
     main: ['#ff8400', '#ff9d12', '#ffd98f'],
     accent: ['#00b4e0', '#12d4f2', '#b0f4ff'],
-    back: 'M13 70q-4 0-4-4V32q0-8 8-8H66q4.500 0 6.500 4L79.500 43q1 2 3 3.200 4.500 2.300 4.500 7.300V66q0 4-4 4Z',
+    back: 'M13 70q-4 0-4-4V32q0-8 8-8H66q4.5 0 6.5 4L79.5 43q1 2 3 3.2 4.5 2.3 4.5 7.3V66q0 4-4 4Z',
     seams: '',
     outline: [
       ['M13 70q-4 0-4-4V32q0-8 8-8H19', 0, 0.24],
       ['M19 24H58M24 15H52', 0.24, 0.33],
-      ['M58 24H66q4.500 0 6.500 4L79.500 43q1 2 3 3.200 4.500 2.300 4.500 7.300V66q0 4-4 4', 0.57, 0.35],
+      ['M58 24H66q4.5 0 6.5 4L79.5 43q1 2 3 3.2 4.5 2.3 4.5 7.3V66q0 4-4 4', 0.57, 0.35],
       ['M39 70H57', 0.92, 0.08],
     ],
     loose: { tube: 1, hang: 'rotate(19 19 24)', x: 58, y: 36 },
     steady: [
-      'M22 36H46q2.500 0 2.500 2.500v6.500q0 2.500-2.500 2.500H22q-2.500 0-2.500-2.500v-6.500q0-2.500 2.500-2.500ZM60 36h4q1.800 0 2.600 1.600l3.700 7.200q1.200 2.700-1.800 2.700H60q-2 0-2-2v-7.500q0-2 2-2Z',
+      'M22 36H46q2.5 0 2.5 2.5v6.5q0 2.5-2.5 2.5H22q-2.5 0-2.5-2.5v-6.5q0-2.5 2.5-2.5ZM60 36h4q1.8 0 2.6 1.6l3.7 7.2q1.2 2.7-1.8 2.7H60q-2 0-2-2v-7.5q0-2 2-2Z',
       'M16 72a9 9 0 1 0 18 0a9 9 0 1 0-18 0M62 72a9 9 0 1 0 18 0a9 9 0 1 0-18 0',
     ],
     moving: [['spokes-0', spokes(0)], ['spokes-1', spokes(40)], ['spokes-2', spokes(80)]],
@@ -98,7 +98,7 @@ const SIGNS: Record<Subject, Sign> = {
       ['M9 33H87', 0.77, 0.23],
     ],
     loose: { tube: 3, hang: 'rotate(17 9 33)', x: 83, y: 57 },
-    steady: ['M24 45 38 56.500 24 68'],
+    steady: ['M24 45 38 56.5 24 68'],
     moving: [['cursor', 'M49 68H68']],
     clips: [[9, 56, 90], [87, 56, 90], [30, 80, 0], [66, 80, 0]],
     ember: [68, 68],
@@ -162,7 +162,7 @@ const lit = (id: string, width: number) => use(id, width, ' class="tube"') + use
 const unlit = (id: string, width: number) =>
   use(id, width - 0.1, ' stroke="#5f687b"') + use(id, width - 1.2, ' stroke="#434b5b"') + `<g transform="translate(-.8 -.8)">${use(id, 1.3, ' stroke="#b9c3d8" opacity=".6"')}</g>`
 
-const STAR = 'M0-9 1.500-1.500 8 0 1.500 1.500 0 9-1.500 1.500-8 0-1.500-1.500Z'
+const STAR = 'M0-9 1.5-1.5 8 0 1.5 1.5 0 9-1.5 1.5-8 0-1.5-1.5Z'
 
 export const neon: IconStyle = {
   css,
