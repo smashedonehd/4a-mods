@@ -2756,6 +2756,9 @@ test('a replan of the same work brings no second start note, a new task does', a
   }
   await s.call(UP, { items: items('One', 'Two', 'Three', 'Four'), scope: 'new_task' })
   assert.deepEqual(await kinds(s), ['start'])
+  await s.call(UP, { items: items('One', 'Two', 'Three', 'Four'), scope: 'new_task' })
+  await s.call(UP, { advance: true })
+  assert.deepEqual(await kinds(s), [], 'the same list sent again is no new task')
   await s.call(UP, { done: [1, 2, 3], start: 4 })
   assert.deepEqual(await kinds(s), ['last'], 'the new task has its own last step')
 })
