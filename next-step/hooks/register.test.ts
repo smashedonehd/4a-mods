@@ -700,6 +700,20 @@ for (const [days, said] of [[29, 'every check is done'], [31, 'no review yet']] 
   })
 }
 
+test('after a merge Claude is told once to check it where it is used', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  await report($, await spawn($, 'Review feat/x'), 'READY')
+  expect((await sh($, 'gh pr merge 5 --auto')).context, 'only queued').toBeUndefined()
+  w.pr.state = 'MERGED'
+  const { context } = await sh($, 'gh pr merge 5')
+  expect(context?.length).toBe(1)
+  expect(context?.[0]).toBe('next-step: PR #5 is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.')
+  expect((await sh($, 'gh pr merge 5')).context, 'once').toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+})
+
 test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing more is asked', async ($, on) => {
   const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 45]] }) })
   await start($)

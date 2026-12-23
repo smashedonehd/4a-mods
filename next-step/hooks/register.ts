@@ -297,6 +297,7 @@ export const register: Register = on => {
       for (const { pr, repo, cwd: at, owner } of merging) {
         if ((await viewPr($, String(pr.number), repo, at)).state !== 'MERGED') continue
         await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
+        if (await isNews($, `merged ${keyOf(owner)} ${pr.headRefOid}`)) notes.push(`next-step: PR #${pr.number} is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.`)
       }
       for (const [i, dirs] of places.entries()) {
         // The head tells whether the commit worked: a wrapper may have shortened the output
