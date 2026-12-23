@@ -2714,6 +2714,208 @@ test('a new list completes the old list\'s running last step instead of removing
   assert.doesNotMatch(d2.text(p2), /\[x\] Verify the fix/)
 })
 
+// ---- 0.6: the notes on the request
+
+const FOUR = () => items('Alpha', 'Beta', 'Gamma', 'Verify the fix')
+const endBatch = (s, below = { additionalContext: ['other'] }, e = {}) => s.fire('classic.PostToolBatch', e, below)
+// The notes a batch brings, by kind
+const kinds = async (s) =>
+  (await endBatch(s)).additionalContext.slice(1).map((n) => (/^Plan Keeper: this is work of several steps\./.test(n) ? 'start' : /^Plan Keeper: the task list has reached its last step\./.test(n) ? 'last' : 'closing'))
+// The terminal's list: a task made under that id, and its status changed
+const make = (s, id) => s.call('TaskCreate', { subject: 'T' + id }, { result: { task: { id } } })
+const mark = (s, id, status) => s.call('TaskUpdate', { taskId: id, status })
+
+test('a list of four steps brings the start note once, with that batch; one of three brings neither note', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.deepEqual(await kinds(s), ['start'])
+  assert.deepEqual(await kinds(s), [])
+  await s.call(UP, { advance: true })
+  assert.deepEqual(await kinds(s), [], 'nor when the list moves on')
+
+  const three = await boot(makeFs({}))
+  await three.call(UP, { items: THREE(), scope: 'first_task' })
+  assert.deepEqual(await kinds(three), [])
+  await three.call(UP, { done: [1, 2], start: 3 })
+  assert.deepEqual(await kinds(three), [])
+  await three.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.deepEqual(await kinds(three), [])
+  // Grown to four, the same work is one of several steps
+  await three.call(UP, { items: [...THREE(), { content: 'Delta', status: 'pending' }], scope: 'continuation' })
+  assert.deepEqual(await kinds(three), ['start'])
+})
+
+test('a replan of the same work brings no second start note, a new task does', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.deepEqual(await kinds(s), ['start'])
+  await s.prompt('Please also cover the empty file, I forgot to say that before')
+  for (const scope of ['continuation', undefined, 'first_task']) {
+    await s.call(UP, { items: [...FOUR(), { content: 'More for ' + scope, status: 'pending' }], ...(scope && { scope }) })
+    assert.deepEqual(await kinds(s), [], String(scope))
+  }
+  await s.call(UP, { items: items('One', 'Two', 'Three', 'Four'), scope: 'new_task' })
+  assert.deepEqual(await kinds(s), ['start'])
+  await s.call(UP, { done: [1, 2, 3], start: 4 })
+  assert.deepEqual(await kinds(s), ['last'], 'the new task has its own last step')
+})
+
+test('a list begun after a finished one and a typed prompt is a new task, unless it says it goes on', async () => {
+  const finished = async () => {
+    const s = await boot(makeFs({}))
+    await s.call(UP, { items: FOUR(), scope: 'first_task' })
+    await s.call(UP, { done: [1, 2, 3], start: 4 })
+    assert.deepEqual(await kinds(s), ['last'])
+    await s.turnEnd()
+    return s
+  }
+  const next = { items: items('One', 'Two', 'Three', 'Four') }
+  const a = await finished()
+  await a.prompt('ok, now the other one')
+  await a.call(UP, next)
+  assert.deepEqual(await kinds(a), ['start'])
+  const b = await finished()
+  await b.prompt('yes, go on')
+  await b.call(UP, { ...next, scope: 'continuation' })
+  assert.deepEqual(await kinds(b), [])
+  const c = await finished()
+  await c.call(UP, next)
+  assert.deepEqual(await kinds(c), [], 'no prompt between: the same request')
+})
+
+test('the last-step note comes when the last open step starts, once', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  await kinds(s)
+  await s.call(UP, { done: [1], start: 4 })
+  assert.deepEqual(await kinds(s), [], 'steps before it are still pending')
+  await s.call(UP, { done: [2], start: 3 })
+  assert.deepEqual(await kinds(s), [], 'two steps run')
+  await s.call(UP, { done: [3] })
+  assert.deepEqual(await kinds(s), ['last'])
+  assert.deepEqual(await kinds(s), [])
+  await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
+  assert.deepEqual(await kinds(s), [], 'nor at the end of the list')
+  await s.call(UP, { items: [...FOUR(), { content: 'Delta', status: 'pending' }], scope: 'continuation' })
+  await kinds(s)
+  await s.call(UP, { done: [1, 2, 3, 4], start: 5 })
+  assert.deepEqual(await kinds(s), [], 'nor for the same work made longer')
+})
+
+test('the last step still pending is not started: no last-step note yet', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  await kinds(s)
+  await s.call(UP, { done: [1, 2, 3] })
+  assert.deepEqual(await kinds(s), [])
+  await s.call(UP, { start: 4 })
+  assert.deepEqual(await kinds(s), ['last'])
+})
+
+test('a terminal list gets the start note at its fourth task and the last-step note at its end at the latest, with no plan file', async () => {
+  const s = await boot(makeFs({}))
+  for (const id of ['1', '2', '3']) await make(s, id)
+  assert.deepEqual(await kinds(s), [])
+  await make(s, '4')
+  assert.deepEqual(await kinds(s), ['start'])
+  for (const id of ['1', '2']) await mark(s, id, 'completed')
+  assert.deepEqual(await kinds(s), [])
+  // The last two in one batch: none was ever left running alone
+  for (const id of ['3', '4']) await mark(s, id, 'completed')
+  assert.deepEqual(await kinds(s), ['last'])
+  assert.ok(!s.state.get('plan'), 'no plan file')
+
+  const t = await boot(makeFs({}))
+  for (const id of ['1', '2', '3', '4']) await make(t, id)
+  for (const id of ['1', '2', '3']) await mark(t, id, 'completed')
+  await mark(t, '4', 'in_progress')
+  assert.deepEqual(await kinds(t), ['last'])
+  await mark(t, '4', 'completed')
+  assert.deepEqual(await kinds(t), [], 'once')
+})
+
+test('a finished terminal list\'s tasks do not count for the next task', async () => {
+  const s = await boot(makeFs({}))
+  for (const id of ['1', '2', '3', '4']) await make(s, id)
+  for (const id of ['1', '2', '3', '4']) await mark(s, id, 'completed')
+  assert.deepEqual(await kinds(s), ['last'])
+  await s.prompt('now a small one')
+  await make(s, '5')
+  assert.deepEqual(await kinds(s), [])
+  await mark(s, '5', 'completed')
+  assert.deepEqual(await kinds(s), [], 'a task of one step')
+  await s.prompt('and a big one')
+  for (const id of ['6', '7', '8', '9']) await make(s, id)
+  assert.deepEqual(await kinds(s), ['start'])
+})
+
+test('one batch with both moments brings the last-step note alone, beside the closing note', async () => {
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR().map((x, k) => ({ ...x, status: k < 3 ? 'completed' : 'in_progress' })), scope: 'first_task' })
+  assert.deepEqual(await kinds(s), ['last'])
+  assert.deepEqual(await kinds(s), [], 'the start note does not follow')
+
+  const p = await boot(small())
+  await p.begin()
+  await p.call('TodoWrite', done('Write the parser', 'Fix the lint', 'Fix the types', 'Fix the docs'))
+  assert.deepEqual(await kinds(p), ['closing', 'last'])
+})
+
+test('a subagent, tracking off and an error inside leave the batch\'s result as it came', async () => {
+  const below = { additionalContext: ['other'] }
+  const s = await boot(makeFs({}))
+  await s.call(UP, { items: FOUR(), scope: 'first_task' }, { agentId: 'sub-1' })
+  assert.equal(await endBatch(s, below), below, 'a subagent\'s list')
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.equal(await endBatch(s, below, { agent_id: 'sub-1' }), below, 'a subagent\'s batch')
+  assert.equal(await endBatch(s, below, { agentId: 'sub-1' }), below)
+  assert.deepEqual(await kinds(s), ['start'], 'which does not use the note up')
+
+  const off = await boot(makeFs({}))
+  await off.cmd('off')
+  await off.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.equal(await endBatch(off, below), below, 'off')
+  await off.cmd('on')
+  await off.call(UP, { advance: true })
+  assert.deepEqual(await kinds(off), [], 'switched on halfway: no late start note')
+  await off.call(UP, { done: [2, 3], start: 4 })
+  assert.deepEqual(await kinds(off), ['last'])
+  await off.cmd('off')
+  await off.call(UP, { items: FOUR().map((x) => ({ ...x, status: 'completed' })), scope: 'new_task' })
+  assert.equal(await endBatch(off, below), below)
+
+  // A kept list that cannot be read: the first entry is one, the rest throw
+  const bad = await boot(makeFs({}), { state: new Map([['tasks', [{ text: 'A', status: 'pending' }, null, null, null]]]) })
+  await make(bad, '9')
+  assert.equal(await endBatch(bad, below), below, 'an error')
+})
+
+test('no second note on the request after a reload; a cleared chat starts anew', async () => {
+  const state = new Map()
+  const disk = makeFs({})
+  const s = await boot(disk, { state })
+  await s.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.deepEqual(await kinds(s), ['start'])
+  const b = await boot(disk, { state })
+  await b.call(UP, { advance: true })
+  assert.deepEqual(await kinds(b), [], 'the start note')
+  await b.call(UP, { done: [2, 3], start: 4 })
+  assert.deepEqual(await kinds(b), ['last'])
+  const c = await boot(disk, { state })
+  await c.call(UP, { done: [4] })
+  assert.deepEqual(await kinds(c), [], 'the last-step note')
+  await c.start('clear')
+  await c.call(UP, { items: FOUR(), scope: 'first_task' })
+  assert.deepEqual(await kinds(c), ['start'])
+})
+
+test('a batch that leaves the list alone brings no note on the request, also over an update from a version without them', async () => {
+  const state = new Map([['tasks', FOUR().map((x) => ({ text: x.content, status: 'completed' }))], ['prefs', { hidden: false, off: false }]])
+  const s = await boot(makeFs({}), { state })
+  await s.call('Bash', { command: 'ls' })
+  assert.deepEqual(await kinds(s), [])
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {
