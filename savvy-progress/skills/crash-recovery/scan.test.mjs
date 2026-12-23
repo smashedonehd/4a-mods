@@ -1,9 +1,11 @@
 // Run: node savvy-progress/skills/crash-recovery/scan.test.mjs
 // Builds a made-up projects folder and app store, and checks what the scan calls lost.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { restart, scan } from './scan.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crash-scan-'))
@@ -16,85 +18,160 @@ const agent = (sid, id, rows) => { put(path.join(root, 'p', sid, 'subagents', `a
 const app = (name, ids, more = {}, folder = 'a') => put(path.join(store, folder, 'b', `local_${name}.json`), [{ sessionId: `local_${name}`, title: name, cliSessionId: ids.at(-1), priorCliSessionIds: ids.slice(0, -1), ...more }])
 
 const ask = (min, text, more) => ({ type: 'user', timestamp: at(min), cwd: dir, entrypoint: 'claude-desktop', message: { content: text }, ...more })
-const say = (min, text, model = 'm') => ({ type: 'assistant', timestamp: at(min), message: { model, stop_reason: 'end_turn', content: [{ type: 'text', text }] } })
+const say = (min, text, model = 'm', stop_reason = 'end_turn') => ({ type: 'assistant', timestamp: at(min), message: { model, stop_reason, content: [{ type: 'text', text }] } })
 const use = (min, id, name, input = {}) => ({ type: 'assistant', timestamp: at(min), message: { model: 'm', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } })
 const got = (min, id, text = 'ok') => ({ type: 'user', timestamp: at(min), message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] } })
 const note = (min, id) => ({ type: 'queue-operation', timestamp: at(min), content: `<task-notification><task-id>${id}</task-id></task-notification>` })
 const handback = min => [use(min, `h${min}`, 'SubagentHandback'), got(min, `h${min}`)]
+const cli = rows => rows.map(e => ({ ...e, entrypoint: 'cli' }))
+const untouched = (id, min) => fs.utimesSync(path.join(root, 'p', `${id}.jsonl`), new Date(cut + min * 60_000), new Date(cut + min * 60_000))
 const inBackground = file => `Command running in background with ID: x. Output is being written to: ${file}. You will be notified.`
 
 // Cut in the middle of a call; a broken line and one without a time do not stop the scan.
 main('cut', [ask(-5, 'go'), '{broken', { type: 'user', message: { content: 'no time' } }, use(-4, 'u1', 'Bash', { description: 'save the file' })])
 app('cut', ['cut'])
 
-// Turn finished, one agent of each kind. Only a1 and a4 were killed by the crash.
+// Turn finished, one agent of each kind. Only a1, a4 and the named one were killed by the crash.
 main('agents', [ask(-30, 'go'), use(-29, 'u1', 'Agent'), got(-29, 'u1'), note(-9, 'a3'), say(-20, 'Waiting for the agents.')])
 agent('agents', 'a1', [ask(-29, 'work'), use(-2, 'x', 'Read'), got(-2, 'x')])
 agent('agents', 'a2', [ask(-29, 'work'), ...handback(-3)])
 agent('agents', 'a3', [ask(-29, 'work'), use(-10, 'x', 'Read')]) // stopped, and the chat was told
 agent('agents', 'a4', [ask(-29, 'work'), ...handback(-12), ask(-11, 'one more thing'), use(-1, 'y', 'Bash')])
 agent('agents', 'a5', [ask(-200, 'work'), use(-190, 'x', 'Read')]) // long silent: stopped earlier
+agent('agents', 'anamed-0f3', [ask(-29, 'work'), use(-2, 'x', 'Read')])
 app('agents', ['agents'])
 
-// The chat was cleared: the agent has a copy under both ids, and the old one is stale.
-main('old', [ask(-40, 'go'), say(-39, 'started')])
+// The chat was cleared: an agent has a copy under both ids, and either can be the stale one. The command started before the clear still ran.
+main('old', [ask(-40, 'go'), use(-40, 'o1', 'Bash', { description: 'before the clear' }), got(-40, 'o1', 'Command running in background with ID: o1x. Output'), say(-39, 'started')])
 agent('old', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read')])
 main('new', [ask(-14, 'handoff'), say(-13, 'still waiting')])
 agent('new', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read'), got(-15, 'x'), ...handback(-6)])
 agent('new', 'b2', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'the app crashed, go on'), use(4, 'z', 'Read'), got(4, 'z'), ...handback(5)])
+agent('old', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'go on'), use(6, 'z', 'Read')])
+agent('new', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read')])
 app('cleared', ['old', 'new'])
 app('cleared', ['old'], {}, 'moved') // a second record of the same session
 
-// A workflow with one saved result of two.
+// Cleared too, with one record: the agent is only under the first id.
+main('p1', [ask(-40, 'go'), say(-39, 'started')])
+agent('p1', 'd1', [ask(-40, 'work'), use(-1, 'x', 'Read')])
+main('p2', [ask(-14, 'handoff'), say(-13, 'still waiting')])
+app('prior', ['p1', 'p2'])
+
+// A workflow with one saved result of two; one whose end was told, one long silent, one resumed and finished since.
 main('flow', [ask(-30, 'go'), use(-29, 'w', 'Workflow'), got(-29, 'w', 'Script file: C:\\x\\flow.js (Edit it)\nRun ID: wf_1-a'), say(-28, 'running'), say(1, 'No response requested.', '<synthetic>')])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'journal.jsonl'), [{ type: 'started', key: 'k1', label: 'one' }, { type: 'result', key: 'k1' }, { type: 'started', key: 'k2', label: 'two' }])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'agent-c1.jsonl'), [ask(-29, 'work'), use(-1, 'x', 'Read')])
 app('flow', ['flow'])
+const flowOf = run => `Script file: C:\\x\\${run}.js (Edit it)\nRun ID: wf_${run}`
+main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again'].flatMap(run => [use(-80, run, 'Workflow'), got(-80, run, flowOf(run))]), note(-20, 'told'), say(-19, 'running'),
+  ask(2, 'the app crashed, go on'), use(3, 'again2', 'Workflow'), got(3, 'again2', flowOf('again')), note(9, 'again2')])
+for (const [run, ...mins] of [['told', -21], ['silent', -60], ['again', -1, 4]]) put(path.join(root, 'p', 'flows', 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...mins.map(m => use(m, `x${m}`, 'Read'))])
+app('flows', ['flows'])
 
-// Background commands: cut off (with and without the app's mark), ended, stopped earlier, never started.
+// Background commands: cut off (with and without the app's mark, moved there later), ended, stopped earlier, never started, announced.
+// Monitors: one had an event but no end, one expired, one was stopped.
 const [cutOut, markOut, endOut, stopOut] = ['cut', 'mark', 'end', 'stop'].map(n => path.join(dir, `${n}.output`))
 fs.writeFileSync(cutOut, 'pose 5 of 32\n')
 fs.writeFileSync(markOut, 'pose 6 of 32\n[killed]\n')
 fs.writeFileSync(endOut, 'done\n[exited with code 0]\n')
 fs.writeFileSync(stopOut, 'half\n[killed]\n')
 fs.utimesSync(stopOut, new Date(cut - 9 * 60_000), new Date(cut - 9 * 60_000))
-main('shell', [ask(-30, 'go'), ...[['s1', 'long check', inBackground(cutOut)], ['s2', 'marked', inBackground(markOut)], ['s3', 'ended', inBackground(endOut)], ['s4', 'stopped', inBackground(stopOut)], ['s5', 'refused', 'hook error']]
-  .flatMap(([id, description, out]) => [use(-20, id, 'Bash', { description, run_in_background: true }), got(-20, id, out)]), say(-19, 'checks run')])
+main('shell', [ask(-30, 'go'), ...[['s1', 'long check', inBackground(cutOut)], ['s2', 'marked', inBackground(markOut)], ['s3', 'ended', inBackground(endOut)], ['s4', 'stopped', inBackground(stopOut)], ['s5', 'refused', 'hook error'],
+  ['s6', 'moved', `Command did not complete within its 120s timeout and was moved to the background (ID: t6). Output is being written to: ${cutOut}.`], ['s7', 'sent back', 'Command was manually backgrounded by user with ID: t7. Output'],
+  ['s8', 'announced', 'Command running in background with ID: t8. Output'], ...['watching', 'expired', 'called off'].map((name, i) => [`m${i}`, name, `Monitor started (task tm${i}, expires in 30m)`])]
+  .flatMap(([id, description, out]) => [use(-20, id, 'Bash', { description, run_in_background: true }), got(-20, id, out)]), note(-18, 's8'),
+  { ...note(-18), content: '<task-notification><task-id>tm0</task-id><event>one line</event></task-notification>' }, { ...note(-18), content: '<task-notification><task-id>tm1</task-id><event>[Monitor expired after 30m]</event></task-notification>' },
+  use(-18, 'stop', 'TaskStop', { task_id: 'tm2' }), got(-18, 'stop'), say(-17, 'checks run')])
 app('shell', ['shell'])
 
 // Nothing lost: finished, and reminders after the end do not count as a new request. Archived and old sessions stay out.
 main('calm', [ask(-9, 'go'), say(-8, 'All done.'), ask(-7, '<system-reminder>moved</system-reminder>'), ask(-6, 'note', { isMeta: true })])
 app('calm', ['calm'])
-main('gone', [ask(-5, 'go'), use(-4, 'u1', 'Bash')])
+main('compacted', [ask(-9, 'go'), say(-8, 'All done.'), ask(-7, 'This session is being continued', { isCompactSummary: true }), ask(-6, '<local-command-stdout>x</local-command-stdout>')])
+app('compacted', ['compacted'])
+main('stopped', [ask(-9, 'go'), use(-8, 'u1', 'Bash'), got(-8, 'u1'), ask(-7, '[Request interrupted by user]')])
+app('stopped', ['stopped'])
+main('long', [ask(-9, 'go'), say(-8, `x${'ž'.repeat(700_000)}`, 'm', 'max_tokens')]) // longer than one read of the file
+app('long', ['long'])
+
+// Text without an end is a cut turn.
+main('half', [ask(-9, 'go'), say(-8, 'Now I will', 'm', null)])
+app('half', ['half'])
+
+// Silent for hours, but an agent was still writing: in the app and in a terminal.
+for (const id of ['waits', 'termwaits']) {
+  main(id, (id === 'waits' ? rows => rows : cli)([ask(-400, 'go'), say(-399, 'Waiting for the agent.')]))
+  agent(id, 'e1', [ask(-399, 'work'), use(-2, 'x', 'Read')])
+  untouched(id, -399)
+}
+app('waits', ['waits'])
+main('gone', cli([ask(-5, 'go'), use(-4, 'u1', 'Bash')]))
 app('gone', ['gone'], { isArchived: true })
 main('ancient', [ask(-600, 'go'), use(-599, 'u1', 'Bash')])
 app('ancient', ['ancient'])
 
-// A worker in a terminal has no app record.
-main('term', [{ ...ask(-5, 'go'), entrypoint: 'cli' }, use(-4, 'u1', 'Bash')])
+// A worker in a terminal has no app record; an old one and a desktop session without a record are left out.
+main('term', cli([ask(-5, 'go'), use(-4, 'u1', 'Bash')]))
+main('termold', cli([ask(-100, 'go'), use(-99, 'u1', 'Bash')]))
+main('orphan', [ask(-5, 'go'), use(-4, 'u1', 'Bash')])
 
 const r = scan({ root, stores: [store], cut, hours: 3 })
 const by = Object.fromEntries(r.interrupted.map(s => [s.title, s]))
-assert.deepEqual(Object.keys(by).sort(), ['agents', 'cleared', 'cut', 'flow', 'shell'])
-assert.equal(r.interrupted.length, 5, 'two records of one session are one session')
-assert.deepEqual(r.quiet.map(s => s.title), ['calm'])
-assert.deepEqual(r.outside.map(s => s.id), ['term'])
+const names = list => list.map(u => u.input.description)
+assert.deepEqual(r.interrupted.map(s => s.title).sort(), ['agents', 'cleared', 'cut', 'flow', 'flows', 'half', 'prior', 'shell', 'waits'], 'two records of one session are one session')
+assert.deepEqual(r.quiet.map(s => s.title).sort(), ['calm', 'compacted', 'long', 'stopped'])
+assert.deepEqual(r.outside.map(s => s.id).sort(), ['term', 'termwaits'])
+assert.equal(r.quiet.find(s => s.title === 'long').words, `x${'ž'.repeat(700_000)}`)
 
 assert.equal(by.cut.cut, true)
-assert.deepEqual(by.cut.unanswered.map(u => u.input.description), ['save the file'])
+assert.deepEqual(names(by.cut.unanswered), ['save the file'])
 assert.equal(by.agents.cut, false, 'a finished turn that waits is not cut')
-assert.deepEqual(by.agents.agents.map(a => a.id).sort(), ['a1', 'a4'])
+assert.deepEqual(by.agents.agents.map(a => a.id).sort(), ['a1', 'a4', 'anamed-0f3'])
 assert.equal(by.agents.agents[0].wokenAt, 0)
-assert.deepEqual(by.cleared.agents.map(a => a.id), ['b2'])
-assert.equal(by.cleared.agents[0].now.handed, true, 'finished after it was woken')
+assert.deepEqual(by.cleared.agents.map(a => a.id).sort(), ['b2', 'b3'])
+assert.equal(by.cleared.agents.find(a => a.id === 'b2').now.handed, true, 'finished after it was woken')
+assert.equal(by.cleared.agents.find(a => a.id === 'b3').now.at, Date.parse(at(6)), 'the newer copy tells how it goes now')
 assert.equal(by.cleared.id, 'new')
-assert.deepEqual(by.flow.runs, [{ id: 'wf_1-a', script: 'C:\\x\\flow.js', saved: 1, started: 2, open: ['two'] }])
+assert.deepEqual(names(by.cleared.background), ['before the clear'])
+assert.deepEqual(by.prior.agents.map(a => a.id), ['d1'])
+assert.deepEqual(by.flow.runs, [{ id: 'wf_1-a', script: 'C:\\x\\flow.js', now: 0, finished: false, saved: 1, started: 2, open: ['two'] }])
 assert.equal(by.flow.wokenAt, Infinity, 'the line the app writes itself is not Claude working')
-assert.deepEqual(by.shell.background.map(u => u.input.description), ['long check', 'marked'])
+assert.equal(by.flow.words, 'running')
+assert.deepEqual(by.flows.runs.map(w => [w.id, w.now, w.finished]), [['wf_again', Date.parse(at(4)), true]])
+assert.deepEqual(names(by.shell.background), ['long check', 'marked', 'moved', 'sent back', 'watching'])
 
-const log = ['2026-01-02 10:00:00 [info] Starting app {', 'x', '2026-01-02 11:00:00 [info] [process-memory] trigger=interval tree_rss_sum=4000MB', '2026-01-02 11:00:05 [warn] slow', '2026-01-02 11:01:00 [info] Starting app {', '2026-01-02 11:02:00 [info] ready'].join('\n')
-assert.deepEqual(restart(log), { at: Date.parse('2026-01-02T11:01:00'), last: '2026-01-02 11:00:05', tree: '4000 MB at 11:00:00' })
+// The app came back 13 hours after the crash: the same agents are lost.
+const late = scan({ root, stores: [store], cut: cut + 13 * 60 * 60_000, died: cut, hours: 3 })
+assert.deepEqual(late.interrupted.find(s => s.title === 'agents').agents.map(a => a.id).sort(), ['a1', 'a4', 'anamed-0f3'])
+assert.deepEqual(late.outside.map(s => s.id).sort(), ['term', 'termwaits'])
+
+// Without the app's store its sessions are still listed, only without titles.
+assert.ok(['cut', 'agents', 'orphan'].every(id => scan({ root, stores: [], cut, hours: 3 }).outside.some(s => s.id === id)))
+
+const time = t => Date.parse(`2026-01-02T${t}`)
+const log = ['2026-01-02 09:59:00 [info] [process-memory] trigger=interval tree_rss_sum=3000MB', '2026-01-02 10:00:00 [info] Starting app {', 'x', '2026-01-02 11:00:00 [info] [process-memory] trigger=interval tree_rss_sum=4000MB', '2026-01-02 11:00:05 [warn] slow', '2026-01-02 20:01:00 [info] Starting app {', '2026-01-02 20:02:00 [info] ready'].join('\n')
+const last = { at: time('20:01:00'), died: time('11:00:05'), tree: '4000 MB at 11:00:00' }
+assert.deepEqual(restart(log), last)
+assert.deepEqual(restart(log, time('20:06:00')), last, 'a time a little late still means that start')
+assert.deepEqual(restart(log, time('10:00:00')), { at: time('10:00:00'), died: time('09:59:00'), tree: '3000 MB at 09:59:00' })
+assert.deepEqual(restart(log, time('12:00:00')), { at: time('12:00:00'), died: time('11:00:05'), tree: '4000 MB at 11:00:00' }, 'the app has not come back yet')
 assert.equal(restart('nothing here'), undefined)
+assert.deepEqual(restart('', 5), { at: 5, died: undefined, tree: undefined })
+
+// The command itself, in a repository whose fsmonitor setting names a program.
+const local = min => { const d = new Date(cut + min * 60_000); return new Date(d - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace('T', ' ') }
+const logFile = path.join(dir, 'main.log')
+fs.writeFileSync(logFile, `${local(-0.5)} [info] last words\n${local(0)} [info] Starting app {\n`)
+execFileSync('git', ['init', '-q', dir])
+execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran; false'])
+const run = (...more) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), '--root', root, '--store', store, '--log', logFile, ...more], { encoding: 'utf8' })
+const out = run()
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 9 app sessions, 2 outside the app', 'agent a4 "job a4": dead\n     no result: Bash', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead; 1 of 2 results saved; open: two', 'workflow wf_again: finished since', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
+  assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
+}
+assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[0])
+assert.ok(!fs.existsSync(path.join(dir, 'fsmonitor-ran')), 'git status ran a program of the repository')
 
 fs.rmSync(dir, { recursive: true })
 console.log('crash-recovery scan: all checks passed')
