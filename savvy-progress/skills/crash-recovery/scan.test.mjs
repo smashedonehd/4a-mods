@@ -38,6 +38,7 @@ agent('agents', 'a2', [ask(-29, 'work'), ...handback(-3)])
 agent('agents', 'a3', [ask(-29, 'work'), use(-10, 'x', 'Read')]) // stopped, and the chat was told
 agent('agents', 'a4', [ask(-29, 'work'), ...handback(-12), ask(-11, 'one more thing'), use(-1, 'y', 'Bash')])
 agent('agents', 'a5', [ask(-200, 'work'), use(-190, 'x', 'Read')]) // long silent: stopped earlier
+agent('agents', 'a6', [ask(-29, 'work'), say(-2, 'My report.')])
 agent('agents', 'anamed-0f3', [ask(-29, 'work'), use(-2, 'x', 'Read')])
 app('agents', ['agents'])
 
@@ -86,14 +87,15 @@ main('shell', [ask(-30, 'go'), ...[['s1', 'long check', inBackground(cutOut)], [
 app('shell', ['shell'])
 
 // Nothing lost: finished, and reminders after the end do not count as a new request. Archived and old sessions stay out.
-main('calm', [ask(-9, 'go'), say(-8, 'All done.'), ask(-7, '<system-reminder>moved</system-reminder>'), ask(-6, 'note', { isMeta: true })])
+main('calm', [ask(-9, 'go'), say(-8, 'All done.'), say(-7.5, 'No response requested.', '<synthetic>'), ask(-7, '<system-reminder>moved</system-reminder>'), ask(-6, 'note', { isMeta: true })])
 app('calm', ['calm'])
 main('compacted', [ask(-9, 'go'), say(-8, 'All done.'), ask(-7, 'This session is being continued', { isCompactSummary: true }), ask(-6, '<local-command-stdout>x</local-command-stdout>')])
 app('compacted', ['compacted'])
 main('stopped', [ask(-9, 'go'), use(-8, 'u1', 'Bash'), got(-8, 'u1'), ask(-7, '[Request interrupted by user]')])
 app('stopped', ['stopped'])
-main('long', [ask(-9, 'go'), say(-8, `x${'ž'.repeat(700_000)}`, 'm', 'max_tokens')]) // longer than one read of the file
-app('long', ['long'])
+// Longer than one read of the file; in one of the two the read ends inside a letter.
+const long = { long0: 'ž'.repeat(700_000), long1: `x${'ž'.repeat(700_000)}` }
+for (const [id, text] of Object.entries(long)) { main(id, [ask(-9, 'go'), say(-8, text, 'm', 'max_tokens')]); app(id, [id]) }
 
 // Text without an end is a cut turn.
 main('half', [ask(-9, 'go'), say(-8, 'Now I will', 'm', null)])
@@ -120,9 +122,11 @@ const r = scan({ root, stores: [store], cut, hours: 3 })
 const by = Object.fromEntries(r.interrupted.map(s => [s.title, s]))
 const names = list => list.map(u => u.input.description)
 assert.deepEqual(r.interrupted.map(s => s.title).sort(), ['agents', 'cleared', 'cut', 'flow', 'flows', 'half', 'prior', 'shell', 'waits'], 'two records of one session are one session')
-assert.deepEqual(r.quiet.map(s => s.title).sort(), ['calm', 'compacted', 'long', 'stopped'])
+assert.deepEqual(r.quiet.map(s => s.title).sort(), ['calm', 'compacted', 'long0', 'long1', 'stopped'])
 assert.deepEqual(r.outside.map(s => s.id).sort(), ['term', 'termwaits'])
-assert.equal(r.quiet.find(s => s.title === 'long').words, `x${'ž'.repeat(700_000)}`)
+const quietWords = id => r.quiet.find(s => s.title === id).words
+assert.equal(quietWords('calm'), 'All done.', 'the line the app writes itself is not the last word')
+assert.ok(Object.entries(long).every(([id, text]) => quietWords(id) === text))
 
 assert.equal(by.cut.cut, true)
 assert.deepEqual(names(by.cut.unanswered), ['save the file'])
@@ -150,7 +154,7 @@ assert.deepEqual(late.outside.map(s => s.id).sort(), ['term', 'termwaits'])
 assert.ok(['cut', 'agents', 'orphan'].every(id => scan({ root, stores: [], cut, hours: 3 }).outside.some(s => s.id === id)))
 
 const time = t => Date.parse(`2026-01-02T${t}`)
-const log = ['2026-01-02 09:59:00 [info] [process-memory] trigger=interval tree_rss_sum=3000MB', '2026-01-02 10:00:00 [info] Starting app {', 'x', '2026-01-02 11:00:00 [info] [process-memory] trigger=interval tree_rss_sum=4000MB', '2026-01-02 11:00:05 [warn] slow', '2026-01-02 20:01:00 [info] Starting app {', '2026-01-02 20:02:00 [info] ready'].join('\n')
+const log = ['2026-01-02 09:58:00 [info] Starting app {', '2026-01-02 09:59:00 [info] [process-memory] trigger=interval tree_rss_sum=3000MB', '2026-01-02 10:00:00 [info] Starting app {', 'x', '2026-01-02 11:00:00 [info] [process-memory] trigger=interval tree_rss_sum=4000MB', '2026-01-02 11:00:05 [warn] slow', '2026-01-02 20:01:00 [info] Starting app {', '2026-01-02 20:02:00 [info] ready'].join('\n')
 const last = { at: time('20:01:00'), died: time('11:00:05'), tree: '4000 MB at 11:00:00' }
 assert.deepEqual(restart(log), last)
 assert.deepEqual(restart(log, time('20:06:00')), last, 'a time a little late still means that start')
@@ -171,6 +175,8 @@ for (const line of [`App came back at ${local(0)}. Last line of the old instance
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
 }
 assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[0])
+fs.writeFileSync(logFile, `${local(-0.5)} [info] last words\n${local(13 * 60)} [info] Starting app {\n`)
+assert.match(run(), /agent a4 "job a4": dead/, 'the command counts from the crash too')
 assert.ok(!fs.existsSync(path.join(dir, 'fsmonitor-ran')), 'git status ran a program of the repository')
 
 fs.rmSync(dir, { recursive: true })
