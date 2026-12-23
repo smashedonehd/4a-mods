@@ -613,8 +613,8 @@ This is not a request to start them: the handoff says what to do next. When you 
 // A finished run that works again (a follow-up sent to it) goes to the end of the
 // list: it joins the current wave. Left in its old place it would reopen its own
 // wave and pull every run since into it.
-const resumedLast = (list: AgentRun[], agentId: string): AgentRun[] => {
-  const i = list.findIndex(a => a.agentId === agentId && a.status !== 'running')
+const resumedLast = (list: AgentRun[], id: string): AgentRun[] => {
+  const i = list.findIndex(a => a.id === id && a.status !== 'running')
   return i < 0 ? list : [...list.slice(0, i), ...list.slice(i + 1), list[i]]
 }
 
@@ -804,7 +804,8 @@ const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => Cl
 const isChat = (w: CliWorker): boolean => !w.key || !!w.rec.isLinked
 
 // The sessions the app says it started for this chat
-const leaveLinks = async ($: EngineInterface, said: RegExp, text: string, parent: string): Promise<void> => {
+const leaveLinks = async ($: EngineInterface, w: CliWorker, said: RegExp, text: string, parent: string): Promise<void> => {
+  if (!parent || !isChat(w)) return
   try {
     for (const [, title = '', host] of [...text.matchAll(said)].slice(0, MAX_LINKS)) {
       const key = `${LINK_PREFIX}${host}`
@@ -825,7 +826,9 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
   if (w.key || !selfId) return
   try {
     const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
-    const link = host ? ((await $.store.get(`${LINK_PREFIX}${host}`)) as Link | undefined) : undefined
+    if (!host) return
+    const linkKey = `${LINK_PREFIX}${host}`
+    const link = (await $.store.get(linkKey)) as Link | undefined
     if (!link || link.parent === selfId) return
     // The live id, not the one kept over a /clear: the transcript and messages go by it
     const key = `${CLI_PREFIX}${link.parent}/${await $.session.id()}`
@@ -835,15 +838,15 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
     const at = await $.clock.now()
     // A turn began before the link came: what it did so far is in memory
     const isLate = w.rec.startedAt > 0
-    // Reloaded in the middle of a turn, whose start this module did not see: it counts from now
-    const startedAt = w.rec.startedAt || (isIdle ? 0 : at)
-    const rec = (isLate ? undefined : stored) ?? { ...w.rec, startedAt, title: link.title, model: w.rec.model || model }
+    const mine: CliRecord = { ...w.rec, title: link.title, model: w.rec.model || model }
+    // Else it goes on from the store. With nothing there in the middle of a turn, whose start this module did not see, it counts from now
+    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isIdle ? 0 : at }), status: isIdle ? 'done' : 'running' }
     w.key = key
     w.isOn = true
     // Between turns it writes nothing, so a stored record a crash left running is not kept alive
-    w.rec = { ...rec, isLinked: true, status: isLate ? rec.status : isIdle ? 'done' : 'running' }
+    w.rec = { ...rec, isLinked: true }
     if (isLate) await cliSet($, w, r => r)
-    await $.store.set(`${LINK_PREFIX}${host}`, { ...link, at } as never)
+    await $.store.set(linkKey, { ...link, at } as never)
   } catch {
     // The store is out of reach: the next look finds the link
   }
@@ -900,9 +903,8 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         stepNote: r.stepNote,
       }
       if (old && JSON.stringify(old) === JSON.stringify(run)) return list
-      // A linked session's new turn joins the current wave, as a subagent's follow-up does
-      if (r.isLinked && old && old.status !== 'running' && status === 'running') return [...list.filter(a => a !== old), run]
-      return old ? list.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
+      const rows = r.isLinked && status === 'running' ? resumedLast(list, id) : list
+      return old ? rows.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
   }
   await update($, now, () => at)
@@ -1844,7 +1846,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     const isHandoff = e.origin.kind === 'plugin' && /^cache-keeper(?:@|$)/.test(e.origin.name) && e.text.startsWith(HANDOFF_LEAD)
     await takeLink($, w, selfId)
-    if (selfId && isChat(w)) await leaveLinks($, CLICKED, e.text, selfId)
+    await leaveLinks($, w, CLICKED, e.text, selfId)
     const isAsked = selfId && isChat(w) && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
     let brief = isAsked ? CLI_BRIEF.replace('<PARENT ID>', () => selfId) : ''
     let list = isHandoff ? keptList : null
@@ -1898,7 +1900,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: START_SESSION }, async ($, e, next) => {
     const ran = await next(e)
     // Another machine's sessions have a store of their own
-    if (selfId && isChat(w) && e.target !== 'cloud' && e.target !== 'ssh') await leaveLinks($, STARTED, ran.text ?? '', selfId)
+    if (e.target !== 'cloud' && e.target !== 'ssh') await leaveLinks($, w, STARTED, ran.text ?? '', selfId)
     return ran
   })
 
