@@ -1739,6 +1739,12 @@ test('the goal prompt is what the person typed or said, without what Claude Code
   assert.equal(s.state.get('goal').text, 'z'.repeat(2000))
 })
 
+test('a typed prompt that only mentions a wrapper is kept whole', async () => {
+  for (const typed of ['What does the <system-reminder> tag do in a prompt?', 'It was spoken on a voice call: fix the importer today']) {
+    assert.equal((await planned([typed])).title, typed)
+  }
+})
+
 test('a short reply or a slash command is one inside a wrapper too, and a wrapper alone is no prompt', async () => {
   const goal = 'Make the importer survive a broken row'
   assert.equal((await planned([goal, spoken('Ano')])).title, goal)
