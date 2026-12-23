@@ -36,8 +36,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     repos,
     cwd: Object.keys(repos)[0] as string,
     session: 's1',
-    /** What the engine says of the session; undefined when it cannot */
-    attended: '1' as '0' | '1' | undefined,
+    /** What the engine says of the session: nothing when undefined, and an error rejects the call */
+    attended: '1' as '0' | '1' | undefined | Error,
     agents: [] as object[],
     pr: { number: 5, headRefName: 'feat/x', headRefOid: 'c1', state: 'OPEN' },
     calls: [] as string[],
@@ -121,8 +121,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('session.id', () => ({ value: w.session }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-6' }) as never)
   on('process.hookEnv', () => {
-    if (!w.attended) throw new Error('no data folder')
-    return { value: { CLAUDE_CODE_SESSION_ATTENDED: w.attended } } as never
+    if (w.attended instanceof Error) throw w.attended
+    return { value: w.attended ? { CLAUDE_CODE_SESSION_ATTENDED: w.attended } : {} } as never
   })
   on('agent.list', () => ({ value: [...w.agents, ...[...w.live].filter(id => !w.agents.some(a => 'id' in a && a.id === id)).map(id => ({ id, status: 'running' }))] }) as never)
   on('ui.log', () => ({ value: undefined }) as never)
@@ -615,7 +615,9 @@ test('Stop is silent when nobody is to be told', async ($, on) => {
   w.attended = '0'
   expect(await stop($), 'a session nobody attends').toBeUndefined()
   w.attended = undefined
-  expect(await stop($), 'the engine cannot tell').toBeUndefined()
+  expect(await stop($), 'the engine does not say').toBeUndefined()
+  w.attended = new Error('no data folder')
+  expect(await stop($), 'the engine cannot be asked').toBeUndefined()
   w.attended = '1'
   r.isDirty = true
   expect(await stop($), 'tree not clean').toBeUndefined()

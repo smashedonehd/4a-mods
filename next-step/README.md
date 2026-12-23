@@ -66,7 +66,7 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A reviewing session that still runs is not known, so a chat that waits for it may read once more that the review is missing.
 - `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
 - Agents of a workflow, teammates and remote agents hand in no report a mod can read, so their checks are not recorded. Neither is a skill's verdict: its review counts as done, except on a branch with sensitive files.
-- A session counts as headless unless the engine says that somebody attends it (`CLAUDE_CODE_SESSION_ATTENDED` of `$.process.hookEnv()` is `1`). When the engine cannot say, the mod is silent at the end of a turn.
+- A session counts as headless unless the engine says that somebody attends it (`CLAUDE_CODE_SESSION_ATTENDED` of `$.process.hookEnv()` is `1`). When the engine cannot say, the mod is silent at the end of a turn. A `claude -p` with the app's `CLAUDE_CODE_ENTRYPOINT=claude-desktop` in its environment but no `CLAUDE_CODE_CHILD_SESSION` counts as attended, so it is told too.
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
 - When the reviewed commit no longer exists in the repository, the mod says nothing about the branch.
 - Built and tried on Claude Code 2.1.357; the first version also on 2.1.355, older ones not.
