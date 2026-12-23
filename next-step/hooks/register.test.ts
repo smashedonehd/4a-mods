@@ -36,7 +36,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     repos,
     cwd: Object.keys(repos)[0] as string,
     session: 's1',
-    surfaces: ['desktop'] as string[],
+    /** What the engine says of the session; undefined when it cannot */
+    attended: '1' as '0' | '1' | undefined,
     agents: [] as object[],
     pr: { number: 5, headRefName: 'feat/x', headRefOid: 'c1', state: 'OPEN' },
     calls: [] as string[],
@@ -119,7 +120,10 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('session.cwd', () => ({ value: w.cwd }) as never)
   on('session.id', () => ({ value: w.session }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-6' }) as never)
-  on('session.surfaces', () => ({ value: w.surfaces }) as never)
+  on('process.hookEnv', () => {
+    if (!w.attended) throw new Error('no data folder')
+    return { value: { CLAUDE_CODE_SESSION_ATTENDED: w.attended } } as never
+  })
   on('agent.list', () => ({ value: [...w.agents, ...[...w.live].filter(id => !w.agents.some(a => 'id' in a && a.id === id)).map(id => ({ id, status: 'running' }))] }) as never)
   on('ui.log', () => ({ value: undefined }) as never)
   on('tool.call', (_$, e) => {
@@ -584,6 +588,14 @@ test('Stop: another branch at the same commit is told too', async ($, on) => {
   expect(await stop($)).toContain('feat/y')
 })
 
+test('Stop: the desktop app, which draws nowhere by surfaces(), is told too', async ($, on) => {
+  world(on)
+  on('session.surfaces', () => ({ value: [] }) as never)
+  await start($)
+  await edit($)
+  expect(await stop($)).toContain('no review yet')
+})
+
 test('Stop is silent when nobody is to be told', async ($, on) => {
   const w = world(on)
   await start($)
@@ -600,9 +612,11 @@ test('Stop is silent when nobody is to be told', async ($, on) => {
   w.beneath = { preventContinuation: true }
   expect(await stop($)).toBeUndefined()
   w.beneath = {}
-  w.surfaces = []
-  expect(await stop($), 'a session that draws nowhere').toBeUndefined()
-  w.surfaces = ['terminal']
+  w.attended = '0'
+  expect(await stop($), 'a session nobody attends').toBeUndefined()
+  w.attended = undefined
+  expect(await stop($), 'the engine cannot tell').toBeUndefined()
+  w.attended = '1'
   r.isDirty = true
   expect(await stop($), 'tree not clean').toBeUndefined()
   r.isDirty = false
@@ -775,7 +789,7 @@ const ask = ($: Engine, text: string, kind = 'composer') => $.prompt.submit({ te
 const other = async ($: Engine, w: World) => {
   await begin($, undefined, 'resume')
   w.session = `other${w.calls.length}`
-  w.surfaces = ['desktop']
+  w.attended = '1'
   w.cwd = '/w/x'
   await edit($)
   return stop($)
@@ -789,7 +803,7 @@ const checksOf = async ($: Engine, w: World, said: string) => {
 
 test('a review by a session of its own is recorded, from the main checkout and headless too', async ($, on) => {
   const w = world(on, app(), APP_OURS)
-  w.surfaces = []
+  w.attended = '0'
   await start($)
   expect(await checksOf($, w, '**Verdict: READY** on feat/x. Shall I fix the nit?'), 'the reviewer is asked for nothing').toBeUndefined()
   expect(await other($, w)).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)

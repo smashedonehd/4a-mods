@@ -1,6 +1,6 @@
 {
   "name": "next-step",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Tells Claude which check is due on a branch (simplify, review, fixes, re-review or shipping it), worked out from the diff and from the checks that really ran. It also has Claude name the model of each subagent by the kind of work. It runs nothing itself and asks nobody.",
   "author": {
     "name": "4AM"
