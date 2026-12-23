@@ -54,8 +54,8 @@ function transcript(file, cut) {
     const c = e.message?.content
     const blocks = Array.isArray(c) ? c.filter(Boolean) : []
     const results = blocks.filter(b => b.type === 'tool_result')
-    // The app itself writes a synthetic line when it reopens a session; that is not Claude working.
-    const synthetic = e.message?.model === '<synthetic>'
+    // The app itself writes a synthetic line when it reopens a session; that is not Claude working. The calls of code mode are.
+    const synthetic = e.message?.model === '<synthetic>' && !blocks.some(b => b.type === 'tool_use')
     // A meta entry without an origin is a note Claude Code makes at any step. With one it is a request: a message from
     // another session or from the parent of an agent, a notice.
     const aside = e.isMeta && !e.origin
@@ -95,8 +95,12 @@ function transcript(file, cut) {
         const use = s.uses.get(b.tool_use_id)
         const out = textOf(b.content)
         if (use?.name === 'TaskStop') s.told.set(use.input.task_id ?? '', at)
-        const task = out.match(/(?:in background with ID: |to the background \(ID: |backgrounded by user with ID: |^Monitor started \(task )([\w-]+)/)?.[1]
-        if (use && task) Object.assign(use, { task, output: out.match(/written to: (.+?\.output)\b/)?.[1] ?? '' })
+        if (['Bash', 'PowerShell', 'Monitor'].includes(use?.name)) {
+          // A session has the launch in fields, and its text can be missing or only quote one. An agent has just the text.
+          const { backgroundTaskId, taskId, backgroundOutputPath } = e.toolUseResult ?? {}
+          const task = e.isSidechain ? out.match(/(?:in background with ID: |to the background \(ID: |backgrounded by user with ID: |^Monitor started \(task )([\w-]+)/)?.[1] : backgroundTaskId ?? taskId
+          if (task) Object.assign(use, { task, output: backgroundOutputPath ?? out.match(/written to: (.+?\.output)\b/)?.[1] ?? '' })
+        }
         if (use?.name !== 'Workflow') continue
         const run = out.match(/Run ID: (wf_[\w-]+)/)?.[1]
         if (run) s.launched.set(run, { use: b.tool_use_id, task: out.match(/Task ID: ([\w-]+)/)?.[1], at, script: out.match(/Script file: (.+?\.js)\b/)?.[1] })
@@ -208,7 +212,8 @@ function inspect(files, cut, died) {
 
 /** The app's last start in its log (or the one near `at`) and when the old instance wrote its last line. */
 export function restart(logText, at) {
-  const lines = logText.split('\n').filter(l => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l))
+  // A power loss leaves NUL bytes in front of the next line.
+  const lines = logText.replaceAll('\0', '').split('\n').filter(l => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l))
   const time = l => Date.parse(l.slice(0, 19).replace(' ', 'T'))
   const starts = lines.filter(l => l.includes('Starting app'))
   // A time given by hand is rarely exact, and one a few minutes late would take the new instance for the old one.
@@ -291,11 +296,13 @@ const gitState = cwd => {
 }
 const call = u => `${u.name} "${clip(u.input.description ?? u.input.command ?? u.input.file_path ?? u.input.title ?? u.input.message ?? Object.values(u.input).find(v => typeof v === 'string'), 110)}" (${stamp(u.at).slice(11)})`
 
+const folders = new Map() // sessions often share a folder, and each status is a process
 function show(s, n) {
   const until = x => x.wroteOn ? `, wrote until ${stamp(x.wroteOn).slice(11)}` : ''
   const out = [`${n}. ${s.title ?? (s.entrypoint === 'claude-desktop' ? '(desktop app)' : '(terminal)')}  ${s.address ?? s.id}`]
   out.push(`   ${s.cut ? 'cut mid-turn' : 'turn finished, still waiting'}, last entry ${stamp(s.at)}; ${s.wokenAt < Infinity ? `working again since ${stamp(s.wokenAt).slice(11)}` : `not woken${until(s)}`}`)
-  out.push(`   folder ${s.cwd} (${fs.existsSync(s.cwd ?? '') ? gitState(s.cwd) : 'MISSING'})`)
+  if (!folders.has(s.cwd)) folders.set(s.cwd, fs.existsSync(s.cwd ?? '') ? gitState(s.cwd) : 'MISSING')
+  out.push(`   folder ${s.cwd} (${folders.get(s.cwd)})`)
   for (const u of s.unanswered) out.push(`   no result: ${call(u)}`)
   const state = x => !x.again ? `dead${until(x)}` : x.finished ? 'finished since' : `running again, last entry ${stamp(x.again).slice(11)}`
   for (const a of s.agents) {
@@ -314,8 +321,10 @@ function show(s, n) {
 
 function main(argv) {
   const opt = name => { const i = argv.indexOf(`--${name}`); return i < 0 ? undefined : argv[i + 1] }
-  const at = opt('at') && Date.parse(opt('at').replace(' ', 'T'))
+  const at = opt('at') && (/\d:\d\d/.test(opt('at')) ? Date.parse(opt('at').replace(' ', 'T')) : NaN)
   if (Number.isNaN(at)) return console.error('--at needs a date and a time: "YYYY-MM-DD HH:MM".'), 1
+  const hours = Number(opt('hours') ?? 3)
+  if (!(hours > 0)) return console.error('--hours needs a number, such as 6.'), 1
   const found = appPaths()
   const log = opt('log') ?? found.logs[0]
   const old = log?.replace(/main\.log$/, 'main1.log')
@@ -323,7 +332,7 @@ function main(argv) {
   if (!r) return console.error('No restart found in the app log. Pass --at "YYYY-MM-DD HH:MM", the time the app came back; without a log, the time of the crash.'), 1
   const { at: cut, died, tree } = r
   const stores = opt('store') ? [opt('store')].filter(d => fs.existsSync(d)) : found.stores
-  const { interrupted, quiet, outside, unreadable } = scan({ root: opt('root') ?? path.join(os.homedir(), '.claude', 'projects'), stores, cut, died, hours: Number(opt('hours') ?? 3) })
+  const { interrupted, quiet, outside, unreadable } = scan({ root: opt('root') ?? path.join(os.homedir(), '.claude', 'projects'), stores, cut, died, hours })
   console.log(`App came back at ${stamp(cut)}.${died ? ` Last line of the old instance: ${stamp(died)}. Memory of the app and its children: ${tree ?? 'unknown'}.` : ' No log of the old instance: the crash is taken to be at the same time.'}`)
   console.log(`Free memory now: ${(os.freemem() / 2 ** 30).toFixed(1)} of ${(os.totalmem() / 2 ** 30).toFixed(1)} GB.`)
   if (!stores.length) console.log('No session store of the desktop app found: app sessions are listed under OUTSIDE THE APP, without titles.')
