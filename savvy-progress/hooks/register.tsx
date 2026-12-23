@@ -875,8 +875,6 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
   for (const key of keys) {
     const r = (await $.store.get(key)) as CliRecord | undefined
     if (!r) continue
-    // At once: a linked session's next turn may write the key again while the row is drawn
-    if (r.status !== 'running') await $.store.delete(key)
     const stale = r.status === 'running' && at - r.at > CLI_STALE_MS
     const status: AgentStatus = stale ? 'failed' : r.status
     const tier = tasks.find(t => norm(t.title) === norm(r.title))?.tier
@@ -906,6 +904,8 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
       const rows = r.isLinked && status === 'running' ? resumedLast(list, id) : list
       return old ? rows.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
+    // Only the record just drawn: a linked session's next turn may have written the key again
+    if (r.status !== 'running' && ((await $.store.get(key)) as CliRecord | undefined)?.status !== 'running') await $.store.delete(key)
   }
   await update($, now, () => at)
   return true

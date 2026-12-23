@@ -24,13 +24,14 @@ type AgentRow = { id: string; status: string }
 function session(on: On, id: string, env: Record<string, string | undefined> = {}, entries: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: T0 })
   const store = new Map(Object.entries(entries))
-  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {} }
+  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {}, isLocked: false }
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', (_$, e) => {
     store.set(e.key, e.value)
     return { value: { isSet: true, version: 1 } } as never
   })
   on('store.delete', (_$, e) => {
+    if (s.isLocked) throw new Error('the store is locked')
     store.delete(e.key)
     return { value: {} } as never
   })
@@ -165,6 +166,19 @@ test('linked: a new turn that begins while the chat draws the last one’s end i
   }
   await s.clock.advance(6000)
   expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C running'])
+})
+
+test('linked: a finished row shows done though its record cannot be deleted yet', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': record })
+  await start($)
+  await s.clock.advance(5000)
+  s.isLocked = true
+  s.store.set('cli/P/C', { ...record, status: 'done', endedAt: T0 })
+  await s.clock.advance(1000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C done'])
+  s.isLocked = false
+  await s.clock.advance(5000)
+  expect(s.store.has('cli/P/C')).toBe(false)
 })
 
 test('linked: after a /clear the chat’s links name the id its workers report to', async ($, on) => {
