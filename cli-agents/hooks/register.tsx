@@ -3,12 +3,12 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { IconState, Look, PlanStep, Row, Subject, Worker, WorkerStatus } from '../types'
 import { iconSvg, STYLE_IDS, SUBJECTS } from './icons'
-import { cwdOf, parseChunk, projectOf } from './parse'
+import { clip, cwdOf, parseChunk, projectOf } from './parse'
 import { langOf, WORDS } from './words'
 
 const PANE = 'cli-agents'
-// The engine draws the first 100,000 characters of a pane's texts; the newest rows are
-// kept within this, which also stays under the state limit even fully JSON-escaped.
+// The engine draws the first 100,000 characters of a pane's texts; the brief and the newest
+// rows are kept within this, which also stays under the state limit even fully JSON-escaped.
 const DRAW_MAX = 80_000
 // And at most this many rows: a row is up to 3 nodes, a pane at most 20,000.
 const ROWS_MAX = 2_000
@@ -72,7 +72,7 @@ const LOOK_KEY = 'look/'
 const isLook = (v: unknown): v is Look => !!v && STYLE_IDS.includes((v as Look).style) && SUBJECTS.includes((v as Look).subject)
 const hash = (text: string): number => [...text].reduce((h, c) => (h * 31 + (c.codePointAt(0) ?? 0)) >>> 0, 7)
 const lookOf = (all: Record<string, Look>, project: string): Look =>
-  Object.hasOwn(all, project) ? all[project] : { style: 'orbs', subject: SUBJECTS[hash(project) % SUBJECTS.length] }
+  Object.hasOwn(all, project) ? all[project]! : { style: 'orbs', subject: SUBJECTS[hash(project) % SUBJECTS.length]! }
 
 const loadLooks = async ($: EngineInterface): Promise<void> => {
   try {
@@ -83,9 +83,16 @@ const loadLooks = async ($: EngineInterface): Promise<void> => {
     // A store that cannot be read: the picks known so far stay
   }
 }
-const pickLook = async ($: EngineInterface, project: string, look: Look): Promise<void> => {
-  await update($, looks, all => ({ ...all, [project]: look }))
-  await $.store.set(LOOK_KEY + project, look)
+const pickLook = async ($: EngineInterface, project: string, part: Partial<Look>): Promise<void> => {
+  try {
+    // Another chat may have changed the other part since this one read it
+    const kept = await $.store.get(LOOK_KEY + project)
+    const look = { ...(isLook(kept) ? kept : lookOf(await read($, looks), project)), ...part }
+    await update($, looks, all => ({ ...all, [project]: look }))
+    await $.store.set(LOOK_KEY + project, look)
+  } catch (err) {
+    $.ui.toast((await words($)).notKept(String(err)))
+  }
 }
 
 // Claude Code's own folder, as connector-trim finds it: CLAUDE_CONFIG_DIR when set, else
@@ -102,11 +109,17 @@ const findPath = async ($: EngineInterface, id: string): Promise<string> => {
   if (known) return known
   const now = await $.clock.now()
   if (now - (misses.get(id) ?? -Infinity) < MISS_MS) return ''
-  const root = `${await configDir($)}/projects`
-  const dirs = (await $.fs.list(root).catch(() => [])).filter(d => d.kind !== 'file')
-  const candidates = dirs.map(d => `${root}/${d.name}/${id}.jsonl`)
-  const found = await Promise.all(candidates.map(p => $.fs.exists(p).catch(() => false)))
-  const p = candidates[found.indexOf(true)]
+  const among = async (dirs: string[]) => {
+    const candidates = dirs.map(d => `${d}/${id}.jsonl`)
+    const found = await Promise.all(candidates.map(p => $.fs.exists(p).catch(() => false)))
+    return candidates[found.indexOf(true)]
+  }
+  // The other workers' folders first: all of them can be well over a thousand
+  let p = await among([...new Set([...paths.values()].map(f => f.slice(0, f.lastIndexOf('/'))))])
+  if (!p) {
+    const root = `${await configDir($)}/projects`
+    p = await among((await $.fs.list(root).catch(() => [])).filter(d => d.kind !== 'file').map(d => `${root}/${d.name}`))
+  }
   if (p) paths.set(id, p)
   else misses.set(id, now)
   return p ?? ''
@@ -138,12 +151,12 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
       const was = old.find(o => o.id === id)
       const w = {
         id,
-        title: (a.description || 'CLI worker').slice(0, 120),
+        title: clip(a.description || 'CLI worker', 120),
         model: a.model,
         status: a.status,
         isQuiet: a.status === 'running' && a.unresponsive === true,
         project: projects.get(id) ?? was?.project ?? '',
-        note: (a.stepNote ?? '').slice(0, 120),
+        note: clip(a.stepNote ?? '', 120),
         stepDone: a.stepDone ?? 0,
         stepTotal: a.stepTotal ?? 0,
       }
@@ -166,7 +179,10 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   const path = await findPath($, id)
   if (!path) return
   const { size } = await $.fs.stat(path)
-  if (size < f.offset) Object.assign(f, { offset: 0, rest: '', rows: [], plan: [] })
+  if (size < f.offset) {
+    follow = undefined
+    return pull($, id)
+  }
   if (size === f.offset) return
   const length = Math.min(READ_MAX, size - f.offset)
   const { base64 } = await $.fs.read(path, { as: 'bytes', offset: f.offset, length })
@@ -186,10 +202,13 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   if (JSON.stringify(f.plan) !== JSON.stringify(await read($, plan))) await update($, plan, () => f.plan)
   if (!parsed.rows.length) return
   const all = [...f.rows, ...parsed.rows]
-  const floor = Math.max(0, all.length - ROWS_MAX)
+  // The brief stays in front. parse.ts has cut it to 4,000 characters, so its place is set aside whole
+  const brief = all.find(r => r.kind === 'prompt')
+  const floor = Math.max(0, all.length - ROWS_MAX + (brief ? 1 : 0))
   let i = all.length
-  for (let n = 0; i > floor && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
+  for (let n = brief ? brief.text.length + 4 : 0; i > floor && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
   f.rows = all.slice(i)
+  if (brief && !f.rows.includes(brief)) f.rows.unshift(brief)
   await update($, rows, () => f.rows)
 }
 
@@ -264,8 +283,8 @@ export const register: Register = on => {
   on('state.set', { plugin: 'savvy-progress', key: 'cliView' }, async ($, e, next) => {
     const done = await next(e)
     const id = (e.value as { id?: string } | null)?.id
-    if (id) {
-      viewVersion = done.version
+    if (id && done.value) {
+      viewVersion = done.value.version
       await showWorker($, id)
     }
     return done
@@ -300,7 +319,7 @@ export const register: Register = on => {
       return Svg && <Svg source={iconSvg({ ...look, state, from: w.from, to: shareOf(w) })} alt={`${s.subjects[look.subject]}, ${s.states[state]}`} width={size} height={size} />
     }
     const doing = (w: Worker) => (stateOf(w) === 'run' && w.note) || s.states[stateOf(w)]
-    const steps = (w: Worker) => (w.stepTotal ? s.steps(w.stepDone, w.stepTotal) : '')
+    const steps = (w: Worker) => (w.stepTotal ? s.steps(w.status === 'done' ? w.stepTotal : w.stepDone, w.stepTotal) : '')
 
     if (!shown) {
       const states = list.map(stateOf)
@@ -337,23 +356,30 @@ export const register: Register = on => {
     }
 
     const isRead = follow?.id === id
-    const drawn = isRead ? await read($, rows) : []
-    const todo = isRead ? await read($, plan) : []
+    // Read even when not drawn: only what a drawing has read draws it again
+    const allRows = await read($, rows)
+    const allSteps = await read($, plan)
+    const drawn = isRead ? allRows : []
+    // A worker leaves its last step in progress for the app to check off
+    const todo = !isRead ? [] : shown.status === 'done' ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const note = await read($, sent)
     const isOpen = await read($, isPicking)
     const look = lookOf(picks, shown.project)
     // An icon is a project's, so there is none to swap before the project is known
     const canSwap = !!Svg && !!shown.project
-    const choice = (key: string, name: string, to: Look, isNow: boolean) => (
-      <Button key={key} plain label={isNow ? `✓ ${name}` : name} onPress={() => pickLook($, shown.project, to)}>
-        <Box {...ground(to)} flexDirection="column" alignItems="center" borderColor={isNow ? INK : TINT[to.subject]}>
-          {Svg && <Svg source={iconSvg({ ...to, state: 'run', from: 0.6, to: 0.6 })} alt="" width={56} height={56} />}
-          <Text {...soft} weight={isNow ? 'semibold' : 'regular'}>
-            {isNow ? `✓ ${name}` : name}
-          </Text>
-        </Box>
-      </Button>
-    )
+    const choice = (key: string, name: string, part: Partial<Look>, isNow: boolean) => {
+      const to = { ...look, ...part }
+      return (
+        <Button key={key} plain label={isNow ? `✓ ${name}` : name} onPress={() => pickLook($, shown.project, part)}>
+          <Box {...ground(to)} flexDirection="column" alignItems="center" borderColor={isNow ? INK : TINT[to.subject]}>
+            {Svg && <Svg source={iconSvg({ ...to, state: 'run', from: 0.6, to: 0.6 })} alt="" width={56} height={56} />}
+            <Text {...soft} weight={isNow ? 'semibold' : 'regular'}>
+              {isNow ? `✓ ${name}` : name}
+            </Text>
+          </Box>
+        </Button>
+      )
+    }
     const firstPrompt = drawn.findIndex(r => r.kind === 'prompt')
     return (
       <Box flexDirection="column" gap={1}>
@@ -385,11 +411,11 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Text dimColor>{s.style}</Text>
             <Box flexWrap="wrap" gap="sm">
-              {STYLE_IDS.map(style => choice(`style-${style}`, s.styles[style], { ...look, style }, style === look.style))}
+              {STYLE_IDS.map(style => choice(`style-${style}`, s.styles[style], { style }, style === look.style))}
             </Box>
             <Text dimColor>{s.subject}</Text>
             <Box flexWrap="wrap" gap="sm">
-              {SUBJECTS.map(subject => choice(`subject-${subject}`, s.subjects[subject], { ...look, subject }, subject === look.subject))}
+              {SUBJECTS.map(subject => choice(`subject-${subject}`, s.subjects[subject], { subject }, subject === look.subject))}
             </Box>
           </Box>
         )}

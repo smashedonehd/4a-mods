@@ -22,6 +22,7 @@ type Words = {
   subject: string
   styles: Record<StyleId, string>
   subjects: Record<Subject, string>
+  notKept: (error: string) => string
   reading: string
   message: string
   send: string
@@ -47,6 +48,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     subject: 'Subject',
     styles: { orbs: 'Light orbs', neon: 'Neon', blocks: 'Building blocks', signs: 'Solid signs' },
     subjects: { cabin: 'Cabin', van: 'Van', sheet: 'Document', terminal: 'Terminal' },
+    notKept: error => `Icon not saved: ${error}`,
     reading: 'Reading the transcript…',
     message: 'Message this agent',
     send: 'send',
@@ -75,6 +77,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     subject: 'Motiv',
     styles: { orbs: 'Světelné koule', neon: 'Neon', blocks: 'Stavebnice', signs: 'Plné znaky' },
     subjects: { cabin: 'Chatka', van: 'Dodávka', sheet: 'Dokument', terminal: 'Terminál' },
+    notKept: error => `Ikona se neuložila: ${error}`,
     reading: 'Čtu přepis…',
     message: 'Napiš tomuto agentovi',
     send: 'odeslat',

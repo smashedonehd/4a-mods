@@ -101,6 +101,8 @@ test('parse: what is only reminders, a slash command or an event stays out, clos
     '<local-command-stdout>ok</local-command-stdout>',
     '<system-reminder>a</system-reminder>\n<local-command-caveat>b</local-command-caveat>',
     '<task-notification>\n<status>completed</status>\n</task-notification>',
+    '<bash-input>ls</bash-input>\n<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr>',
+    '<side-sessions-event>x</side-sessions-event>',
   ]) {
     expect(rowsOf({ type: 'user', message: { content: text } }), text).toEqual([])
     expect(rowsOf({ type: 'user', message: { content: [{ type: 'text', text }] } }), text).toEqual([])
@@ -115,7 +117,7 @@ test('parse: a prompt that names such a tag, or begins with one of its own, show
 
 test('parse: the calls that only report stay out, their results in a later read too', () => {
   const skip = new Set<string>()
-  const noise = ['ToolSearch', 'mcp__savvy-progress__step', 'mcp__ccd_turn__update_plan']
+  const noise = ['ToolSearch', 'mcp__savvy-progress__step', 'mcp__savvy-progress__progress', 'mcp__ccd_turn__update_plan', 'mcp__ccd_turn__wrap_up']
   const calls = noise.map((name, i) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `n${i}`, name, input: { query: 'x' } }] } })}\n`).join('')
   const results = noise.map((_, i) => `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `n${i}`, content: 'noise' }] } })}\n`).join('')
   expect(parseChunk('', calls, skip).rows).toEqual([])

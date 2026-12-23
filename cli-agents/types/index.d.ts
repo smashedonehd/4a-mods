@@ -50,7 +50,7 @@ declare module 'claude-code' {
       workers: Worker[]
       /** The worker shown, by session id; '' for the list. */
       selected: string
-      /** The shown worker's rows, the newest that the pane draws (DRAW_MAX, ROWS_MAX). */
+      /** The shown worker's rows: its first prompt and the newest that the pane draws (DRAW_MAX, ROWS_MAX). */
       rows: Row[]
       /** The shown worker's plan, [] when it has none. */
       plan: PlanStep[]
