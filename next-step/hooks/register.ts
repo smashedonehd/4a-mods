@@ -12,7 +12,7 @@ type Held = { checks: Check[]; merged?: string; at: number; /** A chat here edit
 type Checker = { kind: Check['kind']; model: string; commit: string; owner: Branch; isRunning: boolean }
 
 /** This session itself, when it was started as a check. */
-type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When its turn began */ turnAt?: number; /** When the last turn that ran a command began; none since the last record */ begun?: number }
+type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When it was last asked something */ askedAt?: number; /** `askedAt` of the last command; none since the last record */ begun?: number }
 
 const RUN_MS = 10_000
 const KEEP_MS = 30 * 24 * 3_600_000
@@ -299,14 +299,12 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('prompt.submit', ($, e, next) => {
-    // A helper's report comes as a prompt too, and asks for nothing
-    if (own && e.origin.kind !== 'task-notification') own.asked += `\n${e.text}`
-    return next(e)
-  })
-
-  on('turn.start', async ($, e, next) => {
-    if (own && !e.agentId) own.turnAt = await $.clock.now()
+  on('prompt.submit', async ($, e, next) => {
+    // A helper's report comes as a prompt too: it asks for nothing, and the look at what the branch was then goes on
+    if (own && e.origin.kind !== 'task-notification') {
+      own.asked += `\n${e.text}`
+      own.askedAt = await $.clock.now()
+    }
     return next(e)
   })
 
@@ -340,7 +338,7 @@ export const register: Register = on => {
   on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    if (own) own.begun = own.turnAt
+    if (own) own.begun = own.askedAt
     const { commits, merges } = findWork(e.command, e.tool === 'PowerShell')
     if (!commits.length && !merges.length) {
       const r = await next(e)
