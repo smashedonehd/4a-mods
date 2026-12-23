@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, openReview, planKey, planText, stepText, type Check, type Facts } from './step'
+import { due, lastReview, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -25,7 +25,7 @@ const checkers = new Map<string, Checker>()
 const authors = new Set<string>()
 // What this conversation was told; every key starts with its session id, so /clear starts afresh
 const said = new Set<string>()
-const lastPlan = new Map<string, string>()
+const lastTold = new Map<string, string>()
 const lastStop = new Map<string, string>()
 
 const keyOf = (b: Branch) => `${b.repo}\n${b.branch}`
@@ -92,7 +92,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const { checks = [], merged, isWorkedOn = false } = ((await $.store.get(keyOf({ repo, branch }))) ?? {}) as Partial<Held>
   const base = await baseOf($, repo)
   const [head = '', subject = ''] = (await git($, repo, ['log', '-1', '--format=%H%n%s', ref, '--'])).split('\n')
-  const facts: Facts = { branch, base, head, merged, ahead: 0, lines: 0, sensitive: [], changed: [] }
+  const facts: Facts = { branch, base, head, merged, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
   const state = { facts, checks, subject, isWorkedOn }
   if (!base) return state
   facts.ahead = Number(await git($, repo, ['rev-list', '--count', `${base}..${head}`, '--']))
@@ -104,10 +104,13 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const code = files.filter(f => isCode(f.path, generated))
   facts.lines = code.reduce((n, f) => n + f.lines, 0)
   facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
-  const seen = openReview(facts, checks)?.commit
+  const seen = (openReview(facts, checks) ?? lastReview(checks))?.commit
   if (seen && seen !== head) {
-    const since = new Set((await git($, repo, ['diff', '--name-only', '--no-renames', '-z', seen, head, '--'])).split('\0'))
-    facts.changed = files.map(f => f.path).filter(p => since.has(p) && (isCode(p, generated) || isSensitive(p, generated)))
+    const paths = new Set(files.map(f => f.path))
+    const since = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, head, '--'])).filter(f => paths.has(f.path))
+    const sinceCode = since.filter(f => isCode(f.path, generated))
+    facts.changed = since.filter(f => sinceCode.includes(f) || isSensitive(f.path, generated)).map(f => f.path)
+    facts.changedLines = sinceCode.reduce((n, f) => n + f.lines, 0)
   }
   return state
 }
@@ -193,26 +196,27 @@ const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise
 }
 
 const refusalOf = async ($: EngineInterface, { pr, owner }: Merging): Promise<string | undefined> => {
-  const { facts, checks } = await stateOf($, owner, pr.headRefOid)
+  const state = await stateOf($, owner, pr.headRefOid)
+  const { facts, checks } = state
   const step = due(facts, checks)
   if (step === 'none' || step === 'ship' || !(await isNews($, `merge ${keyOf(owner)} ${facts.head}`))) return undefined
-  return `${stepText(facts, checks)}\nPR #${pr.number} was not merged for that. If it is to be merged all the same, the same command goes through now.`
+  return `${(await stepNote($, owner, state)) ?? reminder(facts, checks)}\nPR #${pr.number} was not merged for that. If it is to be merged all the same, the same command goes through now.`
 }
 
-/** What a commit leaves ahead on its branch, unless this conversation was told the same before. */
-const planNote = async ($: EngineInterface, owner: Watched): Promise<string | undefined> => {
-  const { facts, checks } = await stateOf($, owner)
+/** The step due on a branch, unless this conversation was told the same before. */
+const stepNote = async ($: EngineInterface, owner: Branch, { facts, checks }: State, when?: string): Promise<string | undefined> => {
   const key = await toldKey($, keyOf(owner))
-  const now = planKey(facts, checks)
-  if (due(facts, checks) === 'none' || lastPlan.get(key) === now) return undefined
-  lastPlan.set(key, now)
-  return planText(facts, checks)
+  const now = stepKey(facts, checks)
+  if (due(facts, checks) === 'none' || lastTold.get(key) === now) return undefined
+  lastTold.set(key, now)
+  return stepText(facts, checks, when)
 }
 
 const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): Promise<string | undefined> => {
   const place = await placeOf($, w.top)
   if (place?.branch !== w.branch || (await git($, w.top, ['status', '--porcelain']))) return undefined
-  const { facts, checks, subject } = await stateOf($, w)
+  const state = await stateOf($, w)
+  const { facts, checks, subject } = state
   const step = due(facts, checks)
   if (step === 'none' || /^wip\b/i.test(subject)) return undefined
   // A turn that a Stop hook already sent on is not sent on for the same step again, even on a new commit
@@ -220,7 +224,8 @@ const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): P
   if (isContinued && lastStop.get(key) === step) return undefined
   if (!(await isNews($, `stop ${keyOf(w)} ${facts.head} ${step}`))) return undefined
   lastStop.set(key, step)
-  return stepText(facts, checks)
+  // A check still missing is worth a reminder, a branch that is done is not
+  return (await stepNote($, w, state)) ?? (step === 'ship' ? undefined : reminder(facts, checks))
 }
 
 export const register: Register = on => {
@@ -290,7 +295,8 @@ export const register: Register = on => {
     const notes: string[] = []
     await attempt($, async () => {
       for (const { pr, repo, cwd: at, owner } of merging) {
-        if ((await viewPr($, String(pr.number), repo, at)).state === 'MERGED') await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
+        if ((await viewPr($, String(pr.number), repo, at)).state !== 'MERGED') continue
+        await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
       }
       for (const [i, dirs] of places.entries()) {
         // The head tells whether the commit worked: a wrapper may have shortened the output
@@ -302,7 +308,7 @@ export const register: Register = on => {
           worked.set(e.agentId, key)
           authors.add(`${e.agentId} ${key}`)
         } else {
-          const note = await planNote($, after)
+          const note = await stepNote($, after, await stateOf($, after), 'When the work on it is finished, not before')
           if (note) notes.push(note)
         }
       }
@@ -330,20 +336,18 @@ export const register: Register = on => {
       if (e.status !== 'completed') return undefined
       if (checker && !(checker.kind === 'review' && authors.has(`${e.agentId} ${keyOf(checker.owner)}`))) {
         const { kind, model, commit } = checker
-        const agent = (await $.agent.list()).find(a => a.id === e.agentId)
-        const effort = agent?.lastRequest?.effort ?? agent?.effort
-        const check: Check = { kind, agent: e.agentId, model, commit, effort: effort === undefined ? undefined : String(effort), verdict: kind === 'review' ? verdictOf(e.text) : undefined }
+        const check: Check = { kind, agent: e.agentId, model, commit, verdict: kind === 'review' ? verdictOf(e.text) : undefined }
         await keep($, keyOf(checker.owner), held => void held.checks.push(check))
       }
       const owner = checker?.owner ?? watched.get(worked.get(e.agentId) ?? '')
-      if (!owner || e.parentAgentId) return undefined
-      const { facts, checks, isWorkedOn } = await stateOf($, owner)
-      const step = due(facts, checks)
+      if (!owner || e.parentAgentId || r.consumed !== undefined) return undefined
+      const state = await stateOf($, owner)
+      const step = due(state.facts, state.checks)
       // Not asked for again while such a check runs; one that never reports is known by its status
       const asked = step === 'simplify' ? 'simplify' : 'review'
       const live = new Set((await $.agent.list()).filter(a => /^(?:pending|running|waiting)$/.test(a.status)).map(a => a.id))
       const isUnderWay = [...checkers].some(([id, c]) => c.isRunning && live.has(id) && c.kind === asked && keyOf(c.owner) === keyOf(owner))
-      return step === 'none' || isUnderWay || !isWorkedOn ? undefined : stepText(facts, checks)
+      return isUnderWay || !state.isWorkedOn ? undefined : stepNote($, owner, state)
     })
     return line && r.consumed === undefined ? { ...r, text: `${r.text}\n\n${line}` } : r
   })

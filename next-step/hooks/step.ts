@@ -5,8 +5,6 @@ export type Check = {
   /** Whom SendMessage reaches; absent for a skill */
   agent?: string
   model: string
-  /** Absent when nobody stated it */
-  effort?: string
   /** The head of the branch when the check began */
   commit: string
   verdict?: 'READY' | 'NOT READY'
@@ -26,6 +24,8 @@ export type Facts = {
   sensitive: readonly string[]
   /** Code and sensitive files of the branch's own diff that changed since the open review */
   changed: readonly string[]
+  /** Added and deleted lines of code in them */
+  changedLines: number
 }
 
 export type Step = 'none' | 'simplify' | 'review' | 'fix' | 'rereview' | 'ship'
@@ -33,13 +33,15 @@ export type Step = 'none' | 'simplify' | 'review' | 'fix' | 'rereview' | 'ship'
 const SMALL = 50
 const LARGE = 400
 
-const needsHigh = (f: Facts) => f.lines > SMALL || f.sensitive.length > 0
-const isStrong = (c: Check, f: Facts) =>
-  !needsHigh(f) || !(/haiku|sonnet/i.test(c.model) || c.effort === 'low' || c.effort === 'medium')
+const needsOpus = (f: Facts) => f.lines > SMALL || f.sensitive.length > 0
+const isStrong = (c: Check, f: Facts) => !needsOpus(f) || !/haiku|sonnet/i.test(c.model)
 
-/** The reviews that count: a weak one may object, but not approve. */
+/**
+ * The reviews that count: a weak one may object, but not approve, and neither may one without a verdict where a
+ * sensitive file is at stake.
+ */
 const counted = (f: Facts, checks: readonly Check[]) =>
-  checks.filter(c => c.kind === 'review' && (c.verdict === 'NOT READY' || isStrong(c, f)))
+  checks.filter(c => c.kind === 'review' && (c.verdict === 'NOT READY' || (isStrong(c, f) && (c.verdict || !f.sensitive.length))))
 
 /** The review a re-review goes on from: a NOT READY that no later review lifted, else the last one. */
 export const openReview = (f: Facts, checks: readonly Check[]): Check | undefined => {
@@ -48,36 +50,29 @@ export const openReview = (f: Facts, checks: readonly Check[]): Check | undefine
   return judged?.verdict === 'NOT READY' ? judged : reviews.at(-1)
 }
 
-const needsSimplify = (f: Facts, checks: readonly Check[]) => f.lines > LARGE && !checks.some(c => c.kind === 'simplify')
+export const lastReview = (checks: readonly Check[]): Check | undefined => checks.filter(c => c.kind === 'review').at(-1)
 
-const afterSimplify = (f: Facts, checks: readonly Check[]): Step => {
-  if (!counted(f, checks).some(c => isStrong(c, f))) return 'review'
-  const open = openReview(f, checks)
-  if (open?.verdict === 'NOT READY') return open.commit === f.head ? 'fix' : 'rereview'
-  return f.changed.length ? 'rereview' : 'ship'
-}
+/** A review by Sonnet that was enough still is when only the small fixes after it took the branch over the line. */
+const isStillEnough = (f: Facts, last: Check | undefined) =>
+  !!last && last.verdict !== 'NOT READY' && !f.sensitive.length && f.changedLines <= SMALL && f.lines - f.changedLines <= SMALL
+
+const needsSimplify = (f: Facts, checks: readonly Check[]) => f.lines > LARGE && !checks.some(c => c.kind === 'simplify')
 
 export const due = (f: Facts, checks: readonly Check[]): Step => {
   if (!f.base || f.base === `origin/${f.branch}` || !f.ahead || f.merged === f.head) return 'none'
-  return needsSimplify(f, checks) ? 'simplify' : afterSimplify(f, checks)
+  if (needsSimplify(f, checks)) return 'simplify'
+  if (!counted(f, checks).some(c => isStrong(c, f))) return isStillEnough(f, lastReview(checks)) ? 'ship' : 'review'
+  const open = openReview(f, checks)
+  if (open?.verdict === 'NOT READY') return open.commit === f.head ? 'fix' : 'rereview'
+  // Small fixes after a review need no other one
+  return f.changedLines > SMALL || f.changed.some(p => f.sensitive.includes(p)) ? 'rereview' : 'ship'
 }
 
-/** Every step still ahead, in order; empty when nothing is due. */
-export const plan = (f: Facts, checks: readonly Check[]): Step[] => {
-  const first = due(f, checks)
-  if (first === 'none') return []
-  const rest = afterSimplify(f, checks)
-  const steps: Step[] = first === 'simplify' ? ['simplify'] : []
-  // The simplify pass will change what an earlier review saw
-  if (rest !== 'ship') steps.push(rest)
-  else if (steps.length) steps.push('rereview')
-  if (rest === 'fix') steps.push('rereview')
-  return [...steps, 'ship']
+/** Tells two steps apart by what is to be done, not by line counts that move with every commit. */
+export const stepKey = (f: Facts, checks: readonly Check[]): string => {
+  const step = due(f, checks)
+  return step === 'review' ? JSON.stringify([needsOpus(f), f.sensitive, reason(step, f, checks)]) : step
 }
-
-/** Tells two plans apart by what is to be done, not by line counts that move with every commit. */
-export const planKey = (f: Facts, checks: readonly Check[]): string =>
-  JSON.stringify([plan(f, checks), needsHigh(f), f.sensitive])
 
 // Names come from the repository: quoted, on one line and short, so that none reads as an instruction
 const listed = (paths: readonly string[]) =>
@@ -90,34 +85,40 @@ const size = (f: Facts) =>
 // How a new agent is known as a check of this branch (checks.ts)
 const known = (kind: Check['kind']) => `"${kind}" in its description and the branch in its prompt`
 
+const VERDICT = 'READY (nothing of medium weight or worse is open; small findings listed) or NOT READY'
+const LOOKS =
+  ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
+
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   switch (step) {
     case 'simplify':
-      return `one agent on Sonnet simplifies the changed code of ${f.branch} (${known('simplify')}), then commit`
+      return `one agent on Sonnet simplifies the changed code of ${f.branch} (${known('simplify')}), then commit.`
     case 'review':
       return (
-        `one agent on ${needsHigh(f) ? 'Opus with high effort' : 'Sonnet'} reviews ${f.branch} (${known('review')})` +
-        `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}, and ends with READY or NOT READY`
+        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${needsOpus(f) ? 'Opus' : 'Sonnet'} reviews ${f.branch} (${known('review')})` +
+        `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
     case 'fix':
-      return 'fix what the review found and commit; a re-review follows'
+      return 'fix what the review found, the small findings too, and commit; a re-review follows.'
     case 'rereview':
       return (
         `${open?.agent ? `the same reviewer (SendMessage to ${open.agent}, or if it cannot be reached a new agent with ${known('review')})` : `a reviewer (${known('review')})`} ` +
-        `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with READY or NOT READY`
+        `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with ${VERDICT}.`
       )
     default:
-      return "push, PR and merge as the person's or the project's rules say"
+      return "fix the small findings that are left, then push, PR and merge as the person's or the project's rules say."
   }
 }
 
 const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
+  const last = lastReview(checks)
   switch (step) {
     case 'simplify':
       return `over ${LARGE} and no simplify pass yet`
     case 'review':
-      return checks.some(c => c.kind === 'review') ? 'no review strong enough for that yet' : 'no review yet'
+      if (!last) return 'no review yet'
+      return isStrong(last, f) ? 'the review gave no verdict, and sensitive files need one' : 'no review strong enough for that yet'
     case 'fix':
       return 'the last review said NOT READY'
     case 'rereview':
@@ -128,12 +129,10 @@ const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
 }
 
 /** The one step that is due now. */
-export const stepText = (f: Facts, checks: readonly Check[]): string => {
+export const stepText = (f: Facts, checks: readonly Check[], when = 'Next'): string => {
   const step = due(f, checks)
-  return `next-step: ${f.branch} (${size(f)}): ${reason(step, f, checks)}. Next: ${action(step, f, checks)}.`
+  return `next-step: ${f.branch} (${size(f)}): ${reason(step, f, checks)}. ${when}: ${action(step, f, checks)}`
 }
 
-/** All that is still ahead, said after a commit. */
-export const planText = (f: Facts, checks: readonly Check[]): string =>
-  `next-step: ${f.branch} has ${size(f)}. When the work on this branch is finished, not before:\n` +
-  `${plan(f, checks).map((s, i) => `${i + 1}. ${action(s, f, checks)}`).join('; ')}.`
+/** The same step once more, to one who has read all of it. */
+export const reminder = (f: Facts, checks: readonly Check[]): string => `next-step: ${f.branch}: ${reason(due(f, checks), f, checks)}.`
