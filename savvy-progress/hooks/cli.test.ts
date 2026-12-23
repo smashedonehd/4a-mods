@@ -174,6 +174,17 @@ test('cli: a parent reloaded after a /clear goes on under its old id, not as a w
   expect(await ui.find({ text: /Before clear/ })).toBeDefined()
 })
 
+test('cli: a parent started in a new process after a /clear goes on under its old id', async ($, on) => {
+  const record = { title: 'Before clear', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  // The variable went with the old process; the store still names the old id
+  const { clock, set } = session(on, 'N', {}, { 'root/N': { id: 'O', at: T0 }, 'cli/O/W': record })
+  await $.session.start(start as never)
+  expect(set.SAVVY_PROGRESS_PARENT).toBe('O')
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Before clear/ })).toBeDefined()
+})
+
 // ---- a worker's step ----
 
 test('cli: a worker’s step past its total is stored as the total', async ($, on) => {

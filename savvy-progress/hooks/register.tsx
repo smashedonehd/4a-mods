@@ -1767,9 +1767,9 @@ export const register: Register = (on, options) => {
       isInteractive = e.isInteractive
       selfId = await $.session.id()
       const parent = await $.env.get('SAVVY_PROGRESS_PARENT')
-      // This session after a /clear: it goes on under its old id
+      // This session after a /clear: it goes on under its old id, in a new process too, where the variable is gone
       const root = (await $.store.get(`${ROOT_PREFIX}${selfId}`)) as { id?: string } | undefined
-      if (parent && root?.id === parent) selfId = parent
+      if (root?.id && (!parent || root.id === parent)) selfId = root.id
       // A worker keeps the variable: what it starts in turn reports to the same parent.
       w.key = parent && parent !== selfId ? `${CLI_PREFIX}${parent}/${selfId}` : ''
       if (!w.key) await $.env.set('SAVVY_PROGRESS_PARENT', selfId)
