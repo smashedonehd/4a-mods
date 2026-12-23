@@ -80,7 +80,7 @@ function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env:
   const sends: unknown[] = []
   on('session.send', (_$, e) => {
     sends.push(e)
-    return { isDelivered: true } as never
+    return (settings.isAway ? { isDelivered: false, reason: 'nobody there' } : { isDelivered: true }) as never
   })
   const append = (text: string) => {
     const more = new TextEncoder().encode(text)
@@ -93,6 +93,12 @@ function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env:
   const write = (value: unknown[]) => state.set('savvy-progress/agents', { value, version: (state.get('savvy-progress/agents')?.version ?? 0) + 1 })
   return { clock, state, panes, sends, toasts, calls, file, append, settings, others, store, write }
 }
+
+// What the desktop draws at most: characters of a tree's JSON, the svgs' own included
+const DESKTOP_MAX = 262_144
+// The tree as it goes to the desktop; the kit adds its text to what it finds
+const weight = async (ui: { find: (q: { type: 'Box' }) => Promise<object | undefined> }): Promise<number> =>
+  JSON.stringify({ ...(await ui.find({ type: 'Box' })), text: '' }).length
 
 // Opens the pane and presses the worker's card, as the person does
 const openWorker = async ($: Engine): Promise<void> => {
@@ -112,7 +118,6 @@ test('pane: a worker from savvy-progress shows with its transcript, and a messag
     expect(await ui.find({ type: 'Text', text: /^Code Mode worker$/ }), 'the title').toBeDefined()
     expect(await ui.find({ text: /List the folder/ }), calls.join(' | ')).toBeDefined()
     expect(calls.filter(c => c.startsWith('list')).length, 'the file is looked for once').toBe(1)
-    expect(await ui.find({ type: 'Code' }), 'code row').toBeDefined()
     await ui.unmount()
   }
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -127,7 +132,8 @@ test('pane: a worker from savvy-progress shows with its transcript, and a messag
   expect(sends).toEqual([expect.objectContaining({ text: 'Now count the files.' })])
   await ui.unmount()
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await after.find({ text: /Sent to Code Mode worker/ }), 'sent note').toBeDefined()
+  expect(await after.find({ type: 'Text', text: /^You · \d\d:\d\d · sent$/ }), 'it stands in the chat').toBeDefined()
+  expect(await after.find({ type: 'Text', text: /^Now count the files\.$/ })).toBeDefined()
 })
 
 test('pane: a list kept from 0.1.0 is made anew before it is drawn', async ($, on) => {
@@ -321,7 +327,11 @@ test('pane: thousands of short tool calls still draw, newest row and message box
   expect(drawn(state)[0]).toBe('Paint the shed.')
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    // One piece of work, folded; its key is the first call kept
+    if (surface === 'desktop') await ui.press({ key: 'fold-b2501' })
+    await ui.redraw()
     expect(await ui.find({ text: /last ok/ }), `newest row on ${surface}`).toBeDefined()
+    if (surface === 'desktop') expect(await weight(ui)).toBeLessThan(DESKTOP_MAX)
     expect(await ui.find({ type: 'Input' }), `message box on ${surface}`).toBeDefined()
     await ui.unmount()
   }
@@ -349,15 +359,15 @@ test("a Transcript press opens the pane once; later ticks leave it as the person
   await ui.unmount()
   await clock.advance(3000)
   expect(panes.filter(p => p === 'cli-agents').length).toBe(1)
-  // A later tick does not show the worker again, which would wipe the note
+  // A later tick does not show the worker again, which would fold what the person opened
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await after.find({ text: /Sent to Other worker/ })).toBeDefined()
+  expect(await after.find({ text: /^Go on\.$/ })).toBeDefined()
   await after.press({ key: 'back' })
   await after.redraw()
   await after.press({ key: `w-${W}` })
   await after.redraw()
   expect(await after.find({ type: 'Input' })).toBeDefined()
-  expect(await after.find({ text: /Sent to/ }), 'the note is not the next worker\'s').toBeUndefined()
+  expect(await after.find({ text: /^Go on\.$/ }), "it is not in the next worker's chat").toBeUndefined()
 })
 
 test('pane: CLAUDE_CONFIG_DIR is where the transcripts are looked for', async ($, on) => {
@@ -400,9 +410,9 @@ test('pane: the list opens a worker and comes back, the terminal without icons',
     await ui.press({ key: `w-${W}` })
     await ui.redraw()
     expect(await ui.find({ type: 'Input' }), surface).toBeDefined()
-    expect(await ui.find({ text: /^acorn-shop · claude-opus-5-5 · Working$/ }), surface).toBeDefined()
-    // No plan in this transcript: the steps as text
-    expect(await ui.find({ text: /^Counting the files · 2 of 5$/ }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^acorn-shop · Opus 5\.5$/ }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^(● )?Counting the files · 2 of 5$/ }), surface).toBeDefined()
+    expect(await ui.find({ key: 'plan' }), 'no plan in this transcript to open').toBeUndefined()
     expect(await ui.find({ key: `w-${W}` })).toBeUndefined()
     await ui.press({ key: 'back' })
     await ui.redraw()
@@ -582,18 +592,27 @@ test('project: 64 KB that name no folder are not read again', async ($, on) => {
   expect(calls.filter(c => c === 'head').length).toBe(1)
 })
 
-test("detail: the worker's plan stands beside the icon, told apart by more than colour", async ($, on) => {
+test("detail: the worker's plan opens above the field, its steps told apart by more than colour", async ($, on) => {
   const call = (input: unknown) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
   const items = ['Sand', 'Paint', 'Dry'].map((content, i) => ({ content, status: i ? 'pending' : 'in_progress' }))
   const { clock, append, file, write } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], call({ items }) + call({ items: 'x' }))
   await $.session.start(START)
   await openWorker($)
   await clock.advance(1000)
+  let isOpen = false
   const steps = async (surface: 'desktop' | 'terminal') => {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const drawn = async () => (await ui.redraw(), (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => /^[✓▸○] /.test(t)))
+    // Shut at first, open until it is pressed again
+    const before = await drawn()
+    if (!before.length && (await ui.find({ key: 'plan' }))) {
+      expect(isOpen).toBe(false)
+      await ui.press({ key: 'plan' })
+      isOpen = true
+    }
+    const steps = await drawn()
     await ui.unmount()
-    return texts.filter(t => /Sand|Paint|Dry/.test(t))
+    return steps
   }
   expect(await steps('desktop')).toEqual(['▸ Sand', '○ Paint', '○ Dry'])
   append(call({ advance: true }))
@@ -602,7 +621,7 @@ test("detail: the worker's plan stands beside the icon, told apart by more than 
   // A transcript that starts over takes its plan with it
   file.bytes = new TextEncoder().encode(line('Anew.'))
   await clock.advance(1000)
-  expect(await steps('desktop')).toEqual(['Painting · 1 of 3'])
+  expect(await steps('desktop')).toEqual([])
   // A worker ends with a step still in progress; the app checks it off
   append(call({ items }))
   write([cli(W, { status: 'done' })])
@@ -633,4 +652,171 @@ test('pane: twenty workers draw whole, icons included, and a long title is cut b
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   await ui.redraw()
   expect((await ui.find({ key: `w-${W}` }))?.props.label).toBe(`${'x'.repeat(119)} …: Working, ${'x'.repeat(119)} …`)
+})
+
+const chatLines = (n: number, text: (i: number) => string) =>
+  Array.from({ length: n }, (_, i) => `${JSON.stringify({ type: 'assistant', uuid: `a${i}`, timestamp: `2026-12-19T10:00:${String(i % 60).padStart(2, '0')}.000Z`, message: { content: [{ type: 'text', text: text(i) }] } })}\n`).join('')
+const calls = (id: string, results: { text: string; isError?: boolean }[]) =>
+  results.map((r, i) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `${id}${i}`, name: 'Bash', input: { command: `step ${id}${i}` } }] } })}\n${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `${id}${i}`, content: r.text, is_error: r.isError ?? false }] } })}\n`).join('')
+const texts = async (ui: { findAll: (q: { type: 'Text' | 'Markdown' }) => Promise<{ text: string }[]> }) => (await ui.findAll({ type: 'Markdown' })).map(t => t.text)
+const openChat = async ($: Engine, clock: { advance: (ms: number) => Promise<void> }) => {
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+}
+
+test('chat: the calls between two messages are one line, which opens and shuts by its first call', async ($, on) => {
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: 'primed' }, { text: 'no brush', isError: true }]) + line('Primed.'))
+  await openChat($, clock)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const fold = async () => (await ui.find({ key: 'fold-p0' }))!
+    // VS Code and the phones draw the label alone
+    expect([(await fold()).text, (await fold()).props.label], surface).toEqual(['▸ 2 commands · 1 error', '▸ 2 commands, 1 error'])
+    expect(await ui.find({ text: /primed/ })).toBeUndefined()
+    await ui.press({ key: 'fold-p0' })
+    append(calls('late', [{ text: 'ok' }]) + line('Later.'))
+    await clock.advance(1000)
+    await ui.redraw()
+    expect((await fold()).text, 'still open as the chat grows').toBe('▾ 2 commands · 1 error')
+    const block = (await ui.findAll({ type: 'Text' })).find(t => t.props.mono)
+    expect(block?.text).toBe('Bash: step p0\n  ⎿ primed\nBash: step p1\n  ⎿ no brush')
+    expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'red').map(t => t.text)).toEqual([' · 1 error', '\n  ⎿ no brush'])
+    await ui.press({ key: 'fold-p0' })
+    await ui.redraw()
+    expect(await ui.find({ text: /primed/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('chat: a long message shows three lines until it is opened; the brief says whose it is', async ($, on) => {
+  const from = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' }, timestamp: '2026-12-19T10:00:00.000Z' }
+  const peer = (uuid: string, text: string) => `${JSON.stringify({ type: 'user', uuid, ...from, message: { content: `Another Claude session sent a message:\n<cross-session-message from="x" from-name="Garden plans">\n${text}\n</cross-session-message>` } })}\n`
+  const long = `Paint the shed.\n${'Two coats. '.repeat(90)}End.`
+  const { clock, settings } = world(on, [run], peer('u1', long) + line('Yes.') + peer('u2', 'Use less paint.'))
+  await openChat($, clock)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const shown = async () => (await ui.findAll({ type: 'Text' })).filter(t => /^(Paint|Use)/.test(t.text)).map(t => [t.props.maxLines, t.text.endsWith('End.') || t.text === 'Use less paint.'])
+    expect(await shown(), surface).toEqual([[3, false], [undefined, true]])
+    expect((await ui.find({ type: 'Text', text: /^(▶ )?Brief from the chat Garden plans · \d\d:\d\d$/ })) && (await ui.find({ type: 'Text', text: /^(▶ )?Message from the chat Garden plans · / })), surface).toBeDefined()
+    expect((await ui.find({ key: 'whole-u1' }))?.props.label).toBe('Whole brief ▾')
+    await ui.press({ key: 'whole-u1' })
+    await ui.redraw()
+    expect(await shown(), surface).toEqual([[undefined, true], [undefined, true]])
+    expect((await ui.find({ key: 'whole-u1' }))?.props.label).toBe('Show less ▴')
+    await ui.press({ key: 'whole-u1' })
+    await ui.unmount()
+  }
+  settings.language = 'czech'
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^Zadání z chatu Garden plans · / })).toBeDefined()
+})
+
+test('chat: a sent message waits in the chat, then is the one the worker read; one not delivered says why', async ($, on) => {
+  const { clock, append, settings, state } = world(on, [run], asked('Paint the shed.') + line('Yes.'))
+  settings.isAway = true
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const heads = async () => (await ui.redraw(), (await ui.findAll({ type: 'Text' })).filter(t => t.props.size === 'footnote').map(t => t.text.replace(/\d\d:\d\d/, 'T')))
+  await ui.input({ key: 'message', text: 'Anybody?' })
+  expect(await heads()).toEqual(['Brief'])
+  expect(await ui.find({ type: 'Text', text: /^Not delivered: nobody there$/ })).toBeDefined()
+  settings.isAway = false
+  await ui.input({ key: 'message', text: ' And the door? ' })
+  await ui.redraw()
+  expect(await ui.find({ text: /^Not delivered/ })).toBeUndefined()
+  const kept = state.get('cli-agents/mine')?.value as { to: string; text: string; at: string }[]
+  expect(kept).toEqual([{ to: W, text: 'And the door?', at: '2026-12-19T10:00:01.000Z' }])
+  state.set('cli-agents/mine', { value: [...kept, { ...kept[0], to: 'other', text: 'Not here.' }], version: 9 })
+  expect(await heads()).toEqual(['Brief', 'You · T · sent'])
+  // It comes in the middle of the worker's turn, framed as any chat's message
+  append(`${JSON.stringify({ type: 'attachment', uuid: 'q1', timestamp: '2026-12-19T10:00:09.000Z', attachment: { type: 'queued_command', isMeta: true, origin: { kind: 'peer', name: 'Garden plans' }, prompt: '<cross-session-message from="x" from-name="Garden plans">\nAnd the door?\n</cross-session-message>' } })}\n`)
+  await clock.advance(1000)
+  expect(await heads()).toEqual(['Brief', 'You · T'])
+})
+
+test("chat: a page of the newest messages, more by a press, and the first drawn stays while new ones come", async ($, on) => {
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + chatLines(100, i => `Text ${i}`))
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect([await texts(ui)].map(t => [t[0], t.at(-1), t.length])).toEqual([['Text 60', 'Text 99', 40]])
+  append(line('New one.'))
+  await clock.advance(1000)
+  await ui.redraw()
+  expect([await texts(ui)].map(t => [t[0], t.at(-1), t.length])).toEqual([['Text 60', 'New one.', 41]])
+  await ui.press({ key: 'older' })
+  await ui.redraw()
+  expect([await texts(ui)].map(t => [t[0], t.length])).toEqual([['Text 21', 80]])
+  await ui.press({ key: 'older' })
+  await ui.redraw()
+  expect([await texts(ui)].map(t => [t[0], t.length])).toEqual([['Text 0', 101]])
+  expect(await ui.find({ key: 'older' })).toBeUndefined()
+  // A page of new ones later the oldest go
+  await ui.press({ key: 'back' })
+  await ui.redraw()
+  await ui.press({ key: `w-${W}` })
+  await ui.redraw()
+  append(chatLines(100, i => `More ${i}`))
+  await clock.advance(1000)
+  await ui.redraw()
+  expect((await texts(ui)).length).toBe(40)
+})
+
+test('chat: the desktop gets no more than it draws, however much is asked for', async ($, on) => {
+  // Neon has the largest icons
+  const { clock } = world(on, [cli(W, { stepDone: 3, stepTotal: 90 })], begun('/work/acorn-shop') + chatLines(1990, i => `Text "${i}"\n`), undefined, { 'look/acorn-shop': { style: 'neon', subject: 'van' } })
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'swap' })
+  for (let i = 0; i < 60 && (await ui.find({ key: 'older' })); i++) {
+    await ui.press({ key: 'older' })
+    await ui.redraw()
+  }
+  const drawn = await texts(ui)
+  expect([drawn.length > 100, drawn.at(-1)?.trim()]).toEqual([true, 'Text "1989"'])
+  expect(await weight(ui)).toBeLessThan(DESKTOP_MAX)
+  expect(await ui.find({ text: /left out$/ }), 'the gap is named').toBeDefined()
+  expect((await ui.findAll({ type: 'Box' })).filter(b => b.props.height === 0.25).length, 'ninety steps share the bar').toBe(24)
+})
+
+test('chat: long texts between messages from two sides, an icon at each, stay within it too', async ($, on) => {
+  const both = Array.from({ length: 60 }, (_, i) => asked(`Ask ${i} ${'"q"\n'.repeat(300)}`) + line(`Say ${i} ${'"a"\n'.repeat(300)}`)).join('')
+  const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + both, undefined, { 'look/acorn-shop': { style: 'neon', subject: 'van' } })
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await weight(ui)).toBeLessThan(DESKTOP_MAX)
+  expect((await texts(ui)).at(-1)).toMatch(/^Say 59 /)
+  // The still ones have no text of their own; the two that move say the state
+  const svgs = (await ui.findAll({ type: 'Svg' })).map(x => [x.props.width, x.props.alt === '', String(x.props.source).includes('none!important}</style>')])
+  expect(svgs.filter(([size]) => size !== 28)).toEqual([[72, false, false], [36, false, false], [44, false, false]])
+  expect((await ui.findAll({ type: 'Svg' })).every(x => String(x.props.source).includes('prefers-reduced-motion:reduce') || x.props.width === 28), 'what moves can be asked to stand still').toBe(true)
+  expect(svgs.filter(([size, isMute, isStill]) => size === 28 && isMute && isStill).length).toBe((await texts(ui)).length)
+})
+
+test('chat: rows an older version kept draw, and a narrow pane has no icon column', async ($, on) => {
+  const { clock, state } = world(on, [run], asked('Paint the shed.'))
+  await openChat($, clock)
+  state.set('cli-agents/rows', { value: [{ kind: 'prompt', text: 'Paint.' }, { kind: 'text', text: 'Yes.' }, { kind: 'tool', text: 'Bash: ls' }, { kind: 'result', text: 'a', isError: false }], version: 99 })
+  for (const bodyColumns of [80, 40]) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface: 'desktop' })
+    expect([(await ui.findAll({ type: 'Markdown' })).length, (await ui.find({ key: 'fold-r2' }))?.text]).toEqual([1, '▸ 1 command'])
+    expect((await ui.findAll({ type: 'Svg' })).filter(x => x.props.width === 28).length).toBe(bodyColumns === 80 ? 1 : 0)
+    await ui.unmount()
+  }
+})
+
+test('chat: on the terminal the messages scroll alone where the pane is tall enough, and with the plan shut', async ($, on) => {
+  const call = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input: { items: [{ content: 'Sand', status: 'in_progress' }] } }] } })}\n`
+  const { clock } = world(on, [run], asked('Paint the shed.') + call)
+  await openChat($, clock)
+  const scrolls = async (surface: 'desktop' | 'terminal', bodyRows: number, press?: string) => {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows } }, surface })
+    if (press) await ui.press({ key: press })
+    await ui.redraw()
+    const n = (await ui.findAll({ type: 'Box' })).filter(b => b.props.overflowY === 'scroll').length
+    await ui.unmount()
+    return n
+  }
+  expect([await scrolls('terminal', 40), await scrolls('terminal', 12), await scrolls('desktop', 40), await scrolls('terminal', 40, 'plan')]).toEqual([1, 0, 0, 0])
 })

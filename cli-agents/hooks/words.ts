@@ -25,9 +25,20 @@ type Words = {
   notKept: (error: string) => string
   reading: string
   cut: string
+  older: string
+  brief: string
+  incoming: string
+  chat: (name?: string) => string
+  you: string
+  unread: string
+  agent: string
+  whole: (isBrief: boolean) => string
+  less: string
+  calls: (n: number) => string
+  errors: (n: number) => string
+  plan: string
   message: string
   send: string
-  sent: (title: string) => string
   notDelivered: (reason: string) => string
   noReason: string
   notSent: (error: string) => string
@@ -52,9 +63,20 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     notKept: error => `Icon not saved: ${error}`,
     reading: 'Reading the transcript…',
     cut: '⋯ part of the transcript left out',
+    older: 'Older messages',
+    brief: 'Brief',
+    incoming: 'Message',
+    chat: name => (name ? `from the chat ${name}` : 'from another chat'),
+    you: 'You',
+    unread: 'sent',
+    agent: 'Agent',
+    whole: isBrief => (isBrief ? 'Whole brief ▾' : 'Whole message ▾'),
+    less: 'Show less ▴',
+    calls: n => `${n} ${n === 1 ? 'command' : 'commands'}`,
+    errors: n => `${n} ${n === 1 ? 'error' : 'errors'}`,
+    plan: 'Steps',
     message: 'Message this agent',
     send: 'send',
-    sent: title => `Sent to ${title}.`,
     notDelivered: reason => `Not delivered: ${reason}`,
     noReason: 'no reason given',
     notSent: error => `Not sent: ${error}`,
@@ -82,9 +104,20 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     notKept: error => `Ikona se neuložila: ${error}`,
     reading: 'Čtu přepis…',
     cut: '⋯ část přepisu vynechána',
+    older: 'Starší zprávy',
+    brief: 'Zadání',
+    incoming: 'Zpráva',
+    chat: name => (name ? `z chatu ${name}` : 'z jiného chatu'),
+    you: 'Ty',
+    unread: 'odesláno',
+    agent: 'Agent',
+    whole: isBrief => (isBrief ? 'Celé zadání ▾' : 'Celá zpráva ▾'),
+    less: 'Sbalit ▴',
+    calls: n => cz(n, 'příkaz', 'příkazy', 'příkazů'),
+    errors: n => cz(n, 'chyba', 'chyby', 'chyb'),
+    plan: 'Kroky',
     message: 'Napiš tomuto agentovi',
     send: 'odeslat',
-    sent: title => `Odesláno: ${title}.`,
     notDelivered: reason => `Nedoručeno: ${reason}`,
     noReason: 'důvod chybí',
     notSent: error => `Neodesláno: ${error}`,

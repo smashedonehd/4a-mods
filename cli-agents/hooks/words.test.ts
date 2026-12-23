@@ -18,5 +18,7 @@ test('words: Czech counts take the form of 1, of 2 to 4 and of 5 and more', () =
   expect([1, 3, 5].map(quiet)).toEqual(['1 spí', '3 spí', '5 spí'])
   expect([1, 2, 5].map(done)).toEqual(['1 má hotovo', '2 mají hotovo', '5 má hotovo'])
   expect([1, 4, 6].map(fail)).toEqual(['1 skončil chybou', '4 skončili chybou', '6 skončilo chybou'])
+  expect([1, 2, 5].map(WORDS.cs.calls)).toEqual(['1 příkaz', '2 příkazy', '5 příkazů'])
+  expect([1, 3, 6].map(WORDS.cs.errors)).toEqual(['1 chyba', '3 chyby', '6 chyb'])
   expect(WORDS.cs.steps(2, 5)).toBe('2 z 5')
 })
