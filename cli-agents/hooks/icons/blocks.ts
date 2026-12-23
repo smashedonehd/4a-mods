@@ -16,11 +16,12 @@ const num = (v: number) => String(+v.toFixed(2)).replace(/^(-?)0\./, '$1.')
 const pair = (p: Point) => p.map(num).join(' ')
 const at = (x: number, y: number, z: number) => pair(iso([x, y, z]))
 
+const add = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const scale = (a: Vec, k: number): Vec => [a[0] * k, a[1] * k, a[2] * k]
-const middle = (ps: Vec[]) => scale(ps.reduce((s, p): Vec => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]), 1 / ps.length)
+const middle = (ps: Vec[]) => scale(ps.reduce(add, [0, 0, 0]), 1 / ps.length)
 
 const stay: Move = p => p
 // Turns about an axis through `pivot`, then shifts
@@ -30,7 +31,7 @@ const turn = (axis: 'x' | 'y' | 'z', deg: number, pivot: Vec, shift: Vec = [0, 0
   return p => {
     const [x, y, z] = sub(p, pivot)
     const q: Vec = axis === 'x' ? [x, y * c - z * s, y * s + z * c] : axis === 'y' ? [z * s + x * c, y, z * c - x * s] : [x * c - y * s, x * s + y * c, z]
-    return [q[0] + pivot[0] + shift[0], q[1] + pivot[1] + shift[1], q[2] + pivot[2] + shift[2]]
+    return add(add(q, pivot), shift)
   }
 }
 const both = (first: Move, second: Move): Move => p => second(first(p))
@@ -158,7 +159,7 @@ class Pen {
 
   // A flat drawing on a face, its own axes given by `u` and `v`
   private face(origin: Vec, u: Vec, v: Vec, drawing: string): string {
-    const spot = (d: Vec) => iso(this.move([origin[0] + d[0], origin[1] + d[1], origin[2] + d[2]]))
+    const spot = (d: Vec) => iso(this.move(add(origin, d)))
     const [ox, oy] = spot([0, 0, 0])
     const [ux, uy] = spot(u)
     const [vx, vy] = spot(v)
@@ -488,7 +489,6 @@ export const blocks: IconStyle = {
     // the sheet that keeps coming down on the pile
     const landing = (height: number) => {
       pen.move = turn('z', 1, PILE)
-      pen.isGhost = false
       return `<g class="landing">${pen.box(0, 0, height, 40, 52, height + 1, PAPER)}${built > 4 ? invoice(pen, height + 1, true) : ''}</g>`
     }
     const landingAt = state === 'run' ? model.landing?.[built] : undefined
@@ -499,10 +499,7 @@ export const blocks: IconStyle = {
     for (const part of model.parts) {
       const { order } = part
       const isNext = order === built + 1
-      if (part.behind && order <= built) {
-        pen.move = stay
-        body += part.behind(pen)
-      }
+      if (part.behind && order <= built) body += part.behind(pen)
       if (landingAt !== undefined && isNext) body += landing(landingAt)
       const draw = (isGhost: boolean) => {
         pen.move = (isFail && part.failed) || resting(part)
@@ -525,7 +522,6 @@ export const blocks: IconStyle = {
     }
     if (landingAt !== undefined && built === all) body += landing(landingAt)
     pen.move = stay
-    pen.isGhost = false
     if (isDone || isFail) body += token(pen, model.token)
 
     const width = plate.right - plate.left

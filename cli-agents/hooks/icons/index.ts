@@ -7,7 +7,7 @@ import { signs } from './signs'
 
 // One style of icons: `icon` draws an svg whose classes `css` styles and moves. The pane shows it
 // as an isolated image, so `iconSvg` puts the css inside.
-export type IconArgs = { subject: Subject; state: IconState; from: number; to: number }
+type IconArgs = { subject: Subject; state: IconState; from: number; to: number }
 export type IconStyle = { css: string; icon: (a: IconArgs) => string }
 
 export const STYLE_IDS: StyleId[] = ['orbs', 'neon', 'blocks', 'signs']
