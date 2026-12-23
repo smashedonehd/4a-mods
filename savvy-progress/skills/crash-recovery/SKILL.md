@@ -13,15 +13,15 @@ A crash loses less than it seems. Every session and agent writes its transcript 
 node "${CLAUDE_SKILL_DIR}/scan.mjs"
 ```
 
-It only reads. It takes the last start of the desktop app from the app's log and lists every session that had something open at that moment, with the ids and paths needed to wake it. Options: `--at "YYYY-MM-DD HH:MM"` with the time the app came back, when it has started again since the crash; with the time of the crash, when the app is not back yet or no log is found. `--hours 6` to look further back than 3 hours before the crash.
+It only reads. It takes the last start of the desktop app from the app's log and lists every session that had something open at that moment, with the ids and paths needed to wake it. Options: `--at "YYYY-MM-DD HH:MM"` with the time the app came back, when it has started again since the crash; with the time of the crash, when the app is not back yet or no log is found. `--hours 6` to look further back than 3 hours before the crash: a chat that was silent for longer is listed only when an agent of it was still writing, not when it waited for a command.
 
 Check the first line of the output: the last line of the old instance is the time of the crash. If that is not the crash the user means, pass `--at`.
 
 Read the list with care:
 
-- **NOTHING OPEN** can hold a session that waited for a terminal worker, another session or a notice that came too late to be read. Its last words say so. Match it with the workers under OUTSIDE THE APP; short-lived test runs there need nothing.
-- **"no result"** calls, of a session or of an agent, may or may not have happened. For a push, merge, deploy, mail, order or file write, check the real state (git, the service, the file) before anyone repeats it. The same goes for a background command with no end.
-- Skip this session itself. "Working again" on a session's second line only says that it has replied since. Skip it only if nothing under it is still `dead` or open.
+- **NOTHING OPEN** can hold a session that waited for a terminal worker, another session or a notice that came too late to be read. Its last words say so. Match it with the workers under OUTSIDE THE APP; short-lived test runs there need nothing. Such a session needs a message too: say what it waited for, and that a finished agent has its report in its transcript.
+- **"no result"** calls, of a session or of an agent, may or may not have happened. For a push, merge, deploy, mail, order or file write, check the real state (git, the service, the file) before anyone repeats it. The same goes for a background command with no end, of a session or of an agent.
+- Skip this session itself; its `local_…` id is in the environment variable `CLAUDE_CODE_HOST_SESSION_ID`. "Working again" on a session's second line only says that it has replied since. Skip it only if nothing under it is still `dead` or open.
 
 If the output is cut, write it to a file in your scratchpad and read that in parts.
 
@@ -41,7 +41,7 @@ Send each session one message, with `SendMessage` and its `local_…` id as `to`
 2. The user's own words that asked for it.
 3. What you found: agent ids with their task, workflow run id and script path, commands without an end, calls without a result, uncommitted files. Mark what you did not check.
 4. How to resume, only the parts that apply:
-   - **Agent:** check with `ListAgents` that it is not running, then `SendMessage` with `to` set to the agent id. It continues with its context. Name its calls without a result and tell it to check whether each one landed before it repeats any. Start a new agent only if this fails.
+   - **Agent:** check with `ListAgents` that it is not running, then `SendMessage` with `to` set to the agent id. It continues with its context. Name its calls without a result and its commands without an end, and tell it to check whether each one landed before it repeats any. Start a new agent only if this fails.
    - **Workflow:** call `Workflow` with the same `scriptPath` and args and `resumeFromRunId`, script unchanged. Saved results come from the cache; agents that were cut off start over and do everything again, so first check what they already changed outside their own files (pushes, mails, writes) and tell the user if a second run would repeat it. If finished agents run again, stop and tell the user.
    - **Background command:** check that its process is gone and whether what it does already happened (a deploy, push or send). Only then run it again. Treat its half-written output as no result.
    - **Cut turn:** check whether the last call landed, then go on.
