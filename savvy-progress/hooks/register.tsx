@@ -613,8 +613,8 @@ This is not a request to start them: the handoff says what to do next. When you 
 // A finished run that works again (a follow-up sent to it) goes to the end of the
 // list: it joins the current wave. Left in its old place it would reopen its own
 // wave and pull every run since into it.
-const resumedLast = (list: AgentRun[], agentId: string): AgentRun[] => {
-  const i = list.findIndex(a => a.agentId === agentId && a.status !== 'running')
+const resumedLast = (list: AgentRun[], id: string): AgentRun[] => {
+  const i = list.findIndex(a => a.id === id && a.status !== 'running')
   return i < 0 ? list : [...list.slice(0, i), ...list.slice(i + 1), list[i]]
 }
 
@@ -738,6 +738,8 @@ type CliRecord = {
   stepDone?: number
   stepTotal?: number
   stepNote?: string
+  /** A session of the desktop app, which works again with each new turn. */
+  isLinked?: boolean
 }
 
 const CLI_PREFIX = 'cli/'
@@ -761,6 +763,20 @@ const ROOT_GC_MS = 30 * 24 * 3_600_000
 // CLI workers mode past a /clear, which empties the state: `mode/<selfId>` stands while it is on
 const MODE_PREFIX = 'mode/'
 
+// A session a chat starts with `start_session` gets its environment from the desktop app,
+// so it names no parent. The app tells the chat the new session's `local_…` id, and the
+// session has the same id in CLAUDE_CODE_HOST_SESSION_ID: the chat leaves `link/<that id>`
+// and the session finds it there, after a reload, a restart or a /clear as well. The call
+// itself is not touched: auto mode refuses one whose input changed after its review.
+const LINK_PREFIX = 'link/'
+const START_SESSION = 'mcp__ccd_session__start_session'
+type Link = { parent: string; title: string; at: number }
+// The app's words: the call's result, and its note in a prompt once the person has clicked a proposed card
+const STARTED = /^Started session "(.+)" \(session_id: (local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g
+const CLICKED = /<system-reminder>\nThe user started your proposal \w+ \("(.+)"\) as session (local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g
+// A prompt with more notes than this is not the app's
+const MAX_LINKS = 20
+
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
 
 // A worker's write; the store's lock may time out, and reporting never breaks the worker's turn.
@@ -777,8 +793,63 @@ const cliWrite = async ($: EngineInterface, key: string, r: CliRecord): Promise<
 type CliWorker = { key: string; isOn: boolean; rec: CliRecord }
 
 const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => CliRecord): Promise<void> => {
-  w.rec = { ...fn(w.rec), at: await $.clock.now() }
+  const at = await $.clock.now()
+  w.rec = { ...fn(w.rec), at }
   if (w.isOn) await cliWrite($, w.key, w.rec)
+}
+
+// A chat with a panel of its own, which its workers report to: a linked session is one
+// too, beside reporting to the chat that started it. Its record is kept in memory from
+// its first turn, as its link may come later.
+const isChat = (w: CliWorker): boolean => !w.key || !!w.rec.isLinked
+
+// The sessions the app says it started for this chat
+const leaveLinks = async ($: EngineInterface, w: CliWorker, said: RegExp, text: string, parent: string): Promise<void> => {
+  if (!parent || !isChat(w)) return
+  try {
+    for (const [, title = '', host] of [...text.matchAll(said)].slice(0, MAX_LINKS)) {
+      const key = `${LINK_PREFIX}${host}`
+      // A note pasted from another chat does not take that chat's session
+      const old = (await $.store.get(key)) as Link | undefined
+      if (old && old.parent !== parent) continue
+      const link: Link = { parent, title: title.slice(0, MAX_TITLE), at: await $.clock.now() }
+      await $.store.set(key, link as never)
+    }
+  } catch {
+    // The store is out of reach: that session goes unseen
+  }
+}
+
+// Makes this chat a worker of the chat that left it a link. The variable for what it
+// starts keeps its own id: those workers show in its own panel.
+const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promise<void> => {
+  if (w.key || !selfId) return
+  try {
+    const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
+    if (!host) return
+    const linkKey = `${LINK_PREFIX}${host}`
+    const link = (await $.store.get(linkKey)) as Link | undefined
+    if (!link || link.parent === selfId) return
+    // The live id, not the one kept over a /clear: the transcript and messages go by it
+    const key = `${CLI_PREFIX}${link.parent}/${await $.session.id()}`
+    const stored = (await $.store.get(key)) as CliRecord | undefined
+    const model = await $.session.model()
+    const isIdle = (await read($, mainPose)) === 'wait'
+    const at = await $.clock.now()
+    // A turn began before the link came: what it did so far is in memory
+    const isLate = w.rec.startedAt > 0
+    const mine: CliRecord = { ...w.rec, title: link.title, model: w.rec.model || model }
+    // Else it goes on from the store. With nothing there in the middle of a turn, whose start this module did not see, it counts from now
+    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isIdle ? 0 : at }), status: isIdle ? 'done' : 'running' }
+    w.key = key
+    w.isOn = true
+    // Between turns it writes nothing, so a stored record a crash left running is not kept alive
+    w.rec = { ...rec, isLinked: true }
+    if (isLate) await cliSet($, w, r => r)
+    await $.store.set(linkKey, { ...link, at } as never)
+  } catch {
+    // The store is out of reach: the next look finds the link
+  }
 }
 
 // Drops records whose parent is long gone.
@@ -786,7 +857,7 @@ const cliCollect = async ($: EngineInterface): Promise<void> => {
   const at = await $.clock.now()
   for (const key of await $.store.keys()) {
     // shortcut: a session with no start, clear or turn-on for 30 days loses its kept mode at its next clear; refresh `mode/` on each turn if that bites
-    const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : key.startsWith(ROOT_PREFIX) || key.startsWith(MODE_PREFIX) ? ROOT_GC_MS : 0
+    const ttl = key.startsWith(CLI_PREFIX) ? CLI_GC_MS : [ROOT_PREFIX, MODE_PREFIX, LINK_PREFIX].some(p => key.startsWith(p)) ? ROOT_GC_MS : 0
     if (!ttl) continue
     const r = (await $.store.get(key)) as { at?: number } | undefined
     if (!r || !(at - (r.at ?? 0) < ttl)) await $.store.delete(key)
@@ -830,9 +901,11 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         stepNote: r.stepNote,
       }
       if (old && JSON.stringify(old) === JSON.stringify(run)) return list
-      return old ? list.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
+      const rows = r.isLinked && status === 'running' ? resumedLast(list, id) : list
+      return old ? rows.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
-    if (r.status !== 'running') await $.store.delete(key)
+    // Only the record just drawn: a linked session's next turn may have written the key again
+    if (r.status !== 'running' && ((await $.store.get(key)) as CliRecord | undefined)?.status !== 'running') await $.store.delete(key)
   }
   await update($, now, () => at)
   return true
@@ -840,7 +913,7 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
 
 // This session's workers read now; a worker has none to read
 const readWorkers = ($: EngineInterface, w: CliWorker, selfId: string): Promise<boolean> =>
-  !w.key && selfId ? cliIngest($, selfId).catch(() => false) : Promise.resolve(false)
+  isChat(w) && selfId ? cliIngest($, selfId).catch(() => false) : Promise.resolve(false)
 
 // Plan Keeper's published state, read only: the mods share no code
 const PLAN_REF = { plugin: 'plan-keeper', key: 'plan' } as const
@@ -1608,6 +1681,8 @@ export const register: Register = (on, options) => {
   let selfId = ''
   let cliTask = ''
   const w: CliWorker = { key: '', isOn: false, rec: cliBlank(0) }
+  // A linked session was asked for its steps, as a subagent's brief does
+  let isBriefed = false
   let isInteractive = true
   let ticks = 0
   let cliSeen = false
@@ -1710,6 +1785,7 @@ export const register: Register = (on, options) => {
         await cliSet($, w, r => ({ ...r, title: r.title || cliTask || 'CLI worker', model: r.model || model }))
       } else {
         await cliCollect($)
+        await takeLink($, w, selfId)
       }
     } catch {
       // No id or env here: CLI workers go unseen, the rest works as before
@@ -1721,6 +1797,8 @@ export const register: Register = (on, options) => {
         ticks++
         // A worker beats; a parent reads each second while it has workers, else every fifth
         if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
+        // The app may tell the chat of a session only once that one is at work
+        if (ticks % 5 === 0) await takeLink($, w, selfId)
         if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w, selfId)
         if (awaited && ticks - awaitedSince >= LIST_GIVE_UP_TICKS) awaited = 0
         const list = await read($, agents)
@@ -1767,7 +1845,9 @@ export const register: Register = (on, options) => {
   // Only the user's own prompt (typed here or through Remote Control) in a session that is no worker gets the CLI brief
   on('prompt.submit', async ($, e, next) => {
     const isHandoff = e.origin.kind === 'plugin' && /^cache-keeper(?:@|$)/.test(e.origin.name) && e.text.startsWith(HANDOFF_LEAD)
-    const isAsked = selfId && !w.key && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
+    await takeLink($, w, selfId)
+    await leaveLinks($, w, CLICKED, e.text, selfId)
+    const isAsked = selfId && isChat(w) && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
     let brief = isAsked ? CLI_BRIEF.replace('<PARENT ID>', () => selfId) : ''
     let list = isHandoff ? keptList : null
     if (list) {
@@ -1778,7 +1858,10 @@ export const register: Register = (on, options) => {
       if (left.length) brief = listBrief(list.title, left)
       else if (!runs.length) list = null
     }
-    const entered = await next(brief ? { ...e, context: [...(e.context ?? []), brief] } : e)
+    const isUnbriefed = w.rec.isLinked && !isBriefed && !e.isMeta && !e.command
+    if (isUnbriefed) isBriefed = true
+    const notes = [brief, isUnbriefed && !e.text.includes(STEP_TOOL) ? STEP_BRIEF.trim() : ''].filter(Boolean)
+    const entered = await next(notes.length ? { ...e, context: [...(e.context ?? []), ...notes] } : e)
     if (list && entered.drop === undefined) await update($, flow, () => list)
     return entered
   })
@@ -1814,10 +1897,18 @@ export const register: Register = (on, options) => {
     return { result: 'ok' }
   })
 
+  on('tool.call', { tool: START_SESSION }, async ($, e, next) => {
+    const ran = await next(e)
+    // Another machine's sessions have a store of their own
+    if (e.target !== 'cloud' && e.target !== 'ssh') await leaveLinks($, w, STARTED, ran.text ?? '', selfId)
+    return ran
+  })
+
   // A worker's own progress: the call runs in the worker's loop, so agentId names it.
   on('tool.call', { tool: STEP_TOOL }, async ($, e) => {
     const input = e as unknown as { done?: number; total?: number; note?: string }
     const agentId = e.agentId
+    if (!agentId) await takeLink($, w, selfId)
     if (!agentId && w.key) {
       // A CLI worker: its report goes to the parent through the store
       const task = (e as unknown as { task?: string }).task?.trim()
@@ -1860,6 +1951,10 @@ export const register: Register = (on, options) => {
       // A fresh chat that starts with no handoff is on another topic
       keptList = null
       await setPose($, 'think')
+      if (isChat(w)) {
+        const at = await $.clock.now()
+        await cliSet($, w, r => ({ ...r, status: 'running', startedAt: r.startedAt || at, endedAt: undefined }))
+      }
     }
     return next(e)
   })
@@ -1871,7 +1966,8 @@ export const register: Register = (on, options) => {
   // A reported list is not carried over a /clear: the row is then the runs still at work.
   // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
-    if (w.isOn && e.reason !== 'clear') {
+    // A linked session goes on under a new id after a clear; between turns its end is told already
+    if (w.isOn && (w.rec.isLinked ? w.rec.status === 'running' : e.reason !== 'clear')) {
       try {
         const at = await $.clock.now()
         await cliSet($, w, r => (r.status === 'running' ? { ...r, status: 'done', endedAt: at } : r))
@@ -1901,12 +1997,15 @@ export const register: Register = (on, options) => {
   // one, and its model shows with that request.
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
     // The id stays the old one (workers report to it); a reload must know it is ours
-    if (!w.key && selfId) {
+    if (isChat(w) && selfId) {
+      Object.assign(w, { key: '', isOn: false, rec: cliBlank(0) })
+      isBriefed = false
       try {
         await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
       } catch {
         // A reload after this clear takes the session for a worker
       }
+      await takeLink($, w, selfId)
     }
 
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
@@ -1965,7 +2064,7 @@ export const register: Register = (on, options) => {
     const agentId = e.agentId
     const usage = result.usage
     // A worker counts from its first request, whether it shows yet or not
-    if (!agentId && w.key && usage) {
+    if (!agentId && usage) {
       const model = usage.model || e.model
       await cliSet($, w, r => ({
         ...r,
@@ -2026,8 +2125,9 @@ export const register: Register = (on, options) => {
           return ran.length || f.isFinished ? { ...f, isFinished: true, ran } : f
         })
     }
-    // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short
-    if (!agentId && w.isOn && !isInteractive) {
+    // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short.
+    // So is each turn of a linked session, until the next one starts.
+    if (!agentId && (isChat(w) || (w.isOn && !isInteractive))) {
       const at = await $.clock.now()
       await cliSet($, w, r => ({ ...r, status: e.reason === 'answer' ? 'done' : 'failed', endedAt: at }))
     }
