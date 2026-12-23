@@ -76,6 +76,9 @@ jobs:
       - name: plan-keeper tests
         shell: bash
         run: node plan-keeper/test/plan-keeper.mjs
+      - name: crash-recovery tests
+        shell: bash
+        run: node savvy-progress/skills/crash-recovery/scan.test.mjs
       - name: Marketplace entries resolve
         shell: bash
         run: |
