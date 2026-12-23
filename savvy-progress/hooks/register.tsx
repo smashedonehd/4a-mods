@@ -740,6 +740,8 @@ type CliRecord = {
   stepNote?: string
   /** A session of the desktop app, which works again with each new turn. */
   isLinked?: boolean
+  /** That session's `local_…` id, the same after its /clear; none from a version before 1.17.1. */
+  host?: string
 }
 
 const CLI_PREFIX = 'cli/'
@@ -845,7 +847,7 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
     w.key = key
     w.isOn = true
     // Between turns it writes nothing, so a stored record a crash left running is not kept alive
-    w.rec = { ...rec, isLinked: true }
+    w.rec = { ...rec, isLinked: true, host }
     if (isLate) await cliSet($, w, r => r)
     await $.store.set(linkKey, { ...link, at } as never)
   } catch {
@@ -883,8 +885,8 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
     const endedAt = status === 'running' ? undefined : (r.endedAt ?? r.at)
     await update($, agents, list => {
       const old = list.find(a => a.id === id)
-      // Until it works again: a turn too short to be seen running has an end of its own
-      const isPast = old?.isPast && old.endedAt === endedAt
+      // A kept row that works again: a turn too short to be seen running has an end of its own
+      const isAgain = old?.isPast && old.endedAt !== endedAt
       const run: AgentRun = {
         id,
         type: tier ? `savvy-${tier}` : 'cli',
@@ -899,16 +901,19 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         tokens: r.tokens,
         costUsd: r.costUsd,
         steps: r.steps,
-        round: old?.round ?? roundOf(list, r.title),
+        round: old && !isAgain ? old.round : roundOf(list, r.title),
         stepDone: r.stepDone,
         stepTotal: r.stepTotal,
         stepNote: r.stepNote,
-        isLinked: r.isLinked,
-        isPast,
+        host: r.host,
+        isPast: isAgain ? undefined : old?.isPast,
       }
       if (old && JSON.stringify(old) === JSON.stringify(run)) return list
-      const rows = (r.isLinked && status === 'running') || (old?.isPast && !isPast) ? resumedLast(list, id) : list
-      return old ? rows.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
+      // A session has one kept row: its new id takes the place, one from before a /clear does not come back
+      const kept = old ? undefined : list.find(a => a.isPast && a.host === r.host)
+      if (kept && (kept.endedAt ?? 0) > (endedAt ?? Infinity)) return list
+      const rows = (r.isLinked && status === 'running') || isAgain ? resumedLast(list, id) : list
+      return old ? rows.map(a => (a.id === id ? run : a)) : [...list.filter(a => a !== kept), run].slice(-200)
     })
     // Only the record just drawn: a linked session's next turn may have written the key again
     if (r.status !== 'running' && ((await $.store.get(key)) as CliRecord | undefined)?.status !== 'running') await $.store.delete(key)
@@ -1775,8 +1780,8 @@ export const register: Register = (on, options) => {
       selfId = await $.session.id()
       const parent = await $.env.get('SAVVY_PROGRESS_PARENT')
       // This session after a /clear: it goes on under its old id, in a new process too, where the variable is gone
-      const root = (await $.store.get(`${ROOT_PREFIX}${selfId}`)) as { id?: string } | undefined
-      if (root?.id && (!parent || root.id === parent)) selfId = root.id
+      const root = (await $.store.get(`${ROOT_PREFIX}${selfId}`)) as { id?: unknown } | undefined
+      if (typeof root?.id === 'string' && root.id && (!parent || root.id === parent)) selfId = root.id
       // A worker keeps the variable: what it starts in turn reports to the same parent.
       w.key = parent && parent !== selfId ? `${CLI_PREFIX}${parent}/${selfId}` : ''
       if (!w.key) await $.env.set('SAVVY_PROGRESS_PARENT', selfId)
@@ -1899,10 +1904,16 @@ export const register: Register = (on, options) => {
     if (input.tasks?.length) {
       // A titled flow's list starts the panel clean, its title sent first or with it: what
       // had ended when the flow began goes, runs at work or ended since stay. A linked
-      // session is still there after its turn, so its row stays too, as past.
+      // session is still there after its turn, so its row stays too, as past: the last one
+      // that worked, as nobody can write to the ids it had before a /clear.
       const began = isTitled || !from?.skip ? next?.began : undefined
       if (began !== undefined)
-        await update($, agents, l => l.flatMap(a => (a.status === 'running' || (a.endedAt ?? 0) > began ? a : a.isLinked ? { ...a, isPast: true } : [])))
+        await update($, agents, l =>
+          l.flatMap(a => {
+            if (a.status === 'running' || (a.endedAt ?? 0) > began) return a
+            return a.host && !l.some(b => b.host === a.host && (b.endedAt ?? Infinity) > (a.endedAt ?? 0)) ? { ...a, isPast: true } : []
+          }),
+        )
       if (next) await autoOpen($, next.title)
     }
     return { result: 'ok' }

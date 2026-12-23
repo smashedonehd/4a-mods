@@ -191,12 +191,18 @@ test('cli: a variable that names another chat makes a cleared session its worker
   expect([...store.keys()]).toEqual(['root/N', 'cli/P/N'])
 })
 
-for (const [name, root] of [['no id', { at: T0 }], ['an empty id', { id: '', at: T0 }]] as const)
+for (const [name, root] of [['no id', { at: T0 }], ['an empty id', { id: '', at: T0 }], ['a number for an id', { id: 5, at: T0 }]] as const)
   test(`cli: a kept record with ${name} leaves the session its own`, async ($, on) => {
     const { set } = session(on, 'N', {}, { 'root/N': root })
     await $.session.start(start as never)
     expect(set.SAVVY_PROGRESS_PARENT).toBe('N')
   })
+
+test('cli: a reload under the newest id leaves the kept record of an older one', async ($, on) => {
+  const { store } = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'N' }, { 'root/N': { id: 'O', at: T0 - 1000 } })
+  await $.session.start(start as never)
+  expect(store.get('root/N')).toEqual({ id: 'O', at: T0 - 1000 })
+})
 
 // ---- a worker's step ----
 
