@@ -2920,6 +2920,15 @@ test('one batch with both moments brings the last-step note alone, beside the cl
   assert.deepEqual(await kinds(p), ['closing', 'last'])
 })
 
+test('an error in the closing note leaves the note on the request', async () => {
+  const disk = small()
+  const p = await boot(disk)
+  await p.begin()
+  await p.call('TodoWrite', done('Write the parser', 'Fix the lint', 'Fix the types', 'Fix the docs'))
+  disk.fs.read = () => { throw new Error('gone') } // thrown, not rejected: it gets past readOr, and only the closing note reads here
+  assert.deepEqual(await kinds(p), ['last'])
+})
+
 test('a subagent, tracking off and an error inside leave the batch\'s result as it came', async () => {
   const below = { additionalContext: ['other'] }
   const s = await boot(makeFs({}))
