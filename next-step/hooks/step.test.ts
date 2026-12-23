@@ -62,11 +62,19 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
 
 test('small fixes after Sonnet’s READY that take the branch over 50 lines need no Opus; anything more does', () => {
   const good = [review({ model: 'claude-sonnet-5', commit: 'h1' })]
-  const fixed = { lines: 55, linesThen: 45, changed: ['a.ts'], changedLines: 10 }
+  const last = { commit: 'h1', lines: 45, changedLines: 10 }
+  const fixed = { lines: 55, last, changed: ['a.ts'], changedLines: 10 }
   expect(due(facts(fixed), good)).toBe('ship')
-  expect(due(facts({ ...fixed, linesThen: 51 }), good), 'it was over the line before').toBe('review')
-  expect(due(facts({ ...fixed, linesThen: undefined }), good), 'nothing changed since').toBe('review')
-  expect(due(facts({ ...fixed, lines: 96, changedLines: 51 }), good)).toBe('review')
+  for (const model of ['claude-sonnet-5', 'claude-opus-5-6']) {
+    const bad = review({ model, commit: 'h0', verdict: 'NOT READY' })
+    expect(due(facts(fixed), [bad, ...good]), `it lifted the NOT READY of ${model}`).toBe('ship')
+    expect(due(facts(fixed), [bad, { ...(good[0] as Check), verdict: undefined }]), 'no verdict lifts none').toBe('rereview')
+  }
+  const older = [review({ model: 'claude-sonnet-5', commit: 'h0' }), review({ model: 'claude-sonnet-5', commit: 'h1', verdict: 'NOT READY' })]
+  expect(due(facts(fixed), older), 'only the last review saw that size').toBe('review')
+  expect(due(facts({ ...fixed, last: { ...last, lines: 51 } }), good), 'it was over the line before').toBe('review')
+  expect(due(facts({ ...fixed, last: undefined }), good), 'nothing changed since').toBe('review')
+  expect(due(facts({ ...fixed, last: { ...last, changedLines: 51 }, lines: 96, changedLines: 51 }), good)).toBe('review')
   expect(due(facts({ ...fixed, sensitive: ['x.sql'] }), good)).toBe('review')
   expect(due(facts(fixed), [{ ...(good[0] as Check), verdict: 'NOT READY' }])).toBe('review')
 })
@@ -140,6 +148,7 @@ test('a step is the same while only the line count moves, and another one when m
   expect(stepKey(facts(), [])).not.toBe(stepKey(facts(), [sonnet]))
   const big = (path: string) => facts({ changed: [path], changedLines: 60 })
   expect(stepKey(big('a.ts'), [review()])).toBe(stepKey(big('b.ts'), [review()]))
+  expect(stepKey(big('a.ts'), [review()]), 'another range to look at').not.toBe(stepKey(big('a.ts'), [review(), review({ commit: 'h3' })]))
 })
 
 test('a reminder says only what is missing', () => {

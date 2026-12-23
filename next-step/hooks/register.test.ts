@@ -881,6 +881,21 @@ test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing
   expect((await commit($, w, 'c2')).context).toBeUndefined()
 })
 
+test('a re-review with another starting commit is told in full', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await edit($)
+  await report($, await spawn($, 'Review feat/x', { prompt: 'feat/x' }), 'READY')
+  const x = w.repos['/w/x'] as Repo
+  x.since = { c1: ['src/a.ts'], c2: ['src/a.ts'] }
+  expect((await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })).context?.[0]).toContain('git diff c1..feat/x')
+  w.session = 's7'
+  await checksOf($, w, 'READY')
+  await begin($, undefined, 'resume')
+  w.session = 's1'
+  expect((await commit($, w, 'c3', { command: 'cd /w/x && git commit -m x' })).context?.[0]).toContain('git diff c2..feat/x')
+})
+
 test('a line edited in place counts twice in the fix, not in the branch: Sonnet’s READY on 80 lines stays too weak', async ($, on) => {
   const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 80]] }) })
   await start($)

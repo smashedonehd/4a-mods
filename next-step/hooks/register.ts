@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
-import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
+import { generatedIn, isCode, isSensitive, parseNumstat, type Changed } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, lastReview, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
@@ -89,6 +89,8 @@ const watch = async ($: EngineInterface, place: Watched): Promise<string | undef
   return key
 }
 
+const linesOf = (files: readonly Changed[], generated: ReadonlySet<string>) => files.reduce((n, f) => n + (isCode(f.path, generated) ? f.lines : 0), 0)
+
 type State = { facts: Facts; checks: Check[]; subject: string; isWorkedOn: boolean }
 
 /** All that git and the records say of a branch, or of one commit of it. */
@@ -105,20 +107,24 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
   const files = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', range, '--']))
   const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...diff, '-U0', range, '--']))
-  const code = files.filter(f => isCode(f.path, generated))
-  facts.lines = code.reduce((n, f) => n + f.lines, 0)
+  facts.lines = linesOf(files, generated)
   facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
-  const open = openReview(facts, checks)
-  const seen = (open ?? lastReview(checks))?.commit
-  if (seen && seen !== head) {
-    const paths = new Set(files.map(f => f.path))
-    const since = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, head, '--'])).filter(f => paths.has(f.path))
-    const sinceCode = since.filter(f => isCode(f.path, generated))
-    facts.changed = since.filter(f => sinceCode.includes(f) || isSensitive(f.path, generated)).map(f => f.path)
-    facts.changedLines = sinceCode.reduce((n, f) => n + f.lines, 0)
-    if (!open) facts.linesThen = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', `${base}...${seen}`, '--'])).reduce((n, f) => n + (isCode(f.path, generated) ? f.lines : 0), 0)
+  const paths = new Set(files.map(f => f.path))
+  const since = async (seen: string) => {
+    const all = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, head, '--'])).filter(f => paths.has(f.path))
+    const changed = all.map(f => f.path).filter(p => isCode(p, generated) || isSensitive(p, generated))
+    return { changed, changedLines: linesOf(all, generated) }
   }
-  return state
+  const last = lastReview(checks)?.commit
+  if (last && last !== head) {
+    // Not the open review, so its commit may be gone
+    facts.last = await attempt($, async () => {
+      const then = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', `${base}...${last}`, '--']))
+      return { commit: last, lines: linesOf(then, generated), changedLines: (await since(last)).changedLines }
+    })
+  }
+  const seen = openReview(facts, checks)?.commit
+  return seen && seen !== head ? { ...state, facts: { ...facts, ...(await since(seen)) } } : state
 }
 
 const toldKey = async ($: EngineInterface, what: string) => `${await $.session.id()}\n${what}`

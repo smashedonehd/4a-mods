@@ -28,8 +28,8 @@ export type Facts = {
   changed: readonly string[]
   /** Added and deleted lines of code in them */
   changedLines: number
-  /** Lines of code the branch had at the last review, where only a weak one was made */
-  linesThen?: number
+  /** The commit of the last review when it is not the head, the lines of code the branch had there and those changed since */
+  last?: { commit: string; lines: number; changedLines: number }
 }
 
 export type Step = 'none' | 'simplify' | 'review' | 'fix' | 'rereview' | 'ship'
@@ -38,7 +38,10 @@ const SMALL = 50
 const LARGE = 400
 
 const needsOpus = (f: Facts) => f.lines > SMALL || f.sensitive.length > 0
-const isStrong = (c: Check, f: Facts) => !needsOpus(f) || !/haiku|sonnet/i.test(c.model)
+/** A review by Sonnet that was enough still is when only the small fixes after it took the branch over the line. */
+const isStillEnough = (c: Check, f: Facts) =>
+  c.verdict !== 'NOT READY' && !f.sensitive.length && c.commit === f.last?.commit && f.last.lines <= SMALL && f.last.changedLines <= SMALL
+const isStrong = (c: Check, f: Facts) => !needsOpus(f) || !/haiku|sonnet/i.test(c.model) || isStillEnough(c, f)
 
 /**
  * The reviews that count: a weak one may object, but not approve, and neither may one without a verdict where a
@@ -56,16 +59,12 @@ export const openReview = (f: Facts, checks: readonly Check[]): Check | undefine
 
 export const lastReview = (checks: readonly Check[]): Check | undefined => checks.filter(c => c.kind === 'review').at(-1)
 
-/** A review by Sonnet that was enough still is when only the small fixes after it took the branch over the line. */
-const isStillEnough = (f: Facts, last: Check | undefined) =>
-  !!last && last.verdict !== 'NOT READY' && !f.sensitive.length && f.changedLines <= SMALL && (f.linesThen ?? f.lines) <= SMALL
-
 const needsSimplify = (f: Facts, checks: readonly Check[]) => f.lines > LARGE && !checks.some(c => c.kind === 'simplify')
 
 export const due = (f: Facts, checks: readonly Check[]): Step => {
   if (!f.base || f.base === `origin/${f.branch}` || !f.ahead || f.merged === f.head) return 'none'
   if (needsSimplify(f, checks)) return 'simplify'
-  if (!counted(f, checks).some(c => isStrong(c, f))) return isStillEnough(f, lastReview(checks)) ? 'ship' : 'review'
+  if (!counted(f, checks).some(c => isStrong(c, f))) return 'review'
   const open = openReview(f, checks)
   if (open?.verdict === 'NOT READY') return open.commit === f.head ? 'fix' : 'rereview'
   // Small fixes after a review need no other one
@@ -75,6 +74,7 @@ export const due = (f: Facts, checks: readonly Check[]): Step => {
 /** Tells two steps apart by what is to be done, not by line counts that move with every commit. */
 export const stepKey = (f: Facts, checks: readonly Check[]): string => {
   const step = due(f, checks)
+  if (step === 'rereview') return `${step} ${openReview(f, checks)?.commit}`
   return step === 'review' ? JSON.stringify([needsOpus(f), f.sensitive, reason(step, f, checks)]) : step
 }
 
