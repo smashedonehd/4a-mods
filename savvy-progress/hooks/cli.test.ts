@@ -185,6 +185,19 @@ test('cli: a parent started in a new process after a /clear goes on under its ol
   expect(await ui.find({ text: /Before clear/ })).toBeDefined()
 })
 
+test('cli: a variable that names another chat makes a cleared session its worker, under its own id', async ($, on) => {
+  const { store } = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Build the import' }, { 'root/N': { id: 'O', at: T0 } })
+  await $.session.start(start as never)
+  expect([...store.keys()]).toEqual(['root/N', 'cli/P/N'])
+})
+
+for (const [name, root] of [['no id', { at: T0 }], ['an empty id', { id: '', at: T0 }]] as const)
+  test(`cli: a kept record with ${name} leaves the session its own`, async ($, on) => {
+    const { set } = session(on, 'N', {}, { 'root/N': root })
+    await $.session.start(start as never)
+    expect(set.SAVVY_PROGRESS_PARENT).toBe('N')
+  })
+
 // ---- a worker's step ----
 
 test('cli: a worker’s step past its total is stored as the total', async ($, on) => {

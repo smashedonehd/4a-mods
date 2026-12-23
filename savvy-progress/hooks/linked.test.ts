@@ -521,6 +521,17 @@ test('linked: reloaded after a /clear it is still that worker, under its new id'
   expect(s.store.has('cli/C/C2')).toBe(false)
 })
 
+// The first start brings the variable back, and drops what nobody used for 30 days
+test('linked: a chat cleared over 30 days ago stays itself over a start and a reload', async ($, on) => {
+  const s = session(on, 'P2', {}, { 'root/P2': { id: 'P', at: T0 - 31 * 24 * 3_600_000 } })
+  for (let i = 0; i < 2; i++) {
+    await start($)
+    expect(s.env.SAVVY_PROGRESS_PARENT).toBe('P')
+    expect(await call($, { tool: STEP, done: 1, task: 'Itself' })).toMatchObject({ result: 'ignored: only subagents report steps' })
+  }
+  expect([...s.store]).toEqual([['root/P2', { id: 'P', at: T0 }]])
+})
+
 test('linked: closed in the middle of a turn its row ends', async ($, on) => {
   const s = child(on)
   await start($)

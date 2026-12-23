@@ -757,8 +757,9 @@ const CLI_GC_MS = 24 * 3_600_000
 // A /clear gives the session a new id while it keeps the old one for its workers:
 // `root/<new id>` names the old, so a reload after the clear knows itself.
 const ROOT_PREFIX = 'root/'
-// shortcut: a lineage older than this is dropped, so a reload after a clear that long
-// ago takes the session for a worker. Raise it if sessions live longer.
+// shortcut: a lineage with no clear and no start of its chat for this long is dropped by
+// any chat's start; a reload then takes the chat for a worker, a new process takes its
+// newest id. Raise it if chats run longer than that without a start.
 const ROOT_GC_MS = 30 * 24 * 3_600_000
 // CLI workers mode past a /clear, which empties the state: `mode/<selfId>` stands while it is on
 const MODE_PREFIX = 'mode/'
@@ -1790,6 +1791,8 @@ export const register: Register = (on, options) => {
         const model = await $.session.model()
         await cliSet($, w, r => ({ ...r, title: r.title || cliTask || 'CLI worker', model: r.model || model }))
       } else {
+        // Its 30 days begin again, or the cleanup below drops it while this chat goes by it
+        if (root?.id === selfId) await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
         await cliCollect($)
         await takeLink($, w, selfId)
       }
