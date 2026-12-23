@@ -44,6 +44,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     ran: [] as string[],
     shellResult: { result: {}, text: 'ok' } as object,
     spawned: 0,
+    /** The model each subagent was started with, as asked */
+    models: [] as (string | undefined)[],
     /** Subagents that have not reported yet */
     live: new Set<string>(),
     toolResult: { result: {}, text: 'ok' } as object,
@@ -126,10 +128,12 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('agent.spawn', (_$, e) => {
     const agentId = e.resume?.agentId ?? `a${++w.spawned}`
     w.live.add(agentId)
+    w.models.push(e.model)
     return { model: e.model ?? 'claude-opus-5-6', agentId } as never
   })
   on('agent.report', (_$, e) => (w.live.delete(e.agentId), w.reported ?? { text: e.text }) as never)
   on('classic.Stop', () => w.beneath as never)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
   return w
 }
 type World = ReturnType<typeof world>
@@ -712,6 +716,35 @@ test('after a merge Claude is told once to check it where it is used', async ($,
   expect(context?.[0]).toBe('next-step: PR #5 is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.')
   expect((await sh($, 'gh pr merge 5')).context, 'once').toBeUndefined()
   expect(await stop($)).toBeUndefined()
+})
+
+test('the system prompt gets one section on models, last, and none for a chat on Haiku', async ($, on) => {
+  world(on)
+  await start($)
+  const ids = async (model: string) => (await $.prompt.compose({ model, promptModel: model, surfaces: [], tools: [], outputStyle: null, traits: [] } as never)).sections.map(s => `${s.id} ${s.scope}`)
+  expect(await ids('claude-opus-5-6')).toEqual(['intro shared', 'next-step:models session'])
+  expect(await ids('claude-haiku-5-5')).toEqual(['intro shared'])
+})
+
+test('a subagent with no model gets Opus only below a chat on a dearer family', async ($, on) => {
+  const w = world(on)
+  await start($)
+  const dear = { parentModel: 'claude-fable-5-2' }
+  for (const over of [dear, { ...dear, subagentType: 'claude' }]) await spawn($, 'Build it', over)
+  expect(w.models).toEqual(['opus', 'opus'])
+  w.models.length = 0
+  for (const over of [
+    { ...dear, model: 'haiku' },
+    { ...dear, fork: true },
+    { ...dear, resume: { agentId: 'a1' } },
+    { ...dear, subagentType: 'Explore' },
+    { ...dear, provider: { plugin: 'other', tier: 'user' } },
+    { parentModel: 'claude-opus-5-6' },
+    { parentModel: 'claude-sonnet-5-6' },
+    { parentModel: 'claude-haiku-5-5' },
+  ])
+    await spawn($, 'Build it', over)
+  expect(w.models).toEqual(['haiku', ...Array(7).fill(undefined)])
 })
 
 test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing more is asked', async ($, on) => {

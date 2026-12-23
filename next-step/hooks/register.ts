@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, lastReview, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, lastReview, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -249,6 +249,12 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('prompt.compose', async ($, e, next) => {
+    const r = await next(e)
+    const text = modelsText(e.model)
+    return text ? { sections: [...r.sections, { id: 'next-step:models', text, scope: 'session' }] } : r
+  })
+
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
     const r = await next(e)
     if (r.deny !== undefined || r.isError) return r
@@ -317,7 +323,10 @@ export const register: Register = on => {
     return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
   })
 
-  on('agent.spawn', async ($, e, next) => {
+  on('agent.spawn', async ($, input, next) => {
+    // A chat on a dearer family than Opus passes it on to nobody by default
+    const isOpen = input.model === undefined && !input.fork && !input.resume && input.provider.plugin === 'engine' && /^(?:general-purpose|claude)$/.test(input.subagentType)
+    const e = isOpen && !/opus|sonnet|haiku/i.test(input.parentModel) ? { ...input, model: 'opus' } : input
     const known = e.resume && checkers.get(e.resume.agentId)
     const kind = known?.kind ?? kindOf(e.description, e.name, e.subagentType)
     const begun = await attempt($, async () => {

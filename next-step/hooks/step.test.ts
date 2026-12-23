@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { due, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 const facts = (over: Partial<Facts> = {}): Facts => ({ branch: 'feat/x', base: 'origin/dev', head: 'h2', ahead: 2, lines: 100, sensitive: [], changed: [], changedLines: 0, ...over })
 const review = (over: Partial<Check> = {}): Check => ({ kind: 'review', agent: 'r1', model: 'claude-opus-5-6', commit: 'h2', verdict: 'READY', ...over })
@@ -142,6 +142,14 @@ test('a step is the same while only the line count moves, and another one when m
 
 test('a reminder says only what is missing', () => {
   expect(reminder(facts(), [])).toBe('next-step: feat/x: no review yet.')
+})
+
+test('models of subagents: families, nothing dearer than the chat’s own, nothing for a chat on Haiku', () => {
+  for (const own of ['claude-opus-5-6', 'claude-fable-5-2[1m]']) expect(modelsText(own), own).toMatch(/haiku for .*sonnet for .*opus for building, reviews/)
+  expect(modelsText('claude-sonnet-5-6')).toMatch(/haiku for .*sonnet for the rest/)
+  expect(modelsText('claude-sonnet-5-6')).not.toContain('opus')
+  expect(modelsText('claude-haiku-5-5')).toBeUndefined()
+  expect(modelsText('claude-opus-5-6')).not.toMatch(/\d/)
 })
 
 test('paths are shown short, on one line', () => {

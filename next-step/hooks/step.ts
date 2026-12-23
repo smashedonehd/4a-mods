@@ -136,3 +136,10 @@ export const stepText = (f: Facts, checks: readonly Check[], when = 'Next'): str
 
 /** The same step once more, to one who has read all of it. */
 export const reminder = (f: Facts, checks: readonly Check[]): string => `next-step: ${f.branch}: ${reason(due(f, checks), f, checks)}.`
+
+/** Which model a subagent is to be named, by family since versions change; nothing dearer than the chat's own. */
+export const modelsText = (own: string): string | undefined => {
+  if (/haiku/i.test(own)) return undefined
+  const rest = /sonnet/i.test(own) ? 'sonnet for the rest' : 'sonnet for clear edits, opus for building, reviews and judgement'
+  return `When you start a subagent, name its model by the work, unless its type or the person settles it: haiku for searches and mechanical edits, ${rest}.`
+}
