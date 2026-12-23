@@ -909,9 +909,10 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         isPast: isAgain ? undefined : old?.isPast,
       }
       if (old && JSON.stringify(old) === JSON.stringify(run)) return list
-      // A session has one kept row: its new id takes the place, one from before a /clear does not come back
+      // An id from before a /clear does not come back over the kept row, nor one a crash left over any newer row
+      if (!old && r.host && list.some(a => a.host === r.host && (a.isPast || stale) && (a.endedAt ?? Infinity) > (endedAt ?? Infinity))) return list
+      // A session has one kept row: its new id takes the place
       const kept = old ? undefined : list.find(a => a.isPast && a.host === r.host)
-      if (kept && (kept.endedAt ?? 0) > (endedAt ?? Infinity)) return list
       const rows = (r.isLinked && status === 'running') || isAgain ? resumedLast(list, id) : list
       return old ? rows.map(a => (a.id === id ? run : a)) : [...list.filter(a => a !== kept), run].slice(-200)
     })

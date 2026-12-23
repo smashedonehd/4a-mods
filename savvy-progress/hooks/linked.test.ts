@@ -278,6 +278,10 @@ test('linked: a session cleared again and again keeps one row over new lists, th
   expect(ids().length).toBe(5)
   await list('New')
   expect(ids()).toEqual(['cli:D done', 'cli:C3 done'])
+  // A record whose delete failed does not take the kept row
+  s.store.set('cli/P/C2', done(T0 + 2000))
+  await s.clock.advance(5000)
+  expect(ids()).toEqual(['cli:D done', 'cli:C3 done'])
   // Its next id takes the kept row's place at once
   s.store.set('cli/P/C4', { ...hosted, startedAt: s.clock.now(), at: s.clock.now() })
   await s.clock.advance(5000)
@@ -301,14 +305,39 @@ test('linked: a crashed session whose record is still in the store stays out of 
   await ui.unmount()
 })
 
-test('linked: the record a crash left under an older id does not take the kept row', async ($, on) => {
-  const at = T0 - 31 * 60_000
+test('linked: the record a crash left under an older id takes no kept row, and no count once the session works again', async ($, on) => {
+  // Given up for dead after the first look, 30 minutes from its last write
+  const at = T0 + 8000 - 30 * 60_000
   const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, startedAt: at, at }, 'cli/P/C2': { ...hosted, status: 'done', endedAt: T0 } })
   await start($)
   await s.clock.advance(5000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C running', 'cli:C2 done'])
+  await s.clock.advance(5000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C failed', 'cli:C2 done'])
   await call($, { tool: PROGRESS, title: 'New', tasks: [{ title: 'Build it', tier: 'light' }] })
   await s.clock.advance(5000)
   expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C2 done'])
+  // The second list has not seen that record, so it could not skip it
+  await call($, { tool: PROGRESS, title: 'Newer', tasks: [{ title: 'Build it', tier: 'light' }] })
+  s.store.set('cli/P/C2', { ...hosted, startedAt: s.clock.now(), at: s.clock.now() })
+  await s.clock.advance(5000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C2 running'])
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+  expect(await ui.find({ text: /^0\/2 steps$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('linked: a session cleared while a list runs keeps its count of rounds, and only its live row over the next list', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': hosted })
+  const list = (title: string) => call($, { tool: PROGRESS, title, tasks: [{ title: 'Build it', tier: 'light' }] })
+  await start($)
+  await list('New')
+  s.store.set('cli/P/C', { ...hosted, status: 'done', endedAt: s.clock.now() })
+  s.store.set('cli/P/C2', { ...hosted, startedAt: s.clock.now() })
+  await s.clock.advance(5000)
+  s.store.set('cli/P/C2', { ...hosted, startedAt: T0, stepDone: 1, stepTotal: 2 })
+  await list('Newer')
+  expect(s.agents).toMatchObject([{ id: 'cli:C2', status: 'running', round: 2, stepDone: 1 }])
 })
 
 test('linked: a link nobody used for 30 days goes', async ($, on) => {

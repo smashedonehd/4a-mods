@@ -142,6 +142,17 @@ test('cli: a worker that went quiet too long shows failed, and comes back when i
   expect(await again.find({ text: /Stuck one/ })).toBeDefined()
 })
 
+test('cli: a worker that crashed before the chat first read it shows failed beside one at work', async ($, on) => {
+  const record = { title: 'At work', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  const { clock } = session(on, 'P', {}, { 'cli/P/X': record, 'cli/P/W': { ...record, title: 'Crashed', at: T0 - 31 * 60_000 } })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Running · 1/ })).toBeDefined()
+  expect(await ui.find({ text: /Finished · 1/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('cli: a worker counts its requests from the first, and a -p worker is done at its turn end', async ($, on) => {
   const { store } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P' })
   await $.session.start(start as never)
