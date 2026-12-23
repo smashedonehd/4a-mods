@@ -28,6 +28,8 @@ export type Facts = {
   changed: readonly string[]
   /** Added and deleted lines of code in them */
   changedLines: number
+  /** Lines of code the branch had at the last review, where only a weak one was made */
+  linesThen?: number
 }
 
 export type Step = 'none' | 'simplify' | 'review' | 'fix' | 'rereview' | 'ship'
@@ -56,7 +58,7 @@ export const lastReview = (checks: readonly Check[]): Check | undefined => check
 
 /** A review by Sonnet that was enough still is when only the small fixes after it took the branch over the line. */
 const isStillEnough = (f: Facts, last: Check | undefined) =>
-  !!last && last.verdict !== 'NOT READY' && !f.sensitive.length && f.changedLines <= SMALL && f.lines - f.changedLines <= SMALL
+  !!last && last.verdict !== 'NOT READY' && !f.sensitive.length && f.changedLines <= SMALL && (f.linesThen ?? f.lines) <= SMALL
 
 const needsSimplify = (f: Facts, checks: readonly Check[]) => f.lines > LARGE && !checks.some(c => c.kind === 'simplify')
 

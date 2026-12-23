@@ -876,20 +876,34 @@ test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing
   await start($)
   await edit($)
   await report($, await spawn($, 'Review feat/x', { model: 'claude-sonnet-5' }), 'READY')
-  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 55]], since: { c1: [['src/a.ts', 10]] } })
+  const then = { commits: { c1: { diff: [['src/a.ts', 45]] } } }
+  Object.assign(w.repos['/w/x'] as Repo, { ...then, diff: [['src/a.ts', 55]], since: { c1: [['src/a.ts', 10]] } })
   expect((await commit($, w, 'c2')).context).toBeUndefined()
+})
+
+test('a line edited in place counts twice in the fix, not in the branch: Sonnet’s READY on 80 lines stays too weak', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 80]] }) })
+  await start($)
+  await edit($)
+  await report($, await spawn($, 'Review feat/x', { model: 'claude-sonnet-5' }), 'READY')
+  Object.assign(w.repos['/w/x'] as Repo, { commits: { c1: {} }, since: { c1: [['src/a.ts', 30]] } })
+  w.session = 's2'
+  expect((await commit($, w, 'c2')).context?.[0]).toContain('no review strong enough for that yet')
 })
 
 test('a simplifying session is recorded when its turn is over', async ($, on) => {
   const w = world(on, { ...app(), '/w/x': repo({ git: APP, diff: [['src/a.ts', 401]] }) }, APP_OURS)
   await start($)
   await begin($, 'Simplify feat/x')
+  await stop($, { last_assistant_message: 'What shall I simplify on feat/x?' })
+  expect(await other($, w), 'it has done nothing').toContain('no simplify pass yet')
+  await begin($, 'Simplify feat/x')
   await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })
   await stop($, { last_assistant_message: 'feat/x is simpler now.' })
   expect(await other($, w)).toContain('no review yet')
 })
 
-for (const [title, source, why] of [[undefined, 'startup', 'without a name'], ['Review of feat/x', 'resume', 'titled later'], ['Fix the review of feat/x', 'startup', 'a builder'], ['Review feat/x', 'clear', 'another conversation in it']] as const) {
+for (const [title, source, why] of [[undefined, 'startup', 'without a name'], ['Review of feat/x', 'resume', 'titled later'], ['Fix the review of feat/x', 'startup', 'a builder'], ['Please do it. Audit feat/x', 'startup', 'a title that only mentions it'], ['Review feat/x', 'clear', 'another conversation in it']] as const) {
   test(`a chat is no review by accident: ${why}`, async ($, on) => {
     const w = world(on, app(), APP_OURS)
     await start($)

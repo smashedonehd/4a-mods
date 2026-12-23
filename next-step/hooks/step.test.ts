@@ -62,11 +62,13 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
 
 test('small fixes after Sonnet’s READY that take the branch over 50 lines need no Opus; anything more does', () => {
   const good = [review({ model: 'claude-sonnet-5', commit: 'h1' })]
-  expect(due(facts({ lines: 55, changed: ['a.ts'], changedLines: 10 }), good)).toBe('ship')
-  expect(due(facts({ lines: 55, changed: ['a.ts'], changedLines: 4 }), good), 'it was over the line before').toBe('review')
-  expect(due(facts({ lines: 101, changed: ['a.ts'], changedLines: 51 }), good)).toBe('review')
-  expect(due(facts({ lines: 55, changed: ['a.ts'], changedLines: 10, sensitive: ['x.sql'] }), good)).toBe('review')
-  expect(due(facts({ lines: 55, changed: ['a.ts'], changedLines: 10 }), [{ ...(good[0] as Check), verdict: 'NOT READY' }])).toBe('review')
+  const fixed = { lines: 55, linesThen: 45, changed: ['a.ts'], changedLines: 10 }
+  expect(due(facts(fixed), good)).toBe('ship')
+  expect(due(facts({ ...fixed, linesThen: 51 }), good), 'it was over the line before').toBe('review')
+  expect(due(facts({ ...fixed, linesThen: undefined }), good), 'nothing changed since').toBe('review')
+  expect(due(facts({ ...fixed, lines: 96, changedLines: 51 }), good)).toBe('review')
+  expect(due(facts({ ...fixed, sensitive: ['x.sql'] }), good)).toBe('review')
+  expect(due(facts(fixed), [{ ...(good[0] as Check), verdict: 'NOT READY' }])).toBe('review')
 })
 
 test('on a branch with sensitive files a review without a verdict does not count as passed', () => {

@@ -108,13 +108,15 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const code = files.filter(f => isCode(f.path, generated))
   facts.lines = code.reduce((n, f) => n + f.lines, 0)
   facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
-  const seen = (openReview(facts, checks) ?? lastReview(checks))?.commit
+  const open = openReview(facts, checks)
+  const seen = (open ?? lastReview(checks))?.commit
   if (seen && seen !== head) {
     const paths = new Set(files.map(f => f.path))
     const since = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, head, '--'])).filter(f => paths.has(f.path))
     const sinceCode = since.filter(f => isCode(f.path, generated))
     facts.changed = since.filter(f => sinceCode.includes(f) || isSensitive(f.path, generated)).map(f => f.path)
     facts.changedLines = sinceCode.reduce((n, f) => n + f.lines, 0)
+    if (!open) facts.linesThen = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', `${base}...${seen}`, '--'])).reduce((n, f) => n + (isCode(f.path, generated) ? f.lines : 0), 0)
   }
   return state
 }
@@ -185,7 +187,7 @@ const bySkill = async <T>($: EngineInterface, name: string, args: string, agentI
 const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise<void> => {
   const verdict = self.kind === 'review' ? verdictOf(report) : undefined
   // No verdict yet: still at it, or a chat with such a name. No command since the last record: it only talked
-  if ((self.kind === 'review' && !verdict) || (self.isRecorded && !self.work)) return
+  if ((self.kind === 'review' ? !verdict : !self.work) || (self.isRecorded && !self.work)) return
   const owner = await ownerOf($, report, await $.session.cwd(), self.work)
   if (!owner || (self.kind === 'review' && authors.has(` ${keyOf(owner)}`))) return
   // The branch may have moved during the look: its reflog knows the head at the start
@@ -272,8 +274,8 @@ export const register: Register = on => {
   })
 
   on('classic.SessionStart', ($, e, next) => {
-    // Only a name given at the start (`claude -n 'Review …'`): a chat gets its title later, whatever it mentions
-    const kind = e.source === 'startup' ? kindOf(e.session_title ?? '') : undefined
+    // Only a name given at the start (`claude -n 'Review …'`), by its first two words: the title of a chat may mention a review anywhere
+    const kind = e.source === 'startup' ? kindOf((e.session_title ?? '').split(/\s+/, 2).join(' ')) : undefined
     if (e.source !== 'compact') own = kind && { kind, work: '' }
     return next(e)
   })
