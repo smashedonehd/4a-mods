@@ -24,6 +24,7 @@ type Words = {
   subjects: Record<Subject, string>
   notKept: (error: string) => string
   reading: string
+  cut: string
   message: string
   send: string
   sent: (title: string) => string
@@ -50,6 +51,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     subjects: { cabin: 'Cabin', van: 'Van', sheet: 'Document', terminal: 'Terminal' },
     notKept: error => `Icon not saved: ${error}`,
     reading: 'Reading the transcript…',
+    cut: '⋯ part of the transcript left out',
     message: 'Message this agent',
     send: 'send',
     sent: title => `Sent to ${title}.`,
@@ -79,6 +81,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     subjects: { cabin: 'Chatka', van: 'Dodávka', sheet: 'Dokument', terminal: 'Terminál' },
     notKept: error => `Ikona se neuložila: ${error}`,
     reading: 'Čtu přepis…',
+    cut: '⋯ část přepisu vynechána',
     message: 'Napiš tomuto agentovi',
     send: 'odeslat',
     sent: title => `Odesláno: ${title}.`,

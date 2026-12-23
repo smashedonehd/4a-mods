@@ -288,6 +288,7 @@ test('pane: a long transcript draws its brief, then its newest rows', async ($, 
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ text: /^Paint the shed/ }), `brief drawn on ${surface}`).toBeDefined()
     expect(await ui.find({ text: /row 299 / }), `newest row drawn on ${surface}`).toBeDefined()
+    expect(await ui.find({ text: /^⋯ part of the transcript left out$/ }), `the gap named on ${surface}`).toBeDefined()
     await ui.unmount()
   }
   append(line('row 300'))
@@ -469,6 +470,18 @@ test('swap: a pick changes every worker of the project at once, and a new sessio
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await icons(again)).toEqual({ ...list, 'w-bus': iconSvg({ style: 'orbs', subject: 'terminal', ...share }) })
+})
+
+test('swap: two picks pressed at once are both kept', async ($, on) => {
+  const { clock, store } = world(on, [cli(W)], begun('/work/acorn-shop'))
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'swap' })
+  await ui.redraw()
+  await Promise.all([ui.press({ key: 'style-neon' }), ui.press({ key: 'subject-sheet' })])
+  expect(store.get('look/acorn-shop')).toEqual({ style: 'neon', subject: 'sheet' })
 })
 
 test('swap: a pick changes its own part of what the store holds now, and says when it is not saved', async ($, on) => {

@@ -32,7 +32,7 @@ const savvyAgents = { plugin: 'savvy-progress', key: 'agents' } as const
 const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 
 // The follower of the shown worker's transcript file; it starts over on a reload or another pick.
-type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[] }
+type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
 // Each worker's project, once its transcript told it; '' when its start names no folder
@@ -83,7 +83,13 @@ const loadLooks = async ($: EngineInterface): Promise<void> => {
     // A store that cannot be read: the picks known so far stay
   }
 }
-const pickLook = async ($: EngineInterface, project: string, part: Partial<Look>): Promise<void> => {
+// Each pick waits for the one before, or it would read the store without it
+let lastPick = Promise.resolve()
+const pickLook = ($: EngineInterface, project: string, part: Partial<Look>): Promise<void> => {
+  const pick = async () => savePick($, project, part)
+  return (lastPick = lastPick.then(pick, pick))
+}
+const savePick = async ($: EngineInterface, project: string, part: Partial<Look>): Promise<void> => {
   try {
     // Another chat may have changed the other part since this one read it
     const kept = await $.store.get(LOOK_KEY + project)
@@ -208,7 +214,10 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   let i = all.length
   for (let n = brief ? brief.text.length + 4 : 0; i > floor && (n += all[i - 1].text.length + 4) <= DRAW_MAX; ) i--
   f.rows = all.slice(i)
-  if (brief && !f.rows.includes(brief)) f.rows.unshift(brief)
+  if (brief && !f.rows.includes(brief)) {
+    f.rows.unshift(brief)
+    f.isCut = true
+  }
   await update($, rows, () => f.rows)
 }
 
@@ -422,8 +431,11 @@ export const register: Register = on => {
         {drawn.length === 0 && <Text dimColor>{s.reading}</Text>}
         {drawn.map((r, i) =>
           r.kind === 'prompt' ? (
-            <Box key={`r${i}`} borderStyle="round" paddingX={1}>
-              <Text wrap="wrap">{i === firstPrompt ? r.text : `▶ ${r.text}`}</Text>
+            <Box key={`r${i}`} flexDirection="column">
+              <Box borderStyle="round" paddingX={1}>
+                <Text wrap="wrap">{i === firstPrompt ? r.text : `▶ ${r.text}`}</Text>
+              </Box>
+              {i === firstPrompt && follow?.isCut && <Text dimColor>{s.cut}</Text>}
             </Box>
           ) : r.kind === 'text' ? (
             <Markdown key={`r${i}`} text={r.text} />
