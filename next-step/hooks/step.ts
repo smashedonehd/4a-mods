@@ -80,7 +80,7 @@ export const planKey = (f: Facts, checks: readonly Check[]): string =>
   JSON.stringify([plan(f, checks), needsHigh(f), f.sensitive])
 
 // Names come from the repository: quoted, on one line and short, so that none reads as an instruction
-const some = (paths: readonly string[]) =>
+const listed = (paths: readonly string[]) =>
   `files ${paths.slice(0, 3).map(p => JSON.stringify(p.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?').slice(0, 120))).join(', ')}` +
   (paths.length > 3 ? ` and ${paths.length - 3} more` : '')
 
@@ -95,7 +95,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'review':
       return (
         `one agent on ${needsHigh(f) ? 'Opus with high effort' : 'Sonnet'} reviews ${f.branch} ("review" in its description, the branch in its prompt)` +
-        `${f.sensitive.length ? `, security included for the ${some(f.sensitive)}` : ''}, and ends with READY or NOT READY`
+        `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}, and ends with READY or NOT READY`
       )
     case 'fix':
       return 'fix what the review found and commit; a re-review follows'
@@ -118,7 +118,7 @@ const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'fix':
       return 'the last review said NOT READY'
     case 'rereview':
-      return openReview(f, checks)?.verdict === 'NOT READY' ? 'the last verdict is still NOT READY' : `changed since the last review: ${some(f.changed)}`
+      return openReview(f, checks)?.verdict === 'NOT READY' ? 'the last verdict is still NOT READY' : `changed since the last review: ${listed(f.changed)}`
     default:
       return 'every check is done'
   }

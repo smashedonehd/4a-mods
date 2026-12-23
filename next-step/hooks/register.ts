@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, openReview, plan, planKey, planText, stepText, type Check, type Facts } from './step'
+import { due, openReview, planKey, planText, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -96,10 +96,10 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   if (!base) return { facts, checks, subject }
   facts.ahead = Number(await git($, repo, ['rev-list', '--count', `${base}..${head}`, '--']))
   if (due(facts, checks) === 'none') return { facts, checks, subject }
-  const from = (await git($, repo, ['merge-base', base, head])).trim()
+  const range = `${base}...${head}`
   const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
-  const files = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', from, head, '--']))
-  const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...diff, '-U0', from, head, '--']))
+  const files = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', range, '--']))
+  const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...diff, '-U0', range, '--']))
   const code = files.filter(f => isCode(f.path, generated))
   facts.lines = code.reduce((n, f) => n + f.lines, 0)
   facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
@@ -131,11 +131,14 @@ const localsOf = async ($: EngineInterface, repo: string): Promise<Local[]> => {
   })
 }
 
+/** The repository at hand, then those of the watched branches. */
+const reposNear = (place?: Branch) => [...(place ? [place.repo] : []), ...[...watched.values()].map(w => w.repo)]
+
 /** The branch a check is about: the one its prompt names, else the one of the folder it starts in. */
 const ownerOf = async ($: EngineInterface, text: string, cwd?: string): Promise<Branch | undefined> => {
   const here = await placeOf($, cwd ?? (await $.session.cwd()))
   const stored = (await $.store.keys()).map(k => k.slice(0, k.indexOf('\n')))
-  const repos = new Set([...(here ? [here.repo] : []), ...[...watched.values()].map(w => w.repo), ...stored])
+  const repos = new Set([...reposNear(here), ...stored])
   const locals = (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
   const named = namedIn(locals, text, here?.repo)
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
@@ -172,7 +175,7 @@ const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise
   const place = merge.dirs && (await placeOf($, cwd, merge.dirs))
   if (!place && !merge.repo) return undefined
   const pr = await viewPr($, merge.target, merge.repo, place?.top)
-  for (const repo of new Set([...(place ? [place.repo] : []), ...[...watched.values()].map(w => w.repo)])) {
+  for (const repo of new Set(reposNear(place))) {
     const owner = { repo, branch: pr.headRefName }
     // The commit tells two repositories with a branch of the same name apart
     const isHere = (await $.store.get(keyOf(owner))) && (await git($, repo, ['cat-file', '-e', `${pr.headRefOid}^{commit}`]).then(() => true, () => false))
@@ -193,7 +196,7 @@ const planNote = async ($: EngineInterface, owner: Watched): Promise<string | un
   const { facts, checks } = await stateOf($, owner)
   const key = await toldKey($, keyOf(owner))
   const now = planKey(facts, checks)
-  if (!plan(facts, checks).length || lastPlan.get(key) === now) return undefined
+  if (due(facts, checks) === 'none' || lastPlan.get(key) === now) return undefined
   lastPlan.set(key, now)
   return planText(facts, checks)
 }
@@ -288,7 +291,10 @@ export const register: Register = on => {
         if (e.agentId) {
           worked.set(e.agentId, key)
           authors.add(`${e.agentId} ${key}`)
-        } else notes.push(...[await planNote($, after)].filter(t => t !== undefined))
+        } else {
+          const note = await planNote($, after)
+          if (note) notes.push(note)
+        }
       }
     })
     return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
@@ -324,8 +330,8 @@ export const register: Register = on => {
       const { facts, checks } = await stateOf($, owner)
       const step = due(facts, checks)
       // Not asked for again while such a check runs
-      const kind = step === 'simplify' ? 'simplify' : 'review'
-      const isUnderWay = [...checkers.values()].some(c => c.isRunning && c.kind === kind && keyOf(c.owner) === keyOf(owner))
+      const asked = step === 'simplify' ? 'simplify' : 'review'
+      const isUnderWay = [...checkers.values()].some(c => c.isRunning && c.kind === asked && keyOf(c.owner) === keyOf(owner))
       return step === 'none' || isUnderWay ? undefined : stepText(facts, checks)
     })
     return line && r.consumed === undefined ? { ...r, text: `${r.text}\n\n${line}` } : r
@@ -336,12 +342,12 @@ export const register: Register = on => {
     if (r.block !== undefined || r.preventContinuation || e.agent_id || e.permission_mode === 'plan') return r
     if (e.background_tasks?.some(t => /agent|teammate|workflow/.test(t.type))) return r
     if (/\?[\s"'*_`)\]”“»]*$/.test(e.last_assistant_message ?? '')) return r
-    const lines = await attempt($, async () => {
+    const notes = await attempt($, async () => {
       // A worker started with `claude -p` draws nowhere; the desktop app, a program's child too, does
       if (!watched.size || !(await $.session.surfaces()).length) return []
       return Promise.all([...watched.values()].map(w => attempt($, () => stopNote($, w, e.stop_hook_active))))
     })
-    const told = lines?.filter(t => t !== undefined) ?? []
+    const told = notes?.filter(t => t !== undefined) ?? []
     if (!told.length) return r
     return {
       ...r,

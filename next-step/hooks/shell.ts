@@ -16,8 +16,7 @@ const bare = (words: readonly string[]) => {
   const at = words.findIndex(w => !BEFORE.test(w))
   return at < 0 ? [] : words.slice(at)
 }
-const known = (dir: string | undefined): dir is string => !!dir && !/^~|\$/.test(dir)
-const into = (dirs: Dirs, dir: string | undefined): Dirs => (dirs && known(dir) ? [...dirs, dir] : undefined)
+const into = (dirs: Dirs, dir: string | undefined): Dirs => (dirs && dir && !/^~|\$/.test(dir) ? [...dirs, dir] : undefined)
 
 const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
   const found: Command[] = []

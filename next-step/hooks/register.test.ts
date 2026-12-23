@@ -78,7 +78,6 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
     if (args[0] === 'log') return answer(`${r.head}\n${r.subject}\n`)
     if (args[0] === 'rev-list') return answer(`${r.ahead}\n`)
-    if (args[0] === 'merge-base') return answer('b0\n')
     if (args[0] === 'cat-file') return answer('', said.includes(r.head) ? 0 : 1)
     if (args[0] === 'status') return answer(r.isDirty ? ' M src/a.ts\n' : '')
     if (args.includes('--numstat')) return answer(r.diff.map(([p, n]) => `${n}\t0\t${p}\0`).join(''))
