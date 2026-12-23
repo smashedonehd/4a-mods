@@ -2763,7 +2763,7 @@ test('a replan of the same work brings no second start note, a new task does', a
   assert.deepEqual(await kinds(s), ['last'], 'the new task has its own last step')
 })
 
-test('a list begun after a finished one and a typed prompt is a new task, unless it says it goes on', async () => {
+test('a list begun after a finished one and a typed prompt answers a new request, whatever its scope says', async () => {
   const finished = async () => {
     const s = await boot(makeFs({}))
     await s.call(UP, { items: FOUR(), scope: 'first_task' })
@@ -2773,17 +2773,44 @@ test('a list begun after a finished one and a typed prompt is a new task, unless
     return s
   }
   const next = { items: items('One', 'Two', 'Three', 'Four') }
-  const a = await finished()
-  await a.prompt('ok, now the other one')
-  await a.call(UP, next)
-  assert.deepEqual(await kinds(a), ['start'])
-  const b = await finished()
-  await b.prompt('yes, go on')
-  await b.call(UP, { ...next, scope: 'continuation' })
-  assert.deepEqual(await kinds(b), [])
+  for (const scope of ['continuation', 'first_task', 'new_task', undefined])
+    for (const kind of ['composer', 'bridge']) {
+      const s = await finished()
+      await s.prompt('ok, now the other one', kind)
+      await s.call(UP, { ...next, ...(scope && { scope }) })
+      assert.deepEqual(await kinds(s), ['start'], `${scope} ${kind}`)
+      await s.call(UP, { done: [1, 2, 3], start: 4 })
+      assert.deepEqual(await kinds(s), ['last'], `${scope} ${kind}`)
+    }
   const c = await finished()
-  await c.call(UP, next)
+  await c.call(UP, { ...next, scope: 'continuation' })
   assert.deepEqual(await kinds(c), [], 'no prompt between: the same request')
+})
+
+test('a list whose last step waits for a background agent at the turn\'s end is not finished: the next request gets the last-step note only', async () => {
+  const waiting = async () => {
+    const s = await boot(makeFs({}))
+    await s.call(UP, { items: FOUR(), scope: 'first_task' })
+    await s.call(UP, { done: [1, 2, 3], start: 4 })
+    assert.deepEqual(await kinds(s), ['last'])
+    s.agents.push({ id: 'a1', status: 'running' })
+    await s.turnEnd()
+    return s
+  }
+  const next = { items: items('One', 'Two', 'Three', 'Four'), scope: 'continuation' }
+  const s = await waiting()
+  await s.prompt('and now the other one')
+  await s.call(UP, next)
+  assert.deepEqual(await kinds(s), [])
+  await s.call(UP, { done: [1, 2, 3], start: 4 })
+  assert.deepEqual(await kinds(s), ['last'])
+  // The turn end after the agent finished checks the step off: a finished list
+  const t = await waiting()
+  t.agents.length = 0
+  await t.turnEnd()
+  await t.prompt('and now the other one')
+  await t.call(UP, next)
+  assert.deepEqual(await kinds(t), ['start'])
 })
 
 test('the last-step note comes when the last open step starts, once', async () => {
@@ -2799,10 +2826,39 @@ test('the last-step note comes when the last open step starts, once', async () =
   assert.deepEqual(await kinds(s), [])
   await s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   assert.deepEqual(await kinds(s), [], 'nor at the end of the list')
-  await s.call(UP, { items: [...FOUR(), { content: 'Delta', status: 'pending' }], scope: 'continuation' })
-  await kinds(s)
-  await s.call(UP, { done: [1, 2, 3, 4], start: 5 })
-  assert.deepEqual(await kinds(s), [], 'nor for the same work made longer')
+})
+
+test('work added by a whole new list after the last-step note brings that note again, not the start note', async () => {
+  const atLast = async () => {
+    const s = await boot(makeFs({}))
+    await s.call(UP, { items: FOUR(), scope: 'first_task' })
+    await s.call(UP, { done: [1, 2, 3], start: 4 })
+    assert.deepEqual(await kinds(s), ['last'])
+    return s
+  }
+  const longer = (...open) => ({ items: [...FOUR().slice(0, 3).map((x) => ({ ...x, status: 'completed' })), ...open.map((content, k) => ({ content, status: k ? 'pending' : 'in_progress' }))], scope: 'continuation' })
+  const s = await atLast()
+  await s.prompt('One more thing before you finish: cover the empty file as well')
+  await s.call(UP, longer('Verify the fix', 'Delta'))
+  assert.deepEqual(await kinds(s), [], 'no start note')
+  await s.call(UP, { advance: true })
+  assert.deepEqual(await kinds(s), ['last'])
+  assert.deepEqual(await kinds(s), [])
+  // The last step only named anew: nothing was added
+  const r = await atLast()
+  await r.call(UP, longer('Verify the whole fix'))
+  assert.deepEqual(await kinds(r), [])
+
+  // Tasks added one by one are not a whole new list
+  const t = await boot(makeFs({}))
+  for (const id of ['1', '2', '3', '4']) await make(t, id)
+  for (const id of ['1', '2', '3', '4']) await mark(t, id, 'completed')
+  assert.deepEqual(await kinds(t), ['last'])
+  for (const id of ['5', '6']) await make(t, id)
+  assert.deepEqual(await kinds(t), [])
+  await mark(t, '5', 'completed')
+  await mark(t, '6', 'in_progress')
+  assert.deepEqual(await kinds(t), [])
 })
 
 test('the last step still pending is not started: no last-step note yet', async () => {

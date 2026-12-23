@@ -62,7 +62,7 @@ let removed = []
 // the plan was last ticked, and the finished task list the closing note last
 // went out for. For the row of a list with no plan: the list's intro, and
 // listGone: the list was finished at a typed prompt, so its row went. told: the
-// last note on the request this task got, 'start' or 'last' (requestNote).
+// last note this request got, 'start' or 'last' (requestNote).
 let ui = { hidden: false, off: false, tickedAt: 0, noted: '', intro: '', listGone: false, told: '' }
 // Not kept: the plan as last read (planView; false once the file could not be
 // read, so a draw does not read it again), the plans offered by "switch plan",
@@ -873,10 +873,14 @@ async function observe($, e, result) {
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = moved = true
   const listGone = ui.listGone && !changed
-  // Another task, by the signs the intro goes by, unless the list says it goes
-  // on: the notes on the request are due anew
-  const fresh = changed && (e.scope === 'new_task' || (ui.listGone && e.scope !== 'continuation'))
-  const told = fresh ? '' : ui.told
+  // Another request, by the signs the intro goes by: both notes on it are due
+  // anew. The scope alone cannot tell: the app has nearly every later list say
+  // continuation. Work added by a whole new list after the last-step note makes
+  // that one due again.
+  // shortcut: finished steps such a list repeats count as its own, until small follow-ups turn out to get notes
+  const fresh = changed && (e.scope === 'new_task' || ui.listGone)
+  const added = ui.told === 'last' && Array.isArray(e.items) && tasks.filter((x) => x.status !== 'completed').length > 1
+  const told = fresh ? '' : added ? 'start' : ui.told
   if (intro !== ui.intro || listGone !== ui.listGone || told !== ui.told) {
     ui = { ...ui, intro, listGone, told }
     await saveUi($)
@@ -994,10 +998,10 @@ const REQUEST_NOTES = {
 }
 
 // The notes on the request, with the batch that changed the list, each once per
-// task (observe tells a new one), or null. 'last' comes when the last open step
+// request (observe tells a new one), or null. 'last' comes when the last open step
 // starts, since the app checks it off only after the turn; a terminal list may
 // complete it without ever leaving it running alone, so its end counts too.
-// shortcut: a list extended after 'last' gets no second one, until extended work turns out to miss the request
+// shortcut: tasks added after 'last' by TaskCreate or TodoWrite bring no second one, until the terminal tells added work from tasks made one by one
 async function requestNote($) {
   if (!moved) return null
   moved = false
