@@ -1,5 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+import { iconSvg, STYLE_IDS, SUBJECTS } from './icons'
 
 const PANE = { plugin: 'cli-agents', component: 'Pane', requestId: 'cli-agents', props: { title: 'CLI agents', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
 const T0 = Date.parse('2026-12-19T10:00:00Z')
@@ -20,29 +23,48 @@ const base64 = (u: Uint8Array) => {
   return btoa(s)
 }
 
-// The engine beneath: savvy-progress's agents and cliView, the projects folder, sends
-function world(on: On, agents: unknown[], start = `${transcript}\n`, env: Record<string, string> = { USERPROFILE: 'C:\\Users\\me' }) {
+// The engine beneath: savvy-progress's agents and cliView, the projects folder, settings, the store, sends.
+// With `agents` null the state is the engine's own, which `savvy` below writes
+function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env: Record<string, string> = { USERPROFILE: 'C:\\Users\\me' }, stored: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: T0 })
   mock.env(on, env)
-  const state = new Map<string, { value: unknown; version: number }>([['savvy-progress/agents', { value: agents, version: 1 }]])
-  on('state.get', (_$, e) => ({ value: state.get(`${e.plugin}/${e.key}`) ?? { value: undefined, version: 0 } }) as never)
-  on('state.set', (_$, e) => {
-    const k = `${e.plugin}/${e.key}`
-    const version = (state.get(k)?.version ?? 0) + 1
-    state.set(k, { value: e.value, version })
-    return { value: { isSet: true, version } } as never
+  const store = new Map(Object.entries(stored))
+  on('store.keys', () => ({ value: [...store.keys()] }) as never)
+  on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
+  // Said outright, so no test reads the machine's locale
+  const settings: Record<string, unknown> = { language: 'english' }
+  on('store.set', (_$, e) => (settings.isDiskFull ? { deny: 'disk full' } : (store.set(e.key, e.value), { value: undefined })) as never)
+  on('settings.read', () => {
+    if (settings.isBroken) throw new Error('no settings')
+    return { value: settings } as never
   })
+  const state = new Map<string, { value: unknown; version: number }>([['savvy-progress/agents', { value: agents, version: 1 }]])
+  if (agents) {
+    on('state.get', (_$, e) => ({ value: state.get(`${e.plugin}/${e.key}`) ?? { value: undefined, version: 0 } }) as never)
+    on('state.set', (_$, e) => {
+      const k = `${e.plugin}/${e.key}`
+      const version = (state.get(k)?.version ?? 0) + 1
+      state.set(k, { value: e.value, version })
+      return { value: { isSet: true, version } } as never
+    })
+  }
   const calls: string[] = []
   on('fs.list', (_$, e) => (calls.push(`list ${JSON.stringify(e)}`), { value: [{ name: 'D--work', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }] }) as never)
-  on('fs.exists', (_$, e) => (calls.push(`exists ${e.path}`), { value: !file.isMissing && e.path.replace(/\\/g, '/') === FILE }) as never)
+  // The transcripts of workers other than W, by session id
+  const others = new Map<string, string>()
+  const idOf = (path: string) => path.replace(/^.*[\\/]|\.jsonl$/g, '')
+  on('fs.exists', (_$, e) => (calls.push(`exists ${e.path}`), { value: others.has(idOf(e.path)) || (!file.isMissing && e.path.replace(/\\/g, '/') === FILE) }) as never)
   // The worker's file as bytes: reads honour offset and length, as the engine's do
   const file = { bytes: new TextEncoder().encode(start), hold: undefined as Promise<void> | undefined, isMissing: false }
   on('fs.stat', () => (calls.push('stat'), { value: { size: file.bytes.length } }) as never)
   on('fs.read', async (_$, e) => {
     const from = e.offset ?? 0
-    calls.push(`read@${from}`)
+    // The look for the worker's folder asks for 64 KB, the follower for what the file holds
+    calls.push(e.length === 64 << 10 ? 'head' : `read@${from}`)
     if (file.hold) await file.hold
-    const part = file.bytes.slice(from, from + (e.length ?? file.bytes.length))
+    const other = others.get(idOf(e.path))
+    const bytes = other === undefined ? file.bytes : new TextEncoder().encode(other)
+    const part = bytes.slice(from, from + (e.length ?? bytes.length))
     return { value: e.as === 'bytes' ? { base64: base64(part) } : new TextDecoder().decode(part) } as never
   })
   const panes: string[] = []
@@ -53,6 +75,8 @@ function world(on: On, agents: unknown[], start = `${transcript}\n`, env: Record
   on('ui.panes', () => ({ value: panes.map(id => ({ id, isPlaced: true })) }) as never)
   on('command.register', () => ({ value: {} }) as never)
   on('session.start', () => ({ cwd: '.' }) as never)
+  const toasts: string[] = []
+  on('ui.toast', (_$, e) => (toasts.push(e.text), { value: undefined }) as never)
   const sends: unknown[] = []
   on('session.send', (_$, e) => {
     sends.push(e)
@@ -65,30 +89,56 @@ function world(on: On, agents: unknown[], start = `${transcript}\n`, env: Record
     next.set(more, file.bytes.length)
     file.bytes = next
   }
-  return { clock, state, panes, sends, calls, file, append }
+  // savvy-progress writing its agents anew
+  const write = (value: unknown[]) => state.set('savvy-progress/agents', { value, version: (state.get('savvy-progress/agents')?.version ?? 0) + 1 })
+  return { clock, state, panes, sends, toasts, calls, file, append, settings, others, store, write }
+}
+
+// Opens the pane and presses the worker's card, as the person does
+const openWorker = async ($: Engine): Promise<void> => {
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: `w-${W}` })
+  await ui.unmount()
 }
 
 test('pane: a worker from savvy-progress shows with its transcript, and a message reaches it', async ($, on) => {
   const { clock, sends, calls } = world(on, [run, { ...run, id: 'sub-1', description: 'A plain subagent' }])
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(2000)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Button', text: /Code Mode worker/ }), 'worker button').toBeDefined()
-    // A subagent is the app's own, not a CLI worker
-    expect(await ui.find({ type: 'Button', text: /plain subagent/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /^Code Mode worker$/ }), 'the title').toBeDefined()
     expect(await ui.find({ text: /List the folder/ }), calls.join(' | ')).toBeDefined()
     expect(calls.filter(c => c.startsWith('list')).length, 'the file is looked for once').toBe(1)
     expect(await ui.find({ type: 'Code' }), 'code row').toBeDefined()
     await ui.unmount()
   }
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // A subagent is the app's own, not a CLI worker
+  await ui.press({ key: 'back' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Button', text: /Code Mode worker/ }), 'worker card').toBeDefined()
+  expect(await ui.find({ text: /plain subagent/ })).toBeUndefined()
+  await ui.press({ key: `w-${W}` })
+  await ui.redraw()
   await ui.input({ key: 'message', text: 'Now count the files.' })
   expect(sends).toEqual([expect.objectContaining({ text: 'Now count the files.' })])
   await ui.unmount()
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await after.find({ text: /Sent to Code Mode worker/ }), 'sent note').toBeDefined()
+})
+
+test('pane: a list kept from 0.1.0 is made anew before it is drawn', async ($, on) => {
+  const { state, panes } = world(on, [run])
+  // What a reload finds: the pane open, its workers in the old version's shape
+  state.set('cli-agents/workers', { value: [{ id: W, title: 'Code Mode worker', model: 'claude-opus-5-5', status: 'running' }], version: 1 })
+  panes.push('cli-agents')
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: `w-${W}` }), 'the card').toBeDefined()
+  await ui.unmount()
 })
 
 test('pane: with no CLI worker it says how to start one', async ($, on) => {
@@ -110,6 +160,7 @@ test("savvy-progress's Transcript press opens the pane on that worker", async ($
   expect(state.get('cli-agents/selected')?.value).toBe(W)
 })
 
+const asked = (content: string) => `${JSON.stringify({ type: 'user', message: { content } })}\n`
 const line = (text: string) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`
 // The rows the pane draws, as its state holds them
 const drawn = (state: Map<string, { value: unknown }>) => ((state.get('cli-agents/rows')?.value ?? []) as { text: string }[]).map(r => r.text)
@@ -122,7 +173,7 @@ test('pane: a line the worker is still writing shows once, whole, when it is don
   const first = file.bytes
   file.bytes = new Uint8Array([...first, ...second.slice(0, cut)])
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(1000)
   expect(drawn(state)).toEqual(['První řádek.'])
   // A tick on the unfinished line waits for it
@@ -133,6 +184,10 @@ test('pane: a line the worker is still writing shows once, whole, when it is don
   expect(drawn(state)).toEqual(['První řádek.', 'Hotovo, žluťoučký kůň.'])
   // The next read starts at the byte after the first line, not at its character count
   expect(calls.filter(c => c.startsWith('read'))).toEqual(['read@0', `read@${first.length}`, `read@${first.length}`])
+  // A file that starts over takes its rows with it, before it has a whole line
+  file.bytes = second.slice(0, cut)
+  await clock.advance(1000)
+  expect(drawn(state)).toEqual([])
 })
 
 test('pane: ticks that come while a read is still out do not read the same bytes again', async ($, on) => {
@@ -140,7 +195,7 @@ test('pane: ticks that come while a read is still out do not read the same bytes
   let release = () => {}
   file.hold = new Promise<void>(r => (release = r))
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(3000)
   expect(calls.filter(c => c.startsWith('read')).length, calls.join(' | ')).toBe(1)
   file.hold = undefined
@@ -149,7 +204,7 @@ test('pane: ticks that come while a read is still out do not read the same bytes
   expect(drawn(state).filter(t => t === 'List the folder.').length).toBe(1)
 })
 
-// Stands in for savvy-progress: its Transcript press is a write of its own cliView
+// Stands in for savvy-progress: its Transcript press is a write of its own cliView, its list one of its agents
 const savvy = {
   name: 'savvy-progress',
   register(on: On) {
@@ -157,15 +212,35 @@ const savvy = {
       await $.state.set({ plugin: 'savvy-progress', key: 'cliView' }, { id: 'other', at: 0 } as never)
       return { text: 'pressed' }
     })
+    on('command.run', { command: 'write-agents' }, async ($, e) => {
+      await $.state.set({ plugin: 'savvy-progress', key: 'agents' }, JSON.parse(e.args) as never)
+      return { text: 'written' }
+    })
   },
 }
 
 test("savvy-progress's Transcript press opens the pane in its own dispatch", { plugins: [savvy] }, async ($, on) => {
-  const { panes, state } = world(on, [run, { ...run, id: 'cli:other', description: 'Other worker' }])
+  const { clock, panes, state } = world(on, [run, { ...run, id: 'cli:other', description: 'Other worker' }])
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
   await $.command.run({ command: 'press-transcript', args: '' } as never)
   expect(panes).toContain('cli-agents')
   expect(state.get('cli-agents/selected')?.value).toBe('other')
+  // The next tick still catches a press the hook does not see
+  state.set('savvy-progress/cliView', { value: { id: W, at: 1 }, version: 2 })
+  await clock.advance(1000)
+  expect(state.get('cli-agents/selected')?.value).toBe(W)
+})
+
+test('pane: a finished worker draws its transcript by itself after the press', { plugins: [savvy] }, async ($, on) => {
+  const { clock } = world(on, null)
+  await $.command.run({ command: 'write-agents', args: JSON.stringify([{ ...run, status: 'done' }]) } as never)
+  await openList($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: `w-${W}` })
+  // No redraw() here: only the state written may draw the pane again
+  await clock.advance(2000)
+  expect(await ui.find({ text: /Reading the transcript/ })).toBeUndefined()
+  expect(await ui.find({ text: /List the folder/ })).toBeDefined()
 })
 
 test('pane: a line over the read cap, cut inside a character, still lines up the next reads', async ($, on) => {
@@ -175,7 +250,7 @@ test('pane: a line over the read cap, cut inside a character, still lines up the
   const big = `${head}${'a'.repeat(READ_MAX - head.length - 1)}ž"}]}}\n`
   const { clock, state, calls, append } = world(on, [run], big + line('second'))
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(4000)
   // The big line, joined from its two reads, shows shortened
   expect(drawn(state)).toEqual([`${'a'.repeat(4000)} …`, 'second'])
@@ -190,7 +265,7 @@ test('pane: a transcript not there yet is looked for again after 10 s, not every
   const { clock, state, calls, file } = world(on, [run])
   file.isMissing = true
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(5000)
   const lists = () => calls.filter(c => c.startsWith('list')).length
   expect(lists()).toBe(1)
@@ -203,28 +278,47 @@ test('pane: a transcript not there yet is looked for again after 10 s, not every
   expect(drawn(state)).toContain('List the folder.')
 })
 
-test('pane: a long transcript draws its newest rows', async ($, on) => {
-  const many = Array.from({ length: 300 }, (_, i) => line(`row ${i} ${'y'.repeat(600)}`)).join('')
-  const { clock } = world(on, [run], many)
+test('pane: a transcript that just fits says nothing is left out', async ($, on) => {
+  const { clock, state } = world(on, [run], asked('Paint the shed.') + Array.from({ length: 1999 }, (_, i) => line(`row ${i}`)).join(''))
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
+  await clock.advance(1000)
+  expect(drawn(state).length).toBe(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ text: /left out$/ })).toBeUndefined()
+})
+
+test('pane: a long transcript draws its brief, then its newest rows', async ($, on) => {
+  const many = Array.from({ length: 300 }, (_, i) => line(`row ${i} ${'y'.repeat(600)}`)).join('')
+  const { clock, state, append } = world(on, [run], asked(`Paint the shed. ${'z'.repeat(20_000)}`) + many)
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await openWorker($)
   await clock.advance(1000)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ text: /^Paint the shed/ }), `brief drawn on ${surface}`).toBeDefined()
     expect(await ui.find({ text: /row 299 / }), `newest row drawn on ${surface}`).toBeDefined()
+    expect(await ui.find({ text: /^⋯ part of the transcript left out$/ }), `the gap named on ${surface}`).toBeDefined()
     await ui.unmount()
   }
+  append(line('row 300'))
+  await clock.advance(1000)
+  const all = drawn(state)
+  expect([all[0]?.slice(0, 15), all.at(-1)], 'after a later read too').toEqual(['Paint the shed.', 'row 300'])
+  expect(all.filter(t => t.startsWith('Paint')).length).toBe(1)
+  expect(all.join('    ').length).toBeLessThan(80_000)
 })
 
 test('pane: thousands of short tool calls still draw, newest row and message box included', async ($, on) => {
   const step = (i: number) =>
     `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `b${i}`, name: 'Bash', input: { command: 'sleep 30' } }] } })}\n` +
     `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `b${i}`, content: i === 3499 ? 'last ok' : 'ok' }] } })}\n`
-  const { clock, state } = world(on, [run], Array.from({ length: 3500 }, (_, i) => step(i)).join(''))
+  const { clock, state } = world(on, [run], asked('Paint the shed.') + Array.from({ length: 3500 }, (_, i) => step(i)).join(''))
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(1000)
   expect(drawn(state).length).toBe(2000)
+  expect(drawn(state)[0]).toBe('Paint the shed.')
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ text: /last ok/ }), `newest row on ${surface}`).toBeDefined()
@@ -239,7 +333,7 @@ test('pane: bytes that are not UTF-8 in an over-cap line are read past, not over
   const tail = new TextEncoder().encode(`\n${line('after')}`)
   file.bytes = new Uint8Array([...new Uint8Array(READ_MAX + 10).fill(0xff), ...tail])
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(4000)
   expect(drawn(state)).toEqual(['after'])
   expect(calls.filter(c => c === 'read@0').length).toBe(1)
@@ -258,13 +352,285 @@ test("a Transcript press opens the pane once; later ticks leave it as the person
   // A later tick does not show the worker again, which would wipe the note
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await after.find({ text: /Sent to Other worker/ })).toBeDefined()
+  await after.press({ key: 'back' })
+  await after.redraw()
+  await after.press({ key: `w-${W}` })
+  await after.redraw()
+  expect(await after.find({ type: 'Input' })).toBeDefined()
+  expect(await after.find({ text: /Sent to/ }), 'the note is not the next worker\'s').toBeUndefined()
 })
 
 test('pane: CLAUDE_CONFIG_DIR is where the transcripts are looked for', async ($, on) => {
   const { clock, calls, state } = world(on, [run], undefined, { USERPROFILE: 'C:\\Users\\other', CLAUDE_CONFIG_DIR: 'C:\\Users\\me\\.claude\\' })
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
-  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await openWorker($)
   await clock.advance(2000)
   expect(calls.find(c => c.startsWith('list'))?.replace(/\\+/g, '/'), 'the projects folder under it').toContain('C:/Users/me/.claude/projects')
   expect(drawn(state)).toContain('List the folder.')
+})
+
+const START = { cwd: '.', surface: 'desktop', isInteractive: true } as never
+const cli = (id: string, more: object = {}) => ({ ...run, id: `cli:${id}`, description: `Worker ${id}`, ...more })
+const begun = (cwd: string) => `${JSON.stringify({ type: 'user', cwd, message: { content: 'Go.' } })}\n`
+const openList = async ($: Engine) => {
+  await $.session.start(START)
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+}
+// The icon each card draws, by worker
+const icons = async (ui: { findAll: (q: { type: string }) => Promise<{ key: string | undefined; children: unknown[] }[]> }) => {
+  const source = (node: unknown): string => {
+    const { type, props, children = [] } = (node ?? {}) as { type?: string; props?: { source?: string }; children?: unknown[] }
+    return type === 'Svg' ? (props?.source ?? '') : children.map(source).join('')
+  }
+  return Object.fromEntries((await ui.findAll({ type: 'Button' })).map(b => [b.key, b.children.map(source).join('')]))
+}
+
+test('pane: the list opens a worker and comes back, the terminal without icons', async ($, on) => {
+  const { clock } = world(on, [cli(W, { stepNote: 'Counting the files', stepDone: 2, stepTotal: 5 })], begun('/work/acorn-shop'))
+  await openList($)
+  await clock.advance(1000)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const card = await ui.find({ key: `w-${W}` })
+    for (const text of [`Worker ${W}`, 'Counting the files', 'acorn-shop · 2 of 5']) expect(card?.text, surface).toContain(text)
+    expect(card?.props.label).toBe(`Worker ${W}: Working, Counting the files, acorn-shop, 2 of 5`)
+    expect(card?.text.includes('●'), 'the glyph stands in for the icon').toBe(surface === 'terminal')
+    expect((await ui.findAll({ type: 'Svg' })).length, surface).toBe(surface === 'desktop' ? 1 : 0)
+    expect(await ui.find({ type: 'Input' })).toBeUndefined()
+    await ui.press({ key: `w-${W}` })
+    await ui.redraw()
+    expect(await ui.find({ type: 'Input' }), surface).toBeDefined()
+    expect(await ui.find({ text: /^acorn-shop · claude-opus-5-5 · Working$/ }), surface).toBeDefined()
+    // No plan in this transcript: the steps as text
+    expect(await ui.find({ text: /^Counting the files · 2 of 5$/ }), surface).toBeDefined()
+    expect(await ui.find({ key: `w-${W}` })).toBeUndefined()
+    await ui.press({ key: 'back' })
+    await ui.redraw()
+    expect(await ui.find({ type: 'Input' })).toBeUndefined()
+    expect(await ui.find({ key: `w-${W}` }), surface).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('pane: the heading counts the workers by state; running first, then quiet, then finished', async ($, on) => {
+  const { settings, write } = world(on, [
+    cli('old', { stepNote: 'Sanding' }),
+    cli('late', { unresponsive: true, stepNote: 'Drying' }),
+    cli('ended', { status: 'done', stepDone: 1, stepTotal: 3 }),
+    cli('broken', { status: 'failed' }),
+    cli('new'),
+  ])
+  await openList($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['w-new', 'w-old', 'w-late', 'w-broken', 'w-ended'])
+  expect((await ui.findAll({ type: 'Text' }))[0]?.text).toBe('2 working, 1 asleep, 1 done, 1 failed')
+  const said = async () => (await ui.findAll({ type: 'Button' })).map(b => b.text)
+  // The note is what a running worker does; a quiet one is said to be asleep
+  expect(await said()).toEqual([expect.stringContaining('Working'), expect.stringContaining('Sanding'), expect.stringContaining('Asleep'), expect.stringContaining('Failed'), expect.stringMatching(/Done\s*3 of 3/)])
+  settings.language = 'čeština'
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' }))[0]?.text).toBe('2 pracují, 1 spí, 1 má hotovo, 1 skončil chybou')
+  write([cli('ended', { status: 'done' })])
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' }))[0]?.text).toBe('1 má hotovo')
+  // Settings that cannot be read: the locale decides, and the pane still draws
+  settings.isBroken = true
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' }))[0]?.text).toMatch(/^1 (má hotovo|done)$/)
+})
+
+test('swap: a pick changes every worker of the project at once, and a new session still has it', async ($, on) => {
+  const { clock, state, calls, others, store } = world(on, [cli('bus'), cli('twin'), cli(W)], begun('/work/acorn-shop'), undefined, { 'look/night-bus': { style: 'neon', subject: 'van' } })
+  others.set('twin', begun('C:\\work\\acorn-shop\\.claude\\worktrees\\new-door'))
+  others.set('bus', begun('/work/night-bus'))
+  const share = { state: 'run', from: 0.5, to: 0.5 } as const
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+  expect(calls.filter(c => c.startsWith('list')).length, 'the others are found in the first one\'s folder').toBe(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const press = async (key: string) => (await ui.press({ key }), await ui.redraw())
+  expect(await ui.find({ key: 'style-neon' }), 'closed at first').toBeUndefined()
+  await press('swap')
+  const choices = (await ui.findAll({ type: 'Button' })).filter(b => /^(style|subject)-/.test(b.key ?? ''))
+  expect(choices.map(b => b.key)).toEqual([...STYLE_IDS.map(x => `style-${x}`), ...SUBJECTS.map(x => `subject-${x}`)])
+  expect(choices.filter(b => String(b.props.label).startsWith('✓ ')).length, 'one style and one subject are marked').toBe(2)
+  await press('style-blocks')
+  await press('subject-sheet')
+  expect((await ui.find({ key: 'style-blocks' }))?.text).toBe('✓ Building blocks')
+  expect((await ui.find({ key: 'subject-sheet' }))?.text).toBe('✓ Document')
+  await press('back')
+  const picked = iconSvg({ style: 'blocks', subject: 'sheet', ...share })
+  const list = { [`w-${W}`]: picked, 'w-twin': picked, 'w-bus': iconSvg({ style: 'neon', subject: 'van', ...share }) }
+  expect(await icons(ui)).toEqual(list)
+  await press('w-twin')
+  expect(await ui.find({ key: 'style-neon' }), 'closed again for the next worker').toBeUndefined()
+  await press('back')
+  await ui.unmount()
+
+  // Another chat, meanwhile, picks for its own project; then this one starts anew
+  expect([...store]).toEqual([['look/night-bus', { style: 'neon', subject: 'van' }], ['look/acorn-shop', { style: 'blocks', subject: 'sheet' }]])
+  store.set('look/night-bus', { style: 'signs', subject: 'cabin' })
+  for (const key of [...state.keys()]) if (key.startsWith('cli-agents/')) state.delete(key)
+  await $.session.start(START)
+  expect(state.get('cli-agents/looks')?.value).toEqual({ 'acorn-shop': { style: 'blocks', subject: 'sheet' }, 'night-bus': { style: 'signs', subject: 'cabin' } })
+  // And a pick made while this chat runs shows when the pane opens
+  store.set('look/night-bus', { style: 'orbs', subject: 'terminal' })
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await icons(again)).toEqual({ ...list, 'w-bus': iconSvg({ style: 'orbs', subject: 'terminal', ...share }) })
+})
+
+test('swap: two picks pressed at once are both kept', async ($, on) => {
+  const { clock, store } = world(on, [cli(W)], begun('/work/acorn-shop'))
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'swap' })
+  await ui.redraw()
+  await Promise.all([ui.press({ key: 'style-neon' }), ui.press({ key: 'subject-sheet' })])
+  expect(store.get('look/acorn-shop')).toEqual({ style: 'neon', subject: 'sheet' })
+})
+
+test('swap: a pick changes its own part of what the store holds now, and says when it is not saved', async ($, on) => {
+  const { clock, settings, store, toasts } = world(on, [cli(W)], begun('/work/acorn-shop'))
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'swap' })
+  await ui.redraw()
+  // Another chat picks for the same project
+  store.set('look/acorn-shop', { style: 'neon', subject: 'van' })
+  await ui.press({ key: 'subject-sheet' })
+  expect(store.get('look/acorn-shop')).toEqual({ style: 'neon', subject: 'sheet' })
+  expect(toasts).toEqual([])
+  settings.isDiskFull = true
+  await ui.press({ key: 'style-signs' })
+  expect(toasts).toEqual([expect.stringMatching(/^Icon not saved: .*disk full/)])
+})
+
+test('swap: a stored value that is no known style and subject is passed over', async ($, on) => {
+  const { clock, state } = world(on, [cli(W)], begun('/work/constructor'), undefined, {
+    'look/a': 'neon',
+    'look/b': { style: 'orbs', subject: 'castle' },
+    'look/c': { subject: 'van' },
+    'look/d': null,
+    'look/night-bus': { style: 'neon', subject: 'van' },
+    other: { style: 'neon', subject: 'van' },
+  })
+  await openList($)
+  await clock.advance(1000)
+  expect(state.get('cli-agents/looks')?.value).toEqual({ 'night-bus': { style: 'neon', subject: 'van' } })
+  // A project named as something every object has takes the default too, light orbs
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(SUBJECTS.map(subject => iconSvg({ style: 'orbs', subject, state: 'run', from: 0.5, to: 0.5 }))).toContain((await icons(ui))[`w-${W}`])
+})
+
+test('icon: the same svg while no step is made, then a rise from the share before', async ($, on) => {
+  const { clock, state, write } = world(on, [cli(W, { stepDone: 2, stepTotal: 5 })], begun('/work/acorn-shop'))
+  await openList($)
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const draw = async () => (await ui.redraw(), (await icons(ui))[`w-${W}`])
+  const first = await draw()
+  const version = state.get('cli-agents/workers')?.version
+  const subject = SUBJECTS.find(x => first === iconSvg({ style: 'orbs', subject: x, state: 'run', from: 0.4, to: 0.4 }))!
+  expect(subject, 'at rest at its own share').toBeDefined()
+  // savvy-progress writes cost, tokens and time every second
+  const ticks = async (more: object) => {
+    for (let i = 1; i < 4; i++) {
+      write([cli(W, { ...more, costUsd: i, tokens: i * 100, steps: i })])
+      await clock.advance(1000)
+    }
+  }
+  await ticks({ stepDone: 2, stepTotal: 5 })
+  expect(await draw()).toBe(first)
+  expect(state.get('cli-agents/workers')?.version, 'nothing to redraw for').toBe(version)
+  await ticks({ stepDone: 3, stepTotal: 5 })
+  expect(await draw(), 'still from the share before, ticks later').toBe(iconSvg({ style: 'orbs', subject, state: 'run', from: 0.4, to: 0.6 }))
+  await ticks({ stepDone: 3, stepTotal: 5, status: 'done' })
+  expect(await draw()).toBe(iconSvg({ style: 'orbs', subject, state: 'done', from: 0.6, to: 1 }))
+})
+
+test("project: read once from a transcript's start, and a file just begun is asked again after 10 s", async ($, on) => {
+  const { clock, calls, append, state } = world(on, [cli(W)], line('No folder yet.'))
+  const heads = () => calls.filter(c => c === 'head').length
+  const project = () => (state.get('cli-agents/workers')?.value as { project: string }[])[0]?.project
+  await openList($)
+  await clock.advance(5000)
+  expect([heads(), project()]).toEqual([1, ''])
+  // An icon is a project's: none to swap yet
+  await openWorker($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'swap' })).toBeUndefined()
+  append(begun('C:\\work\\acorn-shop\\.claude\\worktrees\\new-door'))
+  await clock.advance(3000)
+  expect(heads(), 'not before 10 s').toBe(1)
+  await clock.advance(20_000)
+  expect([heads(), project()]).toEqual([2, 'acorn-shop'])
+  await ui.redraw()
+  expect(await ui.find({ key: 'swap' })).toBeDefined()
+})
+
+test('project: 64 KB that name no folder are not read again', async ($, on) => {
+  const { clock, calls } = world(on, [cli(W)], line('x'.repeat(70_000)))
+  await openList($)
+  await clock.advance(30_000)
+  expect(calls.filter(c => c === 'head').length).toBe(1)
+})
+
+test("detail: the worker's plan stands beside the icon, told apart by more than colour", async ($, on) => {
+  const call = (input: unknown) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
+  const items = ['Sand', 'Paint', 'Dry'].map((content, i) => ({ content, status: i ? 'pending' : 'in_progress' }))
+  const { clock, append, file, write } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], call({ items }) + call({ items: 'x' }))
+  await $.session.start(START)
+  await openWorker($)
+  await clock.advance(1000)
+  const steps = async (surface: 'desktop' | 'terminal') => {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    await ui.unmount()
+    return texts.filter(t => /Sand|Paint|Dry/.test(t))
+  }
+  expect(await steps('desktop')).toEqual(['▸ Sand', '○ Paint', '○ Dry'])
+  append(call({ advance: true }))
+  await clock.advance(1000)
+  for (const surface of ['desktop', 'terminal'] as const) expect(await steps(surface), surface).toEqual(['✓ Sand', '▸ Paint', '○ Dry'])
+  // A transcript that starts over takes its plan with it
+  file.bytes = new TextEncoder().encode(line('Anew.'))
+  await clock.advance(1000)
+  expect(await steps('desktop')).toEqual(['Painting · 1 of 3'])
+  // A worker ends with a step still in progress; the app checks it off
+  append(call({ items }))
+  write([cli(W, { status: 'done' })])
+  await clock.advance(1000)
+  expect(await steps('desktop')).toEqual(['✓ Sand', '✓ Paint', '✓ Dry'])
+})
+
+test('pane: a worker savvy-progress no longer lists gives way to the list', async ($, on) => {
+  const { clock, write } = world(on, [cli(W), cli('other')])
+  await $.session.start(START)
+  await openWorker($)
+  write([cli('other')])
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(await ui.find({ key: 'w-other' })).toBeDefined()
+})
+
+test('pane: twenty workers draw whole, icons included, and a long title is cut before an emoji', async ($, on) => {
+  const { write } = world(on, Array.from({ length: 20 }, (_, i) => cli(`n${i}`, { stepNote: `Note ${i}.` })))
+  await openList($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.findAll({ type: 'Svg' })).length).toBe(20)
+  // The oldest is the last drawn
+  expect((await ui.findAll({ type: 'Button' })).at(-1)?.text).toContain('Note 0.')
+  const long = `${'x'.repeat(119)}😀 and on`
+  write([cli(W, { description: long, stepNote: long })])
+  await $.command.run({ command: 'cli-agents', args: '' } as never)
+  await ui.redraw()
+  expect((await ui.find({ key: `w-${W}` }))?.props.label).toBe(`${'x'.repeat(119)} …: Working, ${'x'.repeat(119)} …`)
 })

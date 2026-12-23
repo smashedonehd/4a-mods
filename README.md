@@ -10,7 +10,7 @@ Claude Code mods by 4AM. Mods are plugins that run inside Claude Code: they can 
 | [Plan Keeper](#plan-keeper) | `/plan-keeper` | Writes a plan from a task list of three or more steps, ticks a plan file's checkbox items once the task-list step of the same text is done, shows the plan's progress above the prompt and in a pane, tells Claude when a task list ends with plan items open, and has it hold longer work against your request |
 | [Savvy Progress](#savvy-progress) | `/agents-info` | A live panel of every subagent: model, effort, progress, context, estimated cost and time. By johnnyvizz |
 | [Filetree](#filetree) | `/filetree` | An IDE-style file tree pane: the files Claude reads, writes and commits, with git status, diffs, search, previews and guarded paths. By Kurt Buhler |
-| [CLI Agents](#cli-agents) | `/cli-agents` | Shows a terminal `claude` worker (Code Mode included) like a subagent: its transcript in a pane and a box to message it. Needs Savvy Progress |
+| [CLI Agents](#cli-agents) | `/cli-agents` | Lists the chat's terminal `claude` workers (Code Mode included) with an animated icon per project, and shows each like a subagent: its plan, its transcript and a box to message it. Needs Savvy Progress |
 | [Connector Trim](#connector-trim) | `/connector-trim` | Shortens big JSON results of MCP connectors by code before Claude reads them and saves the full result to a file; redacts nothing, and calls a helper model only if you turn it on |
 | [Next Step](#next-step) | none | Tells Claude which check is due on a branch: simplify, review (and on which model), fixes, re-review or shipping it, worked out from the diff and from the checks that really ran; and to name the model of each subagent by the kind of work |
 
@@ -131,7 +131,8 @@ By [Kurt Buhler](https://github.com/data-goblin), MIT, copied from [data-goblin/
 
 Code Mode runs only in an interactive `claude` in a terminal, never in the Desktop app or a subagent. CLI Agents shows such a terminal session, started as a worker of the chat, the way the chat shows a subagent. Details in [cli-agents/README.md](cli-agents/README.md).
 
-- **Pane** (`/cli-agents`): the chat's CLI workers, with Savvy Progress 1.16.0 or later also the sessions it started in the Desktop app, and the shown one's transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
+- **Pane** (`/cli-agents`): the chat's CLI workers as cards, with Savvy Progress 1.16.0 or later also the sessions it started in the Desktop app. Press one for its plan and transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
+- **Icons** (0.2.0): each project has an animated icon that fills with its workers' steps and shows whether they work, sleep, are done or failed. Four styles and four subjects to choose from; the terminal draws none.
 - **Message this agent:** a box under the transcript sends the worker a message, as SendMessage does.
 - **From Savvy Progress:** each CLI row in its panel has a `Transcript ›` button that opens the pane on that worker. Needs Savvy Progress 1.9.0 or later.
 - Not a real Background tasks row: the Desktop app draws those only for its own subagents. A terminal worker is started with `SAVVY_PROGRESS_PARENT` set to the chat's id; a session started with `start_session` needs nothing.
