@@ -94,7 +94,7 @@ function transcript(file, cut) {
         s.answered.add(b.tool_use_id)
         const use = s.uses.get(b.tool_use_id)
         const out = textOf(b.content)
-        if (use?.name === 'TaskStop') s.told.set(use.input.task_id, at)
+        if (use?.name === 'TaskStop') s.told.set(use.input.task_id ?? '', at)
         const task = out.match(/(?:in background with ID: |to the background \(ID: |backgrounded by user with ID: |^Monitor started \(task )([\w-]+)/)?.[1]
         if (use && task) Object.assign(use, { task, output: out.match(/written to: (.+?\.output)\b/)?.[1] ?? '' })
         if (use?.name !== 'Workflow') continue
