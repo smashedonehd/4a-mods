@@ -141,6 +141,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('classic.Stop', () => w.beneath as never)
   on('classic.SessionStart', () => ({}) as never)
   on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text }) as never)
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
   return w
 }
@@ -757,6 +758,7 @@ test('a subagent with no model gets Opus only below a chat on a dearer family', 
 
 /** This process is a session of its own, started with `claude -n`. */
 const begin = ($: Engine, session_title?: string, source = 'startup') => $.classic.SessionStart({ source, session_title } as never)
+const ask = ($: Engine, text: string, kind = 'composer') => $.prompt.submit({ text, wait: false, origin: { kind } } as never)
 const turn = ($: Engine) => $.turn.start({ text: 'x', turnId: 't' } as never)
 /** What another chat on feat/x is told at the end of its turn. */
 const other = async ($: Engine, w: World) => {
@@ -782,7 +784,59 @@ test('a review by a session of its own is recorded, from the main checkout and h
   expect(await other($, w)).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
 })
 
-test('the branch of such a session: from its commands when the report names none, else its folder', async ($, on) => {
+/** One look of a reviewing session: its name, its prompts, its commands, what it says; then what another chat is told. */
+const look = async ($: Engine, w: World, name: string, prompts: string[], commands: string[], said = 'READY') => {
+  await begin($, name)
+  for (const p of prompts) await ask($, p)
+  for (const c of commands) await sh($, c)
+  await stop($, { last_assistant_message: said })
+  w.session = 's9'
+  await begin($, undefined, 'resume')
+  await edit($)
+  await edit($, '/w/y/a.ts')
+  return (await stop($)) ?? ''
+}
+const DONE_X = `feat/x (100 code lines against origin/dev): ${DONE}`
+const DONE_Y = `feat/y (100 code lines against origin/dev): ${DONE}`
+const looks: [why: string, name: string, prompts: string[], commands: string[], said: string, done: string[]][] = [
+  ['the name, though the report mentions another', 'Review feat/x', ['Do it.'], ['git diff origin/dev...feat/x'], 'The helper is on feat/y too, merge that first. READY', [DONE_X]],
+  ['the prompt', 'Review it', ['Review feat/x.'], ['git log feat/y'], 'READY', [DONE_X]],
+  ['the commands', 'Review it', ['Read /tmp/brief.md.'], ['git diff origin/dev...feat/x'], 'READY', [DONE_X]],
+  ['the folder', 'Review it', [], ['git diff origin/dev...HEAD'], 'READY', [DONE_Y]],
+  ['two in the commands: none, not the folder’s', 'Review it', [], ['git diff feat/x', 'git diff feat/y'], 'READY', []],
+  ['the name and the prompt differ: none', 'Review feat/x', ['Review feat/y.'], ['git diff origin/dev...feat/x'], 'READY', []],
+  ['nothing was run: none', 'Review feat/x', ['Do it.'], [], 'READY', []],
+]
+for (const [why, name, prompts, commands, said, done] of looks) {
+  test(`the branch of a reviewing session: ${why}`, async ($, on) => {
+    const w = world(on, app(), APP_OURS)
+    w.cwd = '/w/y'
+    await start($)
+    const text = await look($, w, name, prompts, commands, said)
+    for (const d of [DONE_X, DONE_Y]) expect(text.includes(d), d).toBe(done.includes(d))
+  })
+}
+
+test('what a helper of a reviewing session reports does not say which branch it is about', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await begin($, 'Review feat/x')
+  await ask($, 'feat/y has the same helper.', 'task-notification')
+  await sh($, 'git diff origin/dev...feat/x')
+  await stop($, { last_assistant_message: 'READY' })
+  expect(await other($, w)).toContain(DONE_X)
+})
+
+test('a record survives other sessions that write at the same time', async ($, on) => {
+  let lost = 4
+  on('store.set', { key: `${APP}\nfeat/x` }, (_$, e, next) => (lost-- > 0 ? ({ value: { isSet: false, version: 1 } } as never) : next(e)))
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await checksOf($, w, 'READY')
+  expect(await other($, w)).toContain(DONE_X)
+})
+
+test('the branch of such a session: kept when it is compacted; in its own folder when nothing names one', async ($, on) => {
   const w = world(on, app(), APP_OURS)
   await start($)
   await begin($, 'Review feat/x')
@@ -793,6 +847,7 @@ test('the branch of such a session: from its commands when the report names none
   await begin($, 'Re-review it')
   w.session = 's8'
   w.cwd = '/w/y'
+  await sh($, 'git diff origin/dev...HEAD')
   await stop($, { last_assistant_message: 'NOT READY' })
   await edit($, '/w/y/a.ts')
   await begin($, undefined, 'resume')
@@ -814,6 +869,10 @@ test('a reviewing session: no verdict is no review, and a later look replaces th
   await turn($)
   await stop($, { last_assistant_message: 'feat/x: NOT READY' })
   expect(kept.map(c => [c.verdict, c.commit, c.model, c.session])).toEqual([['NOT READY', 'c1', 'claude-opus-5-6', 's1']])
+  await turn($)
+  await sh($, 'cat > report.md')
+  await stop($, { last_assistant_message: 'feat/x is READY once the two findings are fixed.' })
+  expect(kept.map(c => c.verdict), 'on the commit it refused').toEqual(['NOT READY'])
   Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', since: { c1: ['src/a.ts'] } })
   await turn($)
   await stop($, { last_assistant_message: 'As said, feat/x is READY once that is fixed.' })
@@ -910,8 +969,12 @@ test('a simplifying session is recorded when its turn is over', async ($, on) =>
   const w = world(on, { ...app(), '/w/x': repo({ git: APP, diff: [['src/a.ts', 401]] }) }, APP_OURS)
   await start($)
   await begin($, 'Simplify feat/x')
-  await stop($, { last_assistant_message: 'What shall I simplify on feat/x?' })
+  await stop($, { last_assistant_message: 'feat/x is simple.' })
   expect(await other($, w), 'it has done nothing').toContain('no simplify pass yet')
+  await begin($, 'Simplify feat/x')
+  await sh($, 'git diff --stat origin/dev...feat/x')
+  await stop($, { last_assistant_message: 'Shall I merge the two helpers?' })
+  expect(await other($, w), 'it asked').toContain('no simplify pass yet')
   await begin($, 'Simplify feat/x')
   await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })
   await stop($, { last_assistant_message: 'feat/x is simpler now.' })

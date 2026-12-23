@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
+import { kindOf, namedIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat, type Changed } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, lastReview, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
@@ -12,10 +12,11 @@ type Held = { checks: Check[]; merged?: string; at: number; /** A chat here edit
 type Checker = { kind: Check['kind']; model: string; commit: string; owner: Branch; isRunning: boolean }
 
 /** This session itself, when it was started as a check. */
-type Own = { kind: Check['kind']; /** When the look that is under way began */ begun?: number; /** Its shell commands and its helpers' since the last record */ work: string; isRecorded?: true }
+type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When the look that is under way began */ begun?: number; /** Its shell commands and its helpers' since the last verdict */ work: string }
 
 const RUN_MS = 10_000
 const KEEP_MS = 30 * 24 * 3_600_000
+const QUESTION = /\?[\s"'*_`)\]”“»]*$/
 
 // The branches this session worked on, by keyOf
 const watched = new Map<string, Watched>()
@@ -159,7 +160,7 @@ const ownerOf = async ($: EngineInterface, text: string, folder: string | undefi
   const repos = new Set([...reposNear(here), ...stored])
   const locals = (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
   const inText = namedIn(locals, text, here?.repo)
-  const named = inText ?? namedIn(locals, work, here?.repo) ?? inText
+  const named = inText === undefined ? namedIn(locals, work, here?.repo) : inText
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   // A branch that is only reviewed here is somebody else's to finish
   if (owner?.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) watched.set(keyOf(owner), { repo: owner.repo, branch: owner.branch, top: owner.top })
@@ -192,17 +193,23 @@ const bySkill = async <T>($: EngineInterface, name: string, args: string, agentI
 /** Records this session as the check it was started as; again after a later look, in place of the first record. */
 const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise<void> => {
   const verdict = self.kind === 'review' ? verdictOf(report) : undefined
-  // No verdict yet: still at it, or a chat with such a name. No command since the last record: it only talked
-  if ((self.kind === 'review' ? !verdict : !self.work) || (self.isRecorded && !self.work)) return
-  const owner = await ownerOf($, report, await $.session.cwd(), self.work)
+  // No command: it only talked. No verdict, or a simplify pass that ends with a question: still at it, or a chat with such a name
+  if (!self.work || (self.kind === 'review' ? !verdict : QUESTION.test(report))) return
+  // Its report does not say which branch it is about: that may mention others
+  const owner = await ownerOf($, self.asked, await $.session.cwd(), self.work)
   if (!owner || (self.kind === 'review' && authors.has(` ${keyOf(owner)}`))) return
   // The branch may have moved during the look: its reflog knows the head at the start
   const at = new Date(self.begun ?? (await $.clock.now())).toISOString()
   const seen = (await git($, owner.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${owner.branch}@{${at}}`]).catch(() => '')).trim()
   const session = await $.session.id()
   const check: Check = { kind: self.kind, session, model: await $.session.model(), commit: seen || (await headOf($, owner)), verdict }
-  await keep($, keyOf(owner), held => void (held.checks = [...held.checks.filter(c => c.session !== session), check]))
-  Object.assign(self, { work: '', isRecorded: true })
+  await keep($, keyOf(owner), held => {
+    const before = held.checks.find(c => c.session === session)
+    // On the commit it refused, "READY once that is fixed" is no READY
+    if (before?.verdict === 'NOT READY' && verdict === 'READY' && before.commit === check.commit) return
+    held.checks = [...held.checks.filter(c => c !== before), check]
+  })
+  self.work = ''
 }
 
 type Pr = { number: number; headRefName: string; headRefOid: string; state: string }
@@ -280,9 +287,16 @@ export const register: Register = on => {
   })
 
   on('classic.SessionStart', ($, e, next) => {
-    // Only a name given at the start (`claude -n 'Review …'`), by its first two words: the title of a chat may mention a review anywhere
-    const kind = e.source === 'startup' ? kindOf((e.session_title ?? '').split(/\s+/, 2).join(' ')) : undefined
-    if (e.source !== 'compact') own = kind && { kind, work: '' }
+    // Only a name given at the start (`claude -n 'Review …'`): a chat gets its title later
+    const name = e.session_title ?? ''
+    const kind = e.source === 'startup' ? sessionKind(name) : undefined
+    if (e.source !== 'compact') own = kind && { kind, asked: name, work: '' }
+    return next(e)
+  })
+
+  on('prompt.submit', ($, e, next) => {
+    // A helper's report comes as a prompt too, and asks for nothing
+    if (own && e.origin.kind !== 'task-notification') own.asked += `\n${e.text}`
     return next(e)
   })
 
@@ -415,7 +429,7 @@ export const register: Register = on => {
       return r
     }
     if (e.permission_mode === 'plan') return r
-    if (/\?[\s"'*_`)\]”“»]*$/.test(e.last_assistant_message ?? '')) return r
+    if (QUESTION.test(e.last_assistant_message ?? '')) return r
     const notes = await attempt($, async () => {
       // A worker started with `claude -p` draws nowhere; the desktop app, a program's child too, does
       if (!watched.size || !(await $.session.surfaces()).length) return []
