@@ -1717,6 +1717,66 @@ test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is;
   assert.match(d2.text(genPath(d2)), new RegExp('\\n# ' + goal + '\\n'))
 })
 
+// What Claude Code puts around a prompt: here a reminder, and a call's lead-in
+const REMINDER = '<system-reminder>\nThe first line of text after this note came from a voice call: a word may be misheard.\n</system-reminder>\n'
+const spoken = (words) => `${REMINDER}\nSpoken on a voice call, by a caller who may not know of the latest messages above: ${words}`
+
+test('the goal prompt is what the person typed or said, without what Claude Code puts around it', async () => {
+  const goal = 'Fix the importer: it dies on a broken row'
+  for (const wrapped of [
+    spoken(goal),
+    `${goal}\n${REMINDER}`,
+    `<artifact-view-context artifact="a1">\nx\n</artifact-view-context>\n${REMINDER}${goal}`,
+  ]) {
+    const p = await planned([wrapped])
+    assert.equal(p.title, goal)
+    assert.match(p.text, new RegExp(`\\n\\nGoal: ${goal}\\n\\n- \\[ \\]`))
+  }
+  assert.match((await planned([`${spoken(goal)}\n${spoken('and add a test')}`])).text, new RegExp(`\\nGoal: ${goal} and add a test\\n`))
+  // Cut to its length only once the wrapper is off
+  const s = await boot(makeFs({}))
+  await s.prompt(spoken('z'.repeat(3000)))
+  assert.equal(s.state.get('goal').text, 'z'.repeat(2000))
+})
+
+test('a short reply or a slash command is one inside a wrapper too, and a wrapper alone is no prompt', async () => {
+  const goal = 'Make the importer survive a broken row'
+  assert.equal((await planned([goal, spoken('Ano')])).title, goal)
+  assert.equal((await planned([spoken('Ano')])).title, 'Ano')
+  assert.equal((await planned([goal, `${REMINDER}/code-review high and look at all of it please`])).title, goal)
+  assert.equal((await planned([goal, REMINDER])).title, goal)
+  assert.equal((await planned([REMINDER])).title, 'Task list')
+})
+
+test('a wrapper alone or around a slash command lets no finished list or plan go; a spoken prompt and one without text do', async () => {
+  const list = await boot(makeFs({}))
+  await list.call(UP, { items: items('One', 'Two') })
+  await list.call(UP, { done: [1, 2] })
+  const plan = await boot(makeFs({ [PLANS + '/one.md']: 'Work in D:\\work\\app.\n- [ ] Ship it\n', [CWD + '/src/x.js']: '' }))
+  await plan.begin()
+  await plan.call('TodoWrite', done('Ship it'))
+  await plan.turnEnd()
+  for (const text of [REMINDER, REMINDER + '/compact']) {
+    await list.prompt(text)
+    await plan.prompt(text)
+    assert.match(flat(await list.band()), /2\/2 tasks/)
+    assert.match(flat(await plan.band()), /plan complete/)
+  }
+  await list.prompt(spoken('Ano'))
+  await plan.prompt('') // an image alone
+  assert.equal(await list.band(), null)
+  assert.equal(await plan.band(), null)
+})
+
+test('a plan file named only in a wrapper is not one the person named', async () => {
+  const s = await boot(makeFs({ [CWD + '/docs/plans/old.md']: '- [ ] Ship it\n', [CWD + '/docs/plans/new.md']: '- [ ] Ship it\n' }))
+  const wrapper = '<system-reminder>\nThis chat was forked from one that wrote docs/plans/old.md\n</system-reminder>\n'
+  await s.prompt(wrapper + 'carry on with the importer please')
+  assert.ok(!s.state.get('plan'))
+  await s.prompt(`carry on with docs/plans/new.md\n${wrapper}`)
+  assert.equal(s.state.get('plan').path, CWD + '/docs/plans/new.md')
+})
+
 test('the goal comes over a /clear to a handoff pickup; a typed prompt there replaces it, and another chat has none', async () => {
   const goal = 'Make the importer survive a broken row'
   const from = { kind: 'plugin', name: 'cache-keeper' }

@@ -608,6 +608,13 @@ const stamp = (ms) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`
 }
 
+// Put around a prompt by Claude Code or by an artifact's page, not typed
+const ADDED = /<(system-reminder|artifact-view-context|launch-selected-element)\b[^>]*>[\s\S]*?<\/\1>/g
+// At a line's start: one prompt may join several things said in a row
+const CALL_LEAD = /^Spoken on a voice call[^:\n]*:\s*/gm
+// What the person typed or said in a prompt, '' for none
+const ownText = (raw) => String(raw || '').replace(ADDED, '').trim().replace(CALL_LEAD, '')
+
 // The goal prompt is the last prompt.submit of kind composer or bridge that is
 // neither a slash command nor a short reply (fewer than 6 words AND under 40
 // characters: "ok, do it"). A short reply is the goal only when the chat has
@@ -1546,12 +1553,14 @@ export function register(on, options) {
         // the plan stays as it was
       }
     }
-    if (kind === 'composer' || kind === 'bridge') {
+    const own = ownText(e.text)
+    // Nothing but a wrapper is no prompt; one without any text (an image) is
+    if ((kind === 'composer' || kind === 'bridge') && (own || !e.text)) {
       try {
         await ready($)
-        await noteGoal($, e.text)
+        await noteGoal($, own)
         // A slash command (/name, not a path like /home/u/x) is no next prompt
-        const typed = !SLASH.test(String(e.text || ''))
+        const typed = !SLASH.test(own)
         // A finished list's row goes now, as a finished plan does
         if (typed && listDone() && !ui.listGone) {
           ui = { ...ui, listGone: true }
@@ -1564,7 +1573,7 @@ export function register(on, options) {
           await load($)
           if (view && view.total && !view.open) await dropPlan($, false)
         }
-        await noteNamed($, e.text)
+        await noteNamed($, own)
       } catch {
         // the plan stays as it was
       }
