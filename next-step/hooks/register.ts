@@ -11,6 +11,9 @@ type Watched = Branch & { top: string }
 type Held = { checks: Check[]; merged?: string; at: number; /** A chat here edited or committed on it, not only reviewed it */ isWorkedOn?: true }
 type Checker = { kind: Check['kind']; model: string; commit: string; owner: Branch; isRunning: boolean }
 
+/** This session itself, when it was started as a check. */
+type Own = { kind: Check['kind']; /** When the look that is under way began */ begun?: number; /** Its shell commands and its helpers' since the last record */ work: string; isRecorded?: true }
+
 const RUN_MS = 10_000
 const KEEP_MS = 30 * 24 * 3_600_000
 
@@ -21,7 +24,8 @@ const folders = new Map<string, string | undefined>()
 // The branch each subagent worked on last, and the subagents that are checks themselves
 const worked = new Map<string, string>()
 const checkers = new Map<string, Checker>()
-// `<agent id> <branch key>` of every subagent's commit: a review of one's own work is none
+let own: Own | undefined
+// `<agent id> <branch key>` of every subagent's commit, with no id in a session that is a check: a review of one's own work is none
 const authors = new Set<string>()
 // What this conversation was told; every key starts with its session id, so /clear starts afresh
 const said = new Set<string>()
@@ -140,13 +144,14 @@ const localsOf = async ($: EngineInterface, repo: string): Promise<Local[]> => {
 /** The repository at hand, then those of the watched branches. */
 const reposNear = (place?: Branch) => [...(place ? [place.repo] : []), ...[...watched.values()].map(w => w.repo)]
 
-/** The branch a check is about: the one its prompt names, else the one of its folder; null as namedIn says it. */
-const ownerOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Branch | null | undefined> => {
+/** The branch a check is about: the one its prompt names, else its `work`, else the one of its folder; null as namedIn says it. */
+const ownerOf = async ($: EngineInterface, text: string, folder: string | undefined, work = ''): Promise<Branch | null | undefined> => {
   const here = folder === undefined ? undefined : await placeOf($, folder)
   const stored = (await $.store.keys()).map(k => k.slice(0, k.indexOf('\n')))
   const repos = new Set([...reposNear(here), ...stored])
   const locals = (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
-  const named = namedIn(locals, text, here?.repo)
+  const inText = namedIn(locals, text, here?.repo)
+  const named = inText ?? namedIn(locals, work, here?.repo) ?? inText
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   // A branch that is only reviewed here is somebody else's to finish
   if (owner?.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) watched.set(keyOf(owner), { repo: owner.repo, branch: owner.branch, top: owner.top })
@@ -156,7 +161,8 @@ const ownerOf = async ($: EngineInterface, text: string, folder: string | undefi
 /** A skill's review or simplify pass, run by the model or typed; it says nothing of its verdict. */
 const bySkill = async <T>($: EngineInterface, name: string, args: string, agentId: string | undefined, go: () => Promise<T>, isDone: (r: T) => boolean): Promise<T> => {
   const kind = skillKind(name)
-  if (!kind) return go()
+  // In a session that is a check the skill is only a part of it
+  if (!kind || own) return go()
   const check = await attempt($, async () => {
     // The session's folder says nothing of what a subagent works on
     const folder = agentId ? watched.get(worked.get(agentId) ?? '')?.top : await $.session.cwd()
@@ -173,6 +179,22 @@ const bySkill = async <T>($: EngineInterface, name: string, args: string, agentI
     await attempt($, () => keep($, keyOf(owner), held => void held.checks.push(rest)))
   }
   return r
+}
+
+/** Records this session as the check it was started as; again after a later look, in place of the first record. */
+const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise<void> => {
+  const verdict = self.kind === 'review' ? verdictOf(report) : undefined
+  // No verdict yet: still at it, or a chat with such a name. No command since the last record: it only talked
+  if ((self.kind === 'review' && !verdict) || (self.isRecorded && !self.work)) return
+  const owner = await ownerOf($, report, await $.session.cwd(), self.work)
+  if (!owner || (self.kind === 'review' && authors.has(` ${keyOf(owner)}`))) return
+  // The branch may have moved during the look: its reflog knows the head at the start
+  const at = new Date(self.begun ?? (await $.clock.now())).toISOString()
+  const seen = (await git($, owner.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${owner.branch}@{${at}}`]).catch(() => '')).trim()
+  const session = await $.session.id()
+  const check: Check = { kind: self.kind, session, model: await $.session.model(), commit: seen || (await headOf($, owner)), verdict }
+  await keep($, keyOf(owner), held => void (held.checks = [...held.checks.filter(c => c.session !== session), check]))
+  Object.assign(self, { work: '', isRecorded: true })
 }
 
 type Pr = { number: number; headRefName: string; headRefOid: string; state: string }
@@ -249,6 +271,18 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('classic.SessionStart', ($, e, next) => {
+    // Only a name given at the start (`claude -n 'Review …'`): a chat gets its title later, whatever it mentions
+    const kind = e.source === 'startup' ? kindOf(e.session_title ?? '') : undefined
+    if (e.source !== 'compact') own = kind && { kind, work: '' }
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (own && !e.agentId && !own.work) own.begun = await $.clock.now()
+    return next(e)
+  })
+
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
     const text = modelsText(e.model)
@@ -259,7 +293,7 @@ export const register: Register = on => {
     const r = await next(e)
     if (r.deny !== undefined || r.isError) return r
     // A reviewer edits only to try things out, which makes the branch nobody's work
-    if (e.agentId && checkers.get(e.agentId)?.kind === 'review') return r
+    if (own?.kind === 'review' || (e.agentId && checkers.get(e.agentId)?.kind === 'review')) return r
     await attempt($, async () => {
       const path = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
       const folder = path.replace(/[\\/][^\\/]*$/, '')
@@ -279,6 +313,7 @@ export const register: Register = on => {
   on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    if (own) own.work += `${e.command}\n`
     const { commits, merges } = findWork(e.command, e.tool === 'PowerShell')
     if (!commits.length && !merges.length) {
       const r = await next(e)
@@ -311,10 +346,9 @@ export const register: Register = on => {
         if (!after || after.head === before[i]?.head) continue
         const key = await watch($, after)
         if (!key) continue
-        if (e.agentId) {
-          worked.set(e.agentId, key)
-          authors.add(`${e.agentId} ${key}`)
-        } else {
+        if (e.agentId) worked.set(e.agentId, key)
+        if (own || e.agentId) authors.add(`${own ? '' : e.agentId} ${key}`)
+        else {
           const note = await stepNote($, after, await stateOf($, after), 'When the work on it is finished, not before')
           if (note) notes.push(note)
         }
@@ -340,6 +374,7 @@ export const register: Register = on => {
 
   on('agent.report', async ($, e, next) => {
     const r = await next(e)
+    if (own) return r
     const line = await attempt($, async () => {
       const checker = checkers.get(e.agentId)
       if (checker) checker.isRunning = false
@@ -364,8 +399,14 @@ export const register: Register = on => {
 
   on('classic.Stop', async ($, e, next) => {
     const r = await next(e)
-    if (r.block !== undefined || r.preventContinuation || e.agent_id || e.permission_mode === 'plan') return r
+    if (r.block !== undefined || r.preventContinuation || e.agent_id) return r
     if (e.background_tasks?.some(t => /agent|teammate|workflow/.test(t.type))) return r
+    const self = own
+    if (self) {
+      await attempt($, () => recordOwn($, self, e.last_assistant_message ?? ''))
+      return r
+    }
+    if (e.permission_mode === 'plan') return r
     if (/\?[\s"'*_`)\]”“»]*$/.test(e.last_assistant_message ?? '')) return r
     const notes = await attempt($, async () => {
       // A worker started with `claude -p` draws nowhere; the desktop app, a program's child too, does

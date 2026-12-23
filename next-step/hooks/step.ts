@@ -2,8 +2,10 @@
 
 export type Check = {
   kind: 'simplify' | 'review'
-  /** Whom SendMessage reaches; absent for a skill */
+  /** Whom SendMessage reaches; absent for a skill and a session of its own */
   agent?: string
+  /** The session that was the check itself, by its id */
+  session?: string
   model: string
   /** The head of the branch when the check began */
   commit: string

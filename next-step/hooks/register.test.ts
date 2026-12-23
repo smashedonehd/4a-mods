@@ -10,6 +10,8 @@ type Repo = {
   diff: [string, number][]
   /** Files changed between an older commit and the head, by 60 lines where no number is given */
   since: Record<string, (string | [string, number])[]>
+  /** The head at the time its reflog is asked for, when it was another */
+  was?: string
   isDirty?: boolean
   base?: string
   ahead?: number
@@ -96,6 +98,10 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${gitOf(top)}\n`)
     if (said.includes('refs/remotes/origin/dev')) return answer(r.base === 'origin/dev' ? 'b0\n' : '', r.base === 'origin/dev' ? 0 : 1)
     if (args[0] === 'symbolic-ref') return answer(r.base ? `${r.base}\n` : '', r.base ? 0 : 1)
+    if (said.includes('@{')) {
+      const was = all.find(x => said.includes(`refs/heads/${x.branch}@{`))?.was
+      return answer(was ?? '', was ? 0 : 1)
+    }
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
     if (args[0] === 'log') return answer(`${r.head}\n${r.subject}\n`)
     if (args[0] === 'rev-list') return answer(`${r.ahead}\n`)
@@ -133,6 +139,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   })
   on('agent.report', (_$, e) => (w.live.delete(e.agentId), w.reported ?? { text: e.text }) as never)
   on('classic.Stop', () => w.beneath as never)
+  on('classic.SessionStart', () => ({}) as never)
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
   return w
 }
@@ -747,6 +755,119 @@ test('a subagent with no model gets Opus only below a chat on a dearer family', 
   expect(w.models).toEqual(['haiku', ...Array(7).fill(undefined)])
 })
 
+/** This process is a session of its own, started with `claude -n`. */
+const begin = ($: Engine, session_title?: string, source = 'startup') => $.classic.SessionStart({ source, session_title } as never)
+const turn = ($: Engine) => $.turn.start({ text: 'x', turnId: 't' } as never)
+/** What another chat on feat/x is told at the end of its turn. */
+const other = async ($: Engine, w: World) => {
+  await begin($, undefined, 'resume')
+  w.session = `other${w.calls.length}`
+  w.surfaces = ['desktop']
+  w.cwd = '/w/x'
+  await edit($)
+  return stop($)
+}
+const checksOf = async ($: Engine, w: World, said: string) => {
+  await begin($, 'Review feat/x')
+  await turn($)
+  await sh($, 'git diff origin/dev...feat/x')
+  return stop($, { last_assistant_message: said })
+}
+
+test('a review by a session of its own is recorded, from the main checkout and headless too', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  w.surfaces = []
+  await start($)
+  expect(await checksOf($, w, '**Verdict: READY** on feat/x. Shall I fix the nit?'), 'the reviewer is asked for nothing').toBeUndefined()
+  expect(await other($, w)).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('the branch of such a session: from its commands when the report names none, else its folder', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await checksOf($, w, 'NOT READY')
+  expect(await other($, w)).toContain('the last review said NOT READY')
+  await begin($, 'Re-review it')
+  w.session = 's8'
+  w.cwd = '/w/y'
+  await stop($, { last_assistant_message: 'NOT READY' })
+  await edit($, '/w/y/a.ts')
+  await begin($, undefined, 'resume')
+  expect(await stop($)).toContain('feat/y (100 code lines against origin/dev): the last review said NOT READY')
+})
+
+test('a reviewing session: no verdict is no review, and a later look replaces the first', async ($, on) => {
+  let kept: { verdict?: string; commit: string; model: string; session?: string }[] = []
+  on('store.set', { key: `${APP}\nfeat/x` }, (_$, e, next) => {
+    kept = (e.value as { checks: typeof kept }).checks
+    return next(e)
+  })
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await checksOf($, w, 'The tests of feat/x still run, the verdict follows.')
+  expect(kept).toEqual([])
+  await stop($, { last_assistant_message: 'feat/x: NOT READY', background_tasks: [{ id: '1', type: 'subagent', status: 'running', description: '' }] })
+  expect(kept, 'its own helpers still run').toEqual([])
+  await turn($)
+  await stop($, { last_assistant_message: 'feat/x: NOT READY' })
+  expect(kept.map(c => [c.verdict, c.commit, c.model, c.session])).toEqual([['NOT READY', 'c1', 'claude-opus-5-6', 's1']])
+  Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', since: { c1: ['src/a.ts'] } })
+  await turn($)
+  await stop($, { last_assistant_message: 'As said, feat/x is READY once that is fixed.' })
+  expect(kept.map(c => c.verdict), 'it only talked').toEqual(['NOT READY'])
+  await turn($)
+  await sh($, 'git diff c1..feat/x')
+  await stop($, { last_assistant_message: 'feat/x: READY' })
+  expect(kept.map(c => [c.verdict, c.commit])).toEqual([['READY', 'c2']])
+})
+
+test('a reviewing session saw the head its branch had when it began', async ($, on) => {
+  const w = world(on, { ...app(), '/w/x': repo({ git: APP, head: 'c2', was: 'c1', since: { c1: ['src/a.ts'] } }) }, APP_OURS)
+  await start($)
+  await checksOf($, w, 'feat/x: READY')
+  expect(w.calls.some(c => c.includes('refs/heads/feat/x@{2026-12-20T10:00:00.000Z}'))).toBe(true)
+  expect(await other($, w)).toContain('changed since the last review')
+})
+
+test('a reviewing session that committed on the branch does not count; its edits, helpers and skills are no work and no checks', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await begin($, 'Review feat/x')
+  await turn($)
+  await edit($)
+  await $.tool.call({ tool: 'Skill', skill: 'code-review', args: 'feat/x' } as never)
+  expect(await report($, await spawn($, 'Review feat/x', { prompt: 'feat/x' }), 'READY')).toBe('READY')
+  expect((await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })).context).toBeUndefined()
+  expect(await stop($, { last_assistant_message: 'feat/x: READY' })).toBeUndefined()
+  expect(await other($, w)).toContain('no review yet')
+})
+
+test('a look over several turns began with the first that did any work', async ($, on) => {
+  const w = world(on, app(), APP_OURS)
+  await start($)
+  await begin($, 'Review feat/x')
+  await turn($)
+  await stop($, { last_assistant_message: 'Which branch do you mean?' })
+  await w.clock.advance(60_000)
+  await turn($)
+  await sh($, 'git diff origin/dev...feat/x')
+  await stop($, { last_assistant_message: 'The tests still run.' })
+  await w.clock.advance(60_000)
+  await turn($)
+  await stop($, { last_assistant_message: 'feat/x: READY' })
+  expect(w.calls.filter(c => c.includes('@{')).map(c => /@\{(.*)\}/.exec(c)?.[1])).toEqual(['2026-12-20T10:01:00.000Z'])
+})
+
+test('what a reviewing session edits to try things out makes the branch nobody’s work', async ($, on) => {
+  const w = world(on, app())
+  await start($)
+  await begin($, 'Review feat/y')
+  await edit($, '/w/y/src/a.ts')
+  await begin($, undefined, 'resume')
+  w.session = 's2'
+  expect(await report($, await spawn($, 'Review', { prompt: 'Review feat/y.' }), 'NOT READY')).toBe('NOT READY')
+})
+
 test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing more is asked', async ($, on) => {
   const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 45]] }) })
   await start($)
@@ -755,3 +876,23 @@ test('a small fix after Sonnet’s READY takes the branch over 50 lines: nothing
   Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 55]], since: { c1: [['src/a.ts', 10]] } })
   expect((await commit($, w, 'c2')).context).toBeUndefined()
 })
+
+test('a simplifying session is recorded when its turn is over', async ($, on) => {
+  const w = world(on, { ...app(), '/w/x': repo({ git: APP, diff: [['src/a.ts', 401]] }) }, APP_OURS)
+  await start($)
+  await begin($, 'Simplify feat/x')
+  await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })
+  await stop($, { last_assistant_message: 'feat/x is simpler now.' })
+  expect(await other($, w)).toContain('no review yet')
+})
+
+for (const [title, source, why] of [[undefined, 'startup', 'without a name'], ['Review of feat/x', 'resume', 'titled later'], ['Fix the review of feat/x', 'startup', 'a builder'], ['Review feat/x', 'clear', 'another conversation in it']] as const) {
+  test(`a chat is no review by accident: ${why}`, async ($, on) => {
+    const w = world(on, app(), APP_OURS)
+    await start($)
+    await begin($, title, source)
+    await sh($, 'git diff origin/dev...feat/x')
+    await stop($, { last_assistant_message: 'feat/x is READY.' })
+    expect(await other($, w)).toContain('no review yet')
+  })
+}
