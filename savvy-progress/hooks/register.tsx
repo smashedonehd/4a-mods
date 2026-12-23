@@ -771,8 +771,11 @@ const MODE_PREFIX = 'mode/'
 const LINK_PREFIX = 'link/'
 const START_SESSION = 'mcp__ccd_session__start_session'
 type Link = { parent: string; title: string; at: number }
-// The app's words: the call's result, and its note once the person has clicked a proposed card
-const STARTED = /(?:^Started session "(.+)" \(session_id: |<system-reminder>\nThe user started your proposal \w+ \("(.+)"\) as session )(local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g
+// The app's words: the call's result, and its note in a prompt once the person has clicked a proposed card
+const STARTED = /^Started session "(.+)" \(session_id: (local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g
+const CLICKED = /<system-reminder>\nThe user started your proposal \w+ \("(.+)"\) as session (local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g
+// A prompt with more notes than this is not the app's
+const MAX_LINKS = 20
 
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
 
@@ -801,11 +804,15 @@ const cliSet = async ($: EngineInterface, w: CliWorker, fn: (r: CliRecord) => Cl
 const isChat = (w: CliWorker): boolean => !w.key || !!w.rec.isLinked
 
 // The sessions the app says it started for this chat
-const leaveLinks = async ($: EngineInterface, text: string, parent: string): Promise<void> => {
+const leaveLinks = async ($: EngineInterface, said: RegExp, text: string, parent: string): Promise<void> => {
   try {
-    for (const [, started, clicked, host] of text.matchAll(STARTED)) {
-      const link: Link = { parent, title: (started ?? clicked ?? '').slice(0, MAX_TITLE), at: await $.clock.now() }
-      await $.store.set(`${LINK_PREFIX}${host}`, link as never)
+    for (const [, title = '', host] of [...text.matchAll(said)].slice(0, MAX_LINKS)) {
+      const key = `${LINK_PREFIX}${host}`
+      // A note pasted from another chat does not take that chat's session
+      const old = (await $.store.get(key)) as Link | undefined
+      if (old && old.parent !== parent) continue
+      const link: Link = { parent, title: title.slice(0, MAX_TITLE), at: await $.clock.now() }
+      await $.store.set(key, link as never)
     }
   } catch {
     // The store is out of reach: that session goes unseen
@@ -828,7 +835,9 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
     const at = await $.clock.now()
     // A turn began before the link came: what it did so far is in memory
     const isLate = w.rec.startedAt > 0
-    const rec = (isLate ? undefined : stored) ?? { ...w.rec, title: link.title, model: w.rec.model || model }
+    // Reloaded in the middle of a turn, whose start this module did not see: it counts from now
+    const startedAt = w.rec.startedAt || (isIdle ? 0 : at)
+    const rec = (isLate ? undefined : stored) ?? { ...w.rec, startedAt, title: link.title, model: w.rec.model || model }
     w.key = key
     w.isOn = true
     // Between turns it writes nothing, so a stored record a crash left running is not kept alive
@@ -863,6 +872,8 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
   for (const key of keys) {
     const r = (await $.store.get(key)) as CliRecord | undefined
     if (!r) continue
+    // At once: a linked session's next turn may write the key again while the row is drawn
+    if (r.status !== 'running') await $.store.delete(key)
     const stale = r.status === 'running' && at - r.at > CLI_STALE_MS
     const status: AgentStatus = stale ? 'failed' : r.status
     const tier = tasks.find(t => norm(t.title) === norm(r.title))?.tier
@@ -893,7 +904,6 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
       if (r.isLinked && old && old.status !== 'running' && status === 'running') return [...list.filter(a => a !== old), run]
       return old ? list.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
-    if (r.status !== 'running') await $.store.delete(key)
   }
   await update($, now, () => at)
   return true
@@ -1834,7 +1844,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     const isHandoff = e.origin.kind === 'plugin' && /^cache-keeper(?:@|$)/.test(e.origin.name) && e.text.startsWith(HANDOFF_LEAD)
     await takeLink($, w, selfId)
-    if (selfId && isChat(w)) await leaveLinks($, e.text, selfId)
+    if (selfId && isChat(w)) await leaveLinks($, CLICKED, e.text, selfId)
     const isAsked = selfId && isChat(w) && (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && !e.isMeta && !e.command && (await read($, cliMode))
     let brief = isAsked ? CLI_BRIEF.replace('<PARENT ID>', () => selfId) : ''
     let list = isHandoff ? keptList : null
@@ -1888,7 +1898,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: START_SESSION }, async ($, e, next) => {
     const ran = await next(e)
     // Another machine's sessions have a store of their own
-    if (selfId && isChat(w) && e.target !== 'cloud' && e.target !== 'ssh') await leaveLinks($, ran.text ?? '', selfId)
+    if (selfId && isChat(w) && e.target !== 'cloud' && e.target !== 'ssh') await leaveLinks($, STARTED, ran.text ?? '', selfId)
     return ran
   })
 

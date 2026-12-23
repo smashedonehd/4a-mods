@@ -9,10 +9,12 @@ const PROGRESS = 'mcp__savvy-progress__progress'
 const STEP = 'mcp__savvy-progress__step'
 const START = 'mcp__ccd_session__start_session'
 const HOST = 'local_00000000-0000-4000-8000-000000000001'
+const HOST2 = 'local_00000000-0000-4000-8000-000000000002'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } as const
 const T0 = Date.parse('2026-12-23T10:00:00Z')
 const link = { parent: 'P', title: 'Agents panel', at: T0 }
 const record = { title: 'Agents panel', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0, isLinked: true }
+const clicked = (title: string, host = HOST) => `<system-reminder>\nThe user started your proposal task_ab12cd34 ("${title}") as session ${host}. It runs on its own; a note reaches you when it ends a turn.\n</system-reminder>`
 const started = (title: string, host = HOST) => `Started session "${title}" (session_id: ${host}, name: panel). It runs on its own; you get a note here when its turn ends.`
 
 type AgentRow = { id: string; status: string }
@@ -22,7 +24,7 @@ type AgentRow = { id: string; status: string }
 function session(on: On, id: string, env: Record<string, string | undefined> = {}, entries: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: T0 })
   const store = new Map(Object.entries(entries))
-  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[] }
+  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {} }
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', (_$, e) => {
     store.set(e.key, e.value)
@@ -41,7 +43,10 @@ function session(on: On, id: string, env: Record<string, string | undefined> = {
     return { value: {} } as never
   })
   on('state.set', async (_$, e, next) => {
-    if (e.key === 'agents') s.agents = e.value as AgentRow[]
+    if (e.key === 'agents') {
+      s.agents = e.value as AgentRow[]
+      s.onRows()
+    }
     return next(e)
   })
   on('session.id', () => ({ value: s.id }) as never)
@@ -72,7 +77,7 @@ const endTurn = ($: Engine, reason = 'answer') => ($.turn.complete as (e: unknow
 const request = async ($: Engine) => {
   for await (const _ of ($.turn.step as (e: unknown) => AsyncIterable<unknown>)({ turnId: 'turn', index: 0, model: 'claude-haiku-5-5', messageCount: 1 })) void _
 }
-const submit = ($: Engine, text: string, origin: object = { kind: 'sdk' }) => ($.prompt.submit as (e: unknown) => Promise<unknown>)({ text, wait: false, origin })
+const submit = ($: Engine, text: string, origin: object = { kind: 'sdk' }, more: object = {}) => ($.prompt.submit as (e: unknown) => Promise<unknown>)({ text, wait: false, origin, ...more })
 const call = ($: Engine, input: object) => $.tool.call(input as never)
 const clear = async ($: Engine, s: { id: string }, id: string) => {
   await $.session.end({ reason: 'clear', sessionId: s.id } as never)
@@ -128,6 +133,38 @@ test('linked: a card the person clicked is linked by the app’s note in the nex
   expect(s.store.has(`link/${HOST}`)).toBe(false)
   await submit($, `<system-reminder>\n${note}\n</system-reminder>\nGo on`)
   expect(s.store.get(`link/${HOST}`)).toMatchObject({ parent: 'P', title: 'Fix the tower' })
+})
+
+test('linked: a prompt links by the app’s note only, takes no other chat’s session, and at most 20', async ($, on) => {
+  const theirs = { ...link, parent: 'Q', title: 'Theirs' }
+  const s = session(on, 'P', {}, { [`link/${HOST2}`]: theirs })
+  await start($)
+  await submit($, started('Pasted result'))
+  expect(s.store.has(`link/${HOST}`)).toBe(false)
+  await submit($, `${clicked('First')}\n${clicked('Mine now', HOST2)}`)
+  expect(s.store.get(`link/${HOST}`)).toMatchObject({ parent: 'P', title: 'First' })
+  expect(s.store.get(`link/${HOST2}`)).toEqual(theirs)
+  await submit($, Array.from({ length: 50 }, (_, i) => clicked('Many', `local_00000000-0000-4000-9000-0000000000${10 + i}`)).join('\n'))
+  expect([...s.store.keys()].filter(k => k.includes('-9000-')).length).toBe(20)
+})
+
+test('linked: a long title is cut', async ($, on) => {
+  const s = session(on, 'P')
+  await start($)
+  s.answer = started('x'.repeat(300))
+  await call($, { tool: START, initiation: 'user_asked' })
+  expect((s.store.get(`link/${HOST}`) as { title: string }).title.length).toBe(120)
+})
+
+test('linked: a new turn that begins while the chat draws the last one’s end is not lost', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...record, status: 'done', endedAt: T0 } })
+  await start($)
+  s.onRows = () => {
+    s.onRows = () => {}
+    s.store.set('cli/P/C', { ...record, at: s.clock.now() })
+  }
+  await s.clock.advance(6000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C running'])
 })
 
 test('linked: after a /clear the chat’s links name the id its workers report to', async ($, on) => {
@@ -213,6 +250,16 @@ test('linked: a link that comes after its first turn ended shows it done', async
   expect(s.store.get('cli/P/C')).toMatchObject({ status: 'done', endedAt: T0 + 2000 })
 })
 
+test('linked: a link that comes after a first turn that failed shows it failed', async ($, on) => {
+  const s = child(on, {})
+  await start($)
+  await startTurn($)
+  await endTurn($, 'aborted')
+  s.store.set(`link/${HOST}`, link)
+  await s.clock.advance(5000)
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'failed' })
+})
+
 test('linked: a step reported before the next look finds the link itself', async ($, on) => {
   const s = child(on, {})
   await start($)
@@ -227,6 +274,9 @@ test('linked: its first prompt asks for steps, once, and not when the brief does
   await start($)
   // The link came between the start and the prompt
   s.store.set(`link/${HOST}`, link)
+  await submit($, 'A note', { kind: 'sdk' }, { isMeta: true })
+  await submit($, '/cost', { kind: 'composer' }, { command: 'cost' })
+  expect(s.entered.splice(0).map(e => e.context)).toEqual([undefined, undefined])
   await submit($, 'Build it')
   await submit($, 'And this')
   expect(s.entered.map(e => (e.context ?? []).filter(c => c.includes(STEP)).length)).toEqual([1, 0])
@@ -286,6 +336,50 @@ test('linked: a `claude` it starts inherits the app’s id too, and stays that s
   expect(s.store.has('cli/P/W')).toBe(false)
 })
 
+test('linked: the sessions it starts in turn are linked to it', async ($, on) => {
+  const s = child(on)
+  await start($)
+  s.answer = started('Nested', HOST2)
+  await call($, { tool: START, initiation: 'user_asked' })
+  expect(s.store.get(`link/${HOST2}`)).toMatchObject({ parent: 'C', title: 'Nested' })
+  s.store.delete(`link/${HOST2}`)
+  await submit($, clicked('Nested card', HOST2))
+  expect(s.store.get(`link/${HOST2}`)).toMatchObject({ parent: 'C', title: 'Nested card' })
+})
+
+// ---- a worker its environment names stays as it was ----
+
+test('env worker: it leaves no links', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
+  await start($)
+  s.answer = started('T')
+  await call($, { tool: START, initiation: 'user_asked' })
+  await submit($, clicked('T'))
+  expect(s.store.has(`link/${HOST}`)).toBe(false)
+})
+
+test('env worker: a turn’s end closes it only with `claude -p`, and a later turn does not reopen it', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
+  await start($, true)
+  await startTurn($)
+  await endTurn($)
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'running' })
+  await start($)
+  await endTurn($)
+  await startTurn($)
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done' })
+})
+
+test('env worker: a /clear leaves its row and its key', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
+  await start($)
+  await clear($, s, 'W2')
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'running' })
+  await call($, { tool: STEP, done: 1, total: 2 })
+  expect(s.store.get('cli/P/W')).toMatchObject({ title: 'Count', stepDone: 1 })
+  expect([...s.store.keys()]).toEqual(['cli/P/W'])
+})
+
 // ---- a reload, a restart and a /clear ----
 
 test('linked: reloaded between turns it is still that worker, and writes nothing until its next turn', async ($, on) => {
@@ -317,6 +411,16 @@ test('linked: reloaded in the middle of a turn it goes on beating', async ($, on
   s.store.set(`link/${HOST}`, link)
   await s.clock.advance(60_000)
   expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', at: T0 + 60_000 })
+})
+
+test('linked: linked only after a reload in the middle of its first turn, it counts from then', async ($, on) => {
+  const s = child(on, {})
+  await start($)
+  await call($, { tool: 'Bash', command: 'ls' })
+  s.store.set(`link/${HOST}`, link)
+  await s.clock.advance(5000)
+  await call($, { tool: STEP, done: 1, total: 2 })
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', startedAt: T0 + 5000 })
 })
 
 test('linked: a /clear ends its row, and its next turn goes on under the new id', async ($, on) => {
