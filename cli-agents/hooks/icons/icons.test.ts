@@ -32,3 +32,12 @@ test('icons: every style, subject and state is a whole svg of its own', () => {
         }
   expect(problems).toEqual([])
 })
+
+test('icons: the done mark waits for its entrance only when a step was just made', () => {
+  for (const [style, mark] of [['signs', 'check'], ['blocks', 'token']] as const) {
+    const done = (from: number) => iconSvg({ style, subject: 'cabin', state: 'done', from, to: 1 })
+    expect(done(1)).toContain(' class="done" ')
+    expect(done(0.8)).toContain(' class="done step" ')
+    expect([...done(1).matchAll(new RegExp(`(\\S+) \\.${mark}\\{animation`, 'g'))].map(m => m[1])).toEqual(['.step'])
+  }
+})
