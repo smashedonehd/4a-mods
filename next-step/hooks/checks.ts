@@ -22,6 +22,12 @@ export const kindOf = (description: string, ...names: (string | undefined)[]): C
   return m ? (m[1] ? 'simplify' : 'review') : undefined
 }
 
+/** A session by the first word of the name it was started with. Stricter than for an agent: a chat's title may say anything. */
+export const sessionKind = (name: string): Check['kind'] | undefined => {
+  const m = /^\W*(?:(simplif)|(?:re-?)?review)/i.exec(name)
+  return m ? (m[1] ? 'simplify' : 'review') : undefined
+}
+
 const SKILLS: Record<string, Check['kind']> = { simplify: 'simplify', 'code-review': 'review', 'security-review': 'review' }
 /** A skill by its name, `plugin:` in front or not. */
 export const skillKind = (name: string): Check['kind'] | undefined => {
@@ -33,15 +39,14 @@ export const skillKind = (name: string): Check['kind'] | undefined => {
 const LABEL = /^[^\p{L}]*(?:[\p{L}\p{N}]+[ *_-]+){0,2}verdi[ck]t[^\p{L}]*:/iu
 // "Previous verdict:", "Last round's verdict:", "Předchozí verdikt:"
 const OLD_LABEL = /^[^\p{L}]*(?:\p{L}+ )?(?:previous|earlier|prior|last|předchozí|minul)[^:]{0,30}verdi[ck]t[^\p{L}]*:/iu
-const SAID_THERE = /\b(?:(not)(?:\s+yet)?[\s*_-]+)?ready\b/i
-// Elsewhere capitals only, since prose says "ready to merge" too
-const SAID = /\b(?:(NOT|not|Not)(?:\s+(?:YET|yet))?[\s*_-]+)?READY\b/g
+// "NOT READY", "not quite ready", "isn't ready", "není READY"
+const SAID = /(?:((?:\b(?:not|never|cannot|nen[ií])|n['’]t)(?!\p{L}))(?:\s+\p{L}+){0,2}?[\s*_-]+|\b)ready\b/giu
 
 /** What the last labelled line says first ("Verdict: …"); without one, the last READY or NOT READY. */
 export const verdictOf = (text: string): Check['verdict'] => {
   const lines = text.normalize('NFC').split('\n').filter(l => /\S/.test(l))
   const others: string[] = []
-  let labelled: RegExpExecArray | null = null
+  let labelled: RegExpMatchArray | undefined
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] as string
     // These two backtrack, so a long line is not theirs to read
@@ -55,10 +60,12 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const rest = line.slice(label[0].length)
     // A label on a line of its own is about the next one
     const about = /[\p{L}\p{N}]/u.test(rest) ? rest : (lines[++i] ?? '')
-    if (old) others.push(about.replace(SAID_THERE, ''))
-    else labelled = SAID_THERE.exec(about) ?? labelled
+    const [said] = about.matchAll(SAID)
+    if (old) others.push(about.replace(said?.[0] ?? '', ''))
+    else labelled = said ?? labelled
   }
-  const last = labelled ?? [...others.join('\n').matchAll(SAID)].at(-1)
+  // Without a label capitals only, since prose says "ready to merge" too
+  const last = labelled ?? [...others.join('\n').matchAll(SAID)].filter(m => m[0].endsWith('READY')).at(-1)
   return last && (last[1] ? 'NOT READY' : 'READY')
 }
 

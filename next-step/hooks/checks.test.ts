@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { kindOf, namedIn, skillKind, verdictOf } from './checks'
+import { kindOf, namedIn, sessionKind, skillKind, verdictOf } from './checks'
 
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
@@ -8,6 +8,12 @@ test('a check is known by its description, name or type', () => {
   for (const d of ['Build the parser', 'Preview the page', 'Fix review findings', 'Apply the simplify notes', 'Kontroler dveří']) expect(kindOf(d), d).toBeUndefined()
   expect(kindOf('Look at feat/x', undefined, 'code-reviewer')).toBe('review')
   expect(kindOf('Second look', 'reviewer-2', 'general-purpose')).toBe('review')
+})
+
+test('a session is a check by the first word of its name only', () => {
+  for (const n of ['Review feat/x', 'Re-review feat/x', 'Rereview', '"review" x']) expect(sessionKind(n), n).toBe('review')
+  expect(sessionKind('Simplify feat/x')).toBe('simplify')
+  for (const n of ['', 'Docker Audit', 'Audit ERP', 'Security review', 'Preview the page', 'Please review it', 'Fix review findings']) expect(sessionKind(n), n).toBeUndefined()
 })
 
 test('a very long line is read at once', () => {
@@ -68,6 +74,16 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['READY\n**Minulý verdikt:** NOT READY', 'READY'],
     ['Previous verdict: READY, now NOT READY', 'NOT READY'],
     [`${'A long paragraph. '.repeat(30)}NOT READY`, 'NOT READY'],
+    ['Verdict: not quite ready', 'NOT READY'],
+    ["Verdict: isn't ready", 'NOT READY'],
+    ['Verdict: isn’t yet READY', 'NOT READY'],
+    ['Verdikt: není READY', 'NOT READY'],
+    ['**Verdict:** cannot be called ready', 'NOT READY'],
+    ['Verdict: NOT_READY', 'NOT READY'],
+    ['Verdict: not a single finding, READY', 'READY'],
+    ['Verdict: nothing found, ready', 'READY'],
+    ["feat/x isn't READY", 'NOT READY'],
+    ['It is not blocked any more. READY', 'READY'],
     ['The branch is ready to merge.', undefined],
     ['ALREADY done', undefined],
     ['', undefined],
