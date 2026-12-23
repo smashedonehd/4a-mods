@@ -34,6 +34,8 @@ An agent whose description, name or type says simplify, review or audit (or `kon
 - `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
 - Agents of a workflow, teammates and remote agents hand in no report a mod can read, so their checks are not recorded. Neither is a skill's verdict: its review counts as done.
 - A session counts as headless when it draws nowhere (`$.session.surfaces()` is empty).
+- After a `git switch` in a checkout the chat edited before, the new branch is known from the first commit on it.
 - When the reviewed commit no longer exists in the repository, the mod says nothing about the branch.
+- Built and tried on Claude Code 2.1.355; older versions were not tried.
 
 MIT, by 4AM.

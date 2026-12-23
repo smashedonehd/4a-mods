@@ -50,7 +50,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     const args = argv.slice(2)
     while (args[0] === '-C' || args[0] === '-c') {
       const [flag, value = ''] = args.splice(0, 2)
-      if (flag === '-C') at = value.startsWith('/') ? value : `${at}/${value}`
+      if (flag === '-C') at = /^(?:[A-Za-z]:)?\//.test(value) ? slashes(value) : `${at}/${value}`
     }
     const top = Object.keys(w.repos).find(t => at === t || at.startsWith(`${t}/`))
     const r = top && w.repos[top]
@@ -140,6 +140,13 @@ test('a commit elsewhere, in a command that failed later', async ($, on) => {
   const r = await commit($, w, 'c2', { command: 'git -C /w/x commit -m x && npm test' })
   expect(r.isError).toBe(true)
   expect(r.context?.[0]).toContain('feat/x has')
+})
+
+test('on Windows a commit after `cd /d/…`, the way Git Bash writes a drive', async ($, on) => {
+  const w = world(on, { '/w/dev': repo({ branch: 'dev' }), '/w/x': repo() })
+  w.cwd = 'D:\\w\\dev'
+  await start($)
+  expect((await commit($, w, 'c2', { command: 'cd /d/w/x && git commit -m x' })).context?.[0]).toContain('feat/x has')
 })
 
 test('a review by an agent: verdict, effort and model decide', async ($, on) => {

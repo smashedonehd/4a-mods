@@ -2,7 +2,7 @@
 import type { Check } from './step'
 
 const BUILDS = /^\W*(?:fix|apply|address|implement|resolve|oprav|zaprac)/i
-const CHECKS = /(simplif)|review|audit|kontrol[aeouy]\b|reviz/i
+const CHECKS = /(simplif)|(?<!p)review|audit|kontrol[aeouy]\b|reviz/i
 
 /** By what the agent is called, never by its prompt: builders' prompts mention reviews too. */
 export const kindOf = (description: string, ...names: (string | undefined)[]): Check['kind'] | undefined => {

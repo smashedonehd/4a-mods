@@ -48,7 +48,7 @@ const git = ($: EngineInterface, cwd: string, args: string[]) => run($, ['git', 
 /** The checkout a folder is in; undefined outside a repository and on a detached head. */
 const placeOf = async ($: EngineInterface, cwd: string, dirs: Dirs = []): Promise<(Watched & { head: string }) | undefined> => {
   const isWindows = /^[A-Za-z]:/.test(cwd)
-  const into = dirs.flatMap(d => ['-C', isWindows ? d.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : d])
+  const into = dirs.flatMap(d => ['-C', isWindows ? d.replace(/^\/([a-z])(?:\/|$)/i, '$1:/') : d])
   const out = await git($, cwd, [...into, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).catch(() => '')
   const [head, branch, top, repo] = out.trim().split(/\r?\n/)
   if (!head || !branch || !top || !repo || branch === 'HEAD') return undefined

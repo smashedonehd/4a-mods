@@ -5,7 +5,7 @@ import { kindOf, ownerOf, skillKind, verdictOf } from './checks'
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
   for (const d of ['Review feat/x', 'Re-review after simplify', 'Security audit', 'Nezávislá kontrola větve', 'Revize změn']) expect(kindOf(d), d).toBe('review')
-  for (const d of ['Build the parser', 'Fix review findings', 'Apply the simplify notes', 'Kontroler dveří']) expect(kindOf(d), d).toBeUndefined()
+  for (const d of ['Build the parser', 'Preview the page', 'Fix review findings', 'Apply the simplify notes', 'Kontroler dveří']) expect(kindOf(d), d).toBeUndefined()
   expect(kindOf('Look at feat/x', undefined, 'code-reviewer')).toBe('review')
   expect(kindOf('Second look', 'reviewer-2', 'general-purpose')).toBe('review')
 })
