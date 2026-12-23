@@ -43,13 +43,19 @@ When Claude names no model all the same, a `general-purpose` or `claude` agent g
 
 An agent whose description, name or type says simplify, review or audit (or `kontrola`, `revize`), unless the description starts with a builder's verb ("Fix review findings", "Add review page"), and the skills `simplify`, `code-review` and `security-review`, run by Claude or typed. The simplify skill's own helpers ("Reuse review", "Efficiency review", "Altitude review") count as simplify. A review by an agent that itself committed on the branch does not count.
 
-**Verdict:** what the last line that starts with `Verdict:` says first (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too), else the last READY or NOT READY in capitals. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with neither counts as done, but not on a branch with sensitive files.
+**Verdict:** what the last line that starts with `Verdict:` says first (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too), else the last READY or NOT READY in capitals. "Not quite ready" and "isn't ready" are NOT READY. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with neither counts as done, but not on a branch with sensitive files.
 
 **Branch:** the branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A prompt that names several, one that is only on the remote, or the base branch's folder is about none, and the check is not recorded. A skill's arguments are read the same way; without a branch in them, a subagent's skill is about the checkout it worked in last, and `simplify` in the main conversation may be about the only branch this chat works on.
 
 **Only reviewed:** a branch no chat here ever edited or committed on gets a record of its review and no more: no next step with the report, none at the end of the turn. The edits a reviewer makes to try things out do not count as work. A branch named by one plain word (`docs`) is recognised only as `origin/docs`, in quotes or after "branch".
 
-**A session of its own:** a `claude` started with a name whose first two words say so (`claude -n 'Review feat/x' …`), in a terminal or with `-p`, records itself at the end of its turn, whatever folder it runs in. The branch is the one its last message names, else the one its shell commands name, else the one of its folder. A review counts only once that message gives a verdict, for the commit the branch was at when the look began; a later look in the same session replaces the record. It is told no next step, and its helpers and skills are part of it, not checks of their own. The chat that started it reads the result with its next message from the mod.
+**A session of its own:** a `claude` started with a name whose first word is `Review`, `Re-review` or `Simplify` (`claude -n 'Review feat/x' …`), in a terminal or with `-p`, records itself at the end of its turn, whatever folder it runs in. In doubt nothing is recorded, so the check is asked for once more:
+
+- The branch is the one its name and its prompts name; when they name none, the one its shell commands name; only when these name none either, the one of its folder. Where several are named and none clearly, there is no record. What its report mentions does not count.
+- It must have run a command. A review also needs a verdict in the last message of the turn, and a simplify pass must not end with a question.
+- The record is for the commit the branch was at when the look began, and a later look in the same session replaces it. Its own NOT READY gives way to its READY only on another commit.
+
+It is told no next step, and its helpers and skills are part of it, not checks of their own. The chat that started it reads the result with its next message from the mod.
 
 Records are kept per repository and branch, so they outlive `/clear` and a handoff, for 30 days after the last change. A merge ends them: later work on the branch is reviewed anew.
 
@@ -58,6 +64,7 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A chat works on a branch once it edited a file in its checkout (Edit, Write, NotebookEdit), committed there, or started a check of one that an earlier chat worked on. `/clear` starts that over.
 - A prompt that names a pull request only by its number (`Review PR 12`) names no branch, so the check goes to the folder it starts in.
 - When the mod reloads or Claude Code restarts while a reviewer runs, that review and its verdict are lost. A reviewing session continued with `--resume` is an ordinary chat.
+- A reviewing session whose prompt names only a file (`Read brief.md and do what it says`) is known by its commands. When those name no branch, the one of its folder is taken.
 - A session counts as a check only by the name it was started with. One given a title later is none; one you start as `claude -n 'Review …'` and then build in gets no next steps.
 - A reviewing session that still runs is not known, so a chat that waits for it may read once more that the review is missing.
 - `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
