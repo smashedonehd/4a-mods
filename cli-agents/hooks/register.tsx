@@ -228,6 +228,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cli-agents', description: (await words($)).about })
     await loadLooks($)
+    // A reload may find the list an older version kept, without the fields drawn here
+    await syncWorkers($)
     $.clock.every(1000, () => {
       if (busy) return
       busy = true

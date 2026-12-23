@@ -125,6 +125,17 @@ test('pane: a worker from savvy-progress shows with its transcript, and a messag
   expect(await after.find({ text: /Sent to Code Mode worker/ }), 'sent note').toBeDefined()
 })
 
+test('pane: a list kept from 0.1.0 is made anew before it is drawn', async ($, on) => {
+  const { state, panes } = world(on, [run])
+  // What a reload finds: the pane open, its workers in the old version's shape
+  state.set('cli-agents/workers', { value: [{ id: W, title: 'Code Mode worker', model: 'claude-opus-5-5', status: 'running' }], version: 1 })
+  panes.push('cli-agents')
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: `w-${W}` }), 'the card').toBeDefined()
+  await ui.unmount()
+})
+
 test('pane: with no CLI worker it says how to start one', async ($, on) => {
   world(on, [])
   await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
