@@ -59,16 +59,18 @@ agent('p1', 'd1', [ask(-40, 'work'), use(-1, 'x', 'Read')])
 main('p2', [ask(-14, 'handoff'), say(-13, 'still waiting')])
 app('prior', ['p1', 'p2'])
 
-// A workflow with one saved result of two; one whose end was told, one long silent, one resumed and finished since.
+// A workflow with one saved result of two; one whose end was told, one long silent, one resumed and finished since,
+// with the end told after a clear, and one resumed that still runs, though the app reported its first launch as stopped.
 main('flow', [ask(-30, 'go'), use(-29, 'w', 'Workflow'), got(-29, 'w', 'Script file: C:\\x\\flow.js (Edit it)\nRun ID: wf_1-a'), say(-28, 'running'), say(1, 'No response requested.', '<synthetic>')])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'journal.jsonl'), [{ type: 'started', key: 'k1', label: 'one' }, { type: 'result', key: 'k1' }, { type: 'started', key: 'k2', label: 'two' }])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'agent-c1.jsonl'), [ask(-29, 'work'), use(-1, 'x', 'Read')])
 app('flow', ['flow'])
 const flowOf = run => `Script file: C:\\x\\${run}.js (Edit it)\nRun ID: wf_${run}`
-main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again'].flatMap(run => [use(-80, run, 'Workflow'), got(-80, run, flowOf(run))]), note(-20, 'told'), say(-19, 'running'),
-  ask(2, 'the app crashed, go on'), use(3, 'again2', 'Workflow'), got(3, 'again2', flowOf('again')), note(9, 'again2')])
-for (const [run, ...mins] of [['told', -21], ['silent', -60], ['again', -1, 4]]) put(path.join(root, 'p', 'flows', 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...mins.map(m => use(m, `x${m}`, 'Read'))])
-app('flows', ['flows'])
+main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again', 'still'].flatMap(run => [use(-80, run, 'Workflow'), got(-80, run, flowOf(run))]), note(-20, 'told'), say(-19, 'running'),
+  note(1, 'still'), ask(2, 'the app crashed, go on'), ...['again', 'still'].flatMap(run => [use(3, `${run}2`, 'Workflow'), got(3, `${run}2`, flowOf(run))])])
+main('flows2', [ask(8, 'handoff'), note(9, 'again2')])
+for (const [run, ...mins] of [['told', -21], ['silent', -60], ['again', -1, 4], ['still', -1, 5]]) put(path.join(root, 'p', 'flows', 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...mins.map(m => use(m, `x${m}`, 'Read'))])
+app('flows', ['flows', 'flows2'])
 
 // Background commands: cut off (with and without the app's mark, moved there later), ended, stopped earlier, never started, announced.
 // Monitors: one had an event but no end, one expired, one was stopped.
@@ -142,7 +144,7 @@ assert.deepEqual(by.prior.agents.map(a => a.id), ['d1'])
 assert.deepEqual(by.flow.runs, [{ id: 'wf_1-a', script: 'C:\\x\\flow.js', now: 0, finished: false, saved: 1, started: 2, open: ['two'] }])
 assert.equal(by.flow.wokenAt, Infinity, 'the line the app writes itself is not Claude working')
 assert.equal(by.flow.words, 'running')
-assert.deepEqual(by.flows.runs.map(w => [w.id, w.now, w.finished]), [['wf_again', Date.parse(at(4)), true]])
+assert.deepEqual(by.flows.runs.map(w => [w.id, w.now, w.finished]), [['wf_again', Date.parse(at(4)), true], ['wf_still', Date.parse(at(5)), false]])
 assert.deepEqual(names(by.shell.background), ['long check', 'marked', 'moved', 'sent back', 'watching'])
 
 // The app came back 13 hours after the crash: the same agents are lost.
@@ -171,7 +173,7 @@ execFileSync('git', ['init', '-q', dir])
 execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran; false'])
 const run = (...more) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), '--root', root, '--store', store, '--log', logFile, ...more], { encoding: 'utf8' })
 const out = run()
-for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 9 app sessions, 2 outside the app', 'agent a4 "job a4": dead\n     no result: Bash', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead; 1 of 2 results saved; open: two', 'workflow wf_again: finished since', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 9 app sessions, 2 outside the app', 'agent a4 "job a4": dead\n     no result: Bash', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead; 1 of 2 results saved; open: two', 'workflow wf_again: finished since', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
 }
 assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[0])

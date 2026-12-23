@@ -86,7 +86,7 @@ export function transcript(file, cut) {
         if (use && task) Object.assign(use, { task, output: out.match(/written to: (.+?\.output)\b/)?.[1] ?? '' })
         if (use?.name !== 'Workflow') continue
         const run = out.match(/Run ID: (wf_[\w-]+)/)?.[1]
-        if (run) s.launched.set(run, { use: b.tool_use_id, script: out.match(/Script file: (.+?\.js)\b/)?.[1] })
+        if (run) s.launched.set(run, { use: b.tool_use_id, at, script: out.match(/Script file: (.+?\.js)\b/)?.[1] })
       }
       continue
     }
@@ -126,7 +126,7 @@ function deadAgents(files, told, cut, died) {
 /** Workflow runs whose end was never announced: saved results against started agents, from the run's journal. */
 function deadRuns(ts, told, cut, died) {
   const runs = new Map()
-  for (const t of ts) for (const [id, r] of t.before.launched) if (!told.has(r.use)) runs.set(id, { ...r, at: t.before.uses.get(r.use).at })
+  for (const t of ts) for (const [id, r] of t.before.launched) if (!told.has(r.use)) runs.set(id, r)
   const out = []
   for (const [id, r] of runs) {
     const dirs = ts.map(t => path.join(subagents(t.file), 'workflows', id)).filter(d => fs.existsSync(d))
@@ -147,7 +147,9 @@ function deadRuns(ts, told, cut, died) {
       }
     }
     if (died - (last || r.at) > RECENT) continue
-    const finished = ts.some(t => t.now.told.has(t.now.launched.get(id)?.use))
+    // The last launch counts, and its end may be told in another transcript, after a clear.
+    const launch = ts.map(t => t.now.launched.get(id)).filter(Boolean).reduce((a, b) => b.at > a.at ? b : a)
+    const finished = ts.some(t => t.now.told.has(launch.use))
     out.push({ id, script: r.script, now, finished, saved: saved.size, started: started.size, open: [...started].filter(([k]) => !saved.has(k)).map(([, l]) => l) })
   }
   return out
