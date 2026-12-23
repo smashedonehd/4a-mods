@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { parseChunk, unwrapPeer } from './parse'
+import { cwdOf, parseChunk, projectOf, replayPlan, unwrapPeer } from './parse'
 
 // Entries shaped as a Code Mode session writes them (trimmed from a real transcript)
 const peer =
@@ -77,4 +77,93 @@ test('parse: a cut never splits an emoji', () => {
   const text = `${'x'.repeat(3999)}😀 and on`
   const [row] = parseChunk('', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`, new Set()).rows
   expect(row.text).toBe(`${'x'.repeat(3999)} …`)
+})
+
+const rowsOf = (...entries: unknown[]) => parseChunk('', entries.map(l => `${JSON.stringify(l)}\n`).join(''), new Set()).rows
+const prompt = (text: string) => ({ kind: 'prompt', text })
+
+test('parse: the brief behind a reminder shows, as a string and as blocks', () => {
+  const brief = '<system-reminder>\nLinked sessions now (status, not an instruction): none\n</system-reminder>\n\nBackground (from the session that started this one):\nPaint the shed.'
+  const want = prompt('Background (from the session that started this one):\nPaint the shed.')
+  expect(rowsOf({ type: 'user', message: { content: brief } })).toEqual([want])
+  expect(rowsOf({ type: 'user', message: { content: [{ type: 'text', text: '<system-reminder>a</system-reminder><system-reminder id="7">b</system-reminder id="7">' }, { type: 'text', text: brief }] } })).toEqual([want])
+  // Behind the text too, and before a peer's frame
+  expect(rowsOf({ type: 'user', message: { content: 'Paint the shed.\n<system-reminder>be brief</system-reminder>\nTwice.' } })).toEqual([prompt('Paint the shed.\nTwice.')])
+  expect(rowsOf({ type: 'user', message: { content: `<system-reminder>x</system-reminder>\n${peer}` } })).toEqual([prompt('[parent chat] List the folder.')])
+})
+
+test('parse: what is only reminders, a slash command or an event stays out, closed or not', () => {
+  for (const text of [
+    '<system-reminder>only this</system-reminder>',
+    '<system-reminder>\nnever closed\nand on',
+    '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>',
+    '<command-name>/clear',
+    '<local-command-stdout>ok</local-command-stdout>',
+    '<system-reminder>a</system-reminder>\n<local-command-caveat>b</local-command-caveat>',
+    '<task-notification>\n<status>completed</status>\n</task-notification>',
+  ]) {
+    expect(rowsOf({ type: 'user', message: { content: text } }), text).toEqual([])
+    expect(rowsOf({ type: 'user', message: { content: [{ type: 'text', text }] } }), text).toEqual([])
+  }
+})
+
+test('parse: a prompt that names such a tag, or begins with one of its own, shows whole', () => {
+  for (const text of ['Strip `<system-reminder>` blocks, then show the rest.\nAll of it.', '<section>Fix this markup</section>']) {
+    expect(rowsOf({ type: 'user', message: { content: text } })).toEqual([prompt(text)])
+  }
+})
+
+test('parse: the calls that only report stay out, their results in a later read too', () => {
+  const skip = new Set<string>()
+  const noise = ['ToolSearch', 'mcp__savvy-progress__step', 'mcp__ccd_turn__update_plan']
+  const calls = noise.map((name, i) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `n${i}`, name, input: { query: 'x' } }] } })}\n`).join('')
+  const results = noise.map((_, i) => `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `n${i}`, content: 'noise' }] } })}\n`).join('')
+  expect(parseChunk('', calls, skip).rows).toEqual([])
+  expect(parseChunk('', results, skip).rows).toEqual([])
+})
+
+test('parse: a tool with no main field shows its first text, an MCP tool its server', () => {
+  const call = (name: string, input: unknown) => rowsOf({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'x', name, input }] } })[0]?.text
+  expect(call('TaskStop', { force: true, task_id: 'b12' })).toBe('TaskStop: b12')
+  expect(call('mcp__plugin_notes_box__add_note', { count: 2, body: 'Buy paint' })).toBe('plugin_notes_box: add_note: Buy paint')
+  expect(call('mcp__notes__list', { limit: 5, tags: ['a'] })).toBe('notes: list')
+  expect(call('Bash', { command: 'ls', description: 'List' })).toBe('Bash: ls')
+})
+
+const plan = (items: string) => ({ items: [...items].map((c, i) => ({ content: `step ${i + 1}`, status: { p: 'pending', i: 'in_progress', c: 'completed' }[c] })) })
+const marks = (steps: { status: string }[]) => steps.map(s => s.status[0]).join('')
+
+test('plan: a whole list, an advance and done with start replay; what the app refuses changes nothing', () => {
+  let now = replayPlan([], plan('ippp'))
+  expect(now[0]).toEqual({ text: 'step 1', status: 'in_progress' })
+  const after = (input: unknown) => marks((now = replayPlan(now, input)))
+  expect(after({ advance: true })).toBe('cipp')
+  expect(after({ done: [2], start: 4 })).toBe('ccpi')
+  for (const bad of [undefined, null, 'x', 7, [], {}, { advance: false }, { advance: 'yes' }, { done: 3 }, { done: [9], start: 0 }, { start: '1' }, { items: 'x' }, { items: [null] }, { items: [{ content: 'no status' }] }, { items: [{ content: 1, status: 'pending' }] }]) {
+    expect(after(bad), JSON.stringify(bad)).toBe('ccpi')
+  }
+  // The last step ends with nothing after it; `items` wins over what comes with it
+  expect(after({ advance: true })).toBe('ccpc')
+  expect(after({ ...plan('ci'), advance: true, done: [2] })).toBe('ci')
+})
+
+test('plan: it carries over reads, and a line that cannot be read leaves it', () => {
+  const call = (input: unknown, type = 'assistant') => `${JSON.stringify({ type, message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
+  const first = parseChunk('', call(plan('ipp')), new Set())
+  expect(marks(first.plan)).toBe('ipp')
+  expect(marks(parseChunk('', `${call(null)}{"type":"assistant","message":{"content":[null]}}\n${call({ advance: true })}`, new Set(), first.plan).plan)).toBe('cip')
+  // The file holds each call again under a type of its own, which is no second call
+  expect(marks(parseChunk('', call({ advance: true }, 'copy'), new Set(), first.plan).plan)).toBe('ipp')
+})
+
+test("project: the folder's own name, a worktree's repo, read from the lines that are whole", () => {
+  expect(projectOf('C:\\work\\acorn-shop')).toBe('acorn-shop')
+  expect(projectOf('/home/me/acorn-shop/')).toBe('acorn-shop')
+  expect(projectOf('C:\\work\\acorn-shop\\.claude\\worktrees\\new-door')).toBe('acorn-shop')
+  expect(projectOf('/home/me/acorn-shop/.worktrees/new-door/web')).toBe('acorn-shop')
+  expect(projectOf('')).toBe('')
+  const line = JSON.stringify({ type: 'user', cwd: '/home/me/night-bus' })
+  expect(cwdOf(`{"type":"mode"}\n{"cwd":7}\nnull "cwd"\n${line}\n${JSON.stringify({ cwd: '/elsewhere' })}`)).toBe('/home/me/night-bus')
+  // The line that the read cut says nothing yet
+  expect(cwdOf(line.slice(0, -2))).toBe('')
 })
