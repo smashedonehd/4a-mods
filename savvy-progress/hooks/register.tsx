@@ -217,7 +217,7 @@ const isNewFlow = (prev: Flow | null, input: ProgressInput, list: AgentRun[]): b
 
 // One end of one run: a follow-up that works again ends anew, under a new key
 const endKey = (a: AgentRun): string => `${a.id}@${a.endedAt}`
-const isSkipped = (f: Flow, a: AgentRun): boolean => !!f.skip?.includes(endKey(a))
+const isSkipped = (f: Flow, a: AgentRun): boolean => !!a.isPast || !!f.skip?.includes(endKey(a))
 
 // Ended: a list that has its `ran`, or a finished flow that never had a list (not one only marked)
 const isOver = (f: Flow): boolean => !!f.ran || (f.isFinished && !f.skip)
@@ -620,7 +620,7 @@ const resumedLast = (list: AgentRun[], id: string): AgentRun[] => {
 
 // Which run of its task a new one is: one more than the runs that share its description.
 const roundOf = (list: AgentRun[], description: string): number =>
-  1 + list.filter(a => norm(a.description) === norm(description) && description).length
+  1 + list.filter(a => !a.isPast && norm(a.description) === norm(description) && description).length
 
 type Listed = Awaited<ReturnType<EngineInterface['agent']['list']>>[number]
 
@@ -879,8 +879,11 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
     const status: AgentStatus = stale ? 'failed' : r.status
     const tier = tasks.find(t => norm(t.title) === norm(r.title))?.tier
     const id = `cli:${key.slice(prefix.length)}`
+    const endedAt = status === 'running' ? undefined : (r.endedAt ?? r.at)
     await update($, agents, list => {
       const old = list.find(a => a.id === id)
+      // Until it works again: a turn too short to be seen running has an end of its own
+      const isPast = old?.isPast && old.endedAt === endedAt
       const run: AgentRun = {
         id,
         type: tier ? `savvy-${tier}` : 'cli',
@@ -888,7 +891,7 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         model: r.model,
         status,
         startedAt: r.startedAt,
-        endedAt: status === 'running' ? undefined : (r.endedAt ?? r.at),
+        endedAt,
         ...(status === 'running' && at - r.at > CLI_QUIET_MS ? { unresponsive: true } : {}),
         contextTokens: r.contextTokens,
         contextMax: windowOf(r.model),
@@ -899,9 +902,11 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
         stepDone: r.stepDone,
         stepTotal: r.stepTotal,
         stepNote: r.stepNote,
+        isLinked: r.isLinked,
+        isPast,
       }
       if (old && JSON.stringify(old) === JSON.stringify(run)) return list
-      const rows = r.isLinked && status === 'running' ? resumedLast(list, id) : list
+      const rows = (r.isLinked && status === 'running') || (old?.isPast && !isPast) ? resumedLast(list, id) : list
       return old ? rows.map(a => (a.id === id ? run : a)) : [...list, run].slice(-200)
     })
     // Only the record just drawn: a linked session's next turn may have written the key again
@@ -940,7 +945,8 @@ const hasPlanRow = async ($: EngineInterface): Promise<boolean> => {
 // The current wave: the runs since the last moment none was running. A run begins
 // a wave when every run before it had ended by its start; one still running never
 // has. Worked out from the list at each draw, so nothing is kept per run.
-const waveOf = (list: AgentRun[]): AgentRun[] => {
+const waveOf = (all: AgentRun[]): AgentRun[] => {
+  const list = all.filter(a => !a.isPast)
   let from = 0
   let end = -Infinity
   list.forEach((a, i) => {
@@ -1889,9 +1895,11 @@ export const register: Register = (on, options) => {
     })
     if (input.tasks?.length) {
       // A titled flow's list starts the panel clean, its title sent first or with it: what
-      // had ended when the flow began goes, runs at work or ended since stay.
+      // had ended when the flow began goes, runs at work or ended since stay. A linked
+      // session is still there after its turn, so its row stays too, as past.
       const began = isTitled || !from?.skip ? next?.began : undefined
-      if (began !== undefined) await update($, agents, l => l.filter(a => a.status === 'running' || (a.endedAt ?? 0) > began))
+      if (began !== undefined)
+        await update($, agents, l => l.flatMap(a => (a.status === 'running' || (a.endedAt ?? 0) > began ? a : a.isLinked ? { ...a, isPast: true } : [])))
       if (next) await autoOpen($, next.title)
     }
     return { result: 'ok' }
@@ -2153,7 +2161,7 @@ export const register: Register = (on, options) => {
     const quiet = list.filter(a => a.unresponsive).reverse()
     const finished = list.filter(a => a.status !== 'running').reverse()
     const planned = plannedOf(f, countedRuns(f, list).runs)
-    const t = totals(list, at)
+    const t = totals(list.filter(a => !a.isPast), at)
     // The pane's title says "Agents"; inside, only the flow's own name.
     const title = f && !isOver(f) ? f.title : ''
 

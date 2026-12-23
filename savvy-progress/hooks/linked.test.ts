@@ -11,6 +11,7 @@ const START = 'mcp__ccd_session__start_session'
 const HOST = 'local_00000000-0000-4000-8000-000000000001'
 const HOST2 = 'local_00000000-0000-4000-8000-000000000002'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } as const
+const band = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 4, bodyColumns: 100, scroll: { offset: 0, bodyRows: 4 }, view: {} }
 const T0 = Date.parse('2026-12-23T10:00:00Z')
 const link = { parent: 'P', title: 'Agents panel', at: T0 }
 const record = { title: 'Agents panel', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0, isLinked: true }
@@ -24,7 +25,7 @@ type AgentRow = { id: string; status: string }
 function session(on: On, id: string, env: Record<string, string | undefined> = {}, entries: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: T0 })
   const store = new Map(Object.entries(entries))
-  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {}, isLocked: false }
+  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {}, onFlow: async () => {}, isLocked: false }
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', (_$, e) => {
     store.set(e.key, e.value)
@@ -44,6 +45,7 @@ function session(on: On, id: string, env: Record<string, string | undefined> = {
     return { value: {} } as never
   })
   on('state.set', async (_$, e, next) => {
+    if (e.key === 'flow') await s.onFlow()
     if (e.key === 'agents') {
       s.agents = e.value as AgentRow[]
       s.onRows()
@@ -200,6 +202,65 @@ test('linked: a linked session’s new turn joins the current wave; an env worke
   s.store.set('cli/P/E', { ...other, at: s.clock.now() })
   await s.clock.advance(1000)
   expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:E running', 'cli:X running', 'cli:C running'])
+})
+
+// The person opens its transcript and writes to it from the panel's row, also after its turn
+test('linked: a finished session keeps its row over a new list, uncounted until it works again; a finished terminal worker goes', async ($, on) => {
+  const other = { ...record, title: 'Other', isLinked: undefined }
+  const end = { status: 'done', endedAt: T0 + 1000 }
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...record, ...end }, 'cli/P/E': { ...other, ...end }, 'cli/P/X': other })
+  await start($)
+  await s.clock.advance(5000)
+  const label = async () => {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+    const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
+    await ui.unmount()
+    return texts.find(t => /^\d+\/\d+ steps$/.test(t))
+  }
+  expect(await label()).toBe('2/3 steps')
+  await call($, { tool: PROGRESS, title: 'New', tasks: [{ title: 'Agents panel', tier: 'light' }] })
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C done', 'cli:X running'])
+  expect(await label()).toBe('0/2 steps')
+  // With no list the row counts the wave, which X shares with it
+  await call($, { tool: PROGRESS, title: 'Newer' })
+  expect(await label()).toBe('0/1 steps')
+  s.store.set('cli/P/C', { ...record, at: s.clock.now() })
+  await s.clock.advance(1000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:X running', 'cli:C running'])
+  expect(await label()).toBe('0/2 steps')
+})
+
+test('linked: a kept row adds no cost and no round to the new list, and a turn too short to be seen puts it last', async ($, on) => {
+  const other = { ...record, title: 'Other', isLinked: undefined }
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...record, status: 'done', endedAt: T0 + 1000, tokens: 5000 }, 'cli/P/X': other })
+  await start($)
+  await s.clock.advance(5000)
+  await call($, { tool: PROGRESS, title: 'New', tasks: [{ title: 'Agents panel', tier: 'light' }] })
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /^≈\$0\.00 · 0 tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /Finished · 1/ })).toBeDefined()
+  await ui.unmount()
+  s.store.set('cli/P/W', { ...record, isLinked: undefined, startedAt: s.clock.now(), at: s.clock.now() })
+  await s.clock.advance(1000)
+  expect(s.agents.at(-1)).toMatchObject({ id: 'cli:W', round: 1 })
+  s.store.set('cli/P/C', { ...record, status: 'done', endedAt: s.clock.now() })
+  await s.clock.advance(1000)
+  expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:X running', 'cli:W running', 'cli:C done'])
+})
+
+test('linked: an end read while the new list is written stays out of its count', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': record, 'cli/P/X': { ...record, title: 'Other', isLinked: undefined } })
+  await start($)
+  await s.clock.advance(5000)
+  s.onFlow = async () => {
+    s.onFlow = async () => {}
+    s.store.set('cli/P/C', { ...record, status: 'done', endedAt: T0 + 4000 })
+    await s.clock.advance(1000)
+  }
+  await call($, { tool: PROGRESS, title: 'New', tasks: [{ title: 'Build it', tier: 'light' }] })
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+  expect(await ui.find({ text: /^0\/2 steps$/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('linked: a link nobody used for 30 days goes', async ($, on) => {
