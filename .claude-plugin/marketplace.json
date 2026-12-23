@@ -48,7 +48,7 @@
     {
       "name": "next-step",
       "source": "./next-step",
-      "description": "Tells Claude which check is due on a branch (simplify, review and on which model, fixes, re-review, or shipping it), worked out from the diff and from the checks that really ran. Runs nothing itself, calls no model and asks nobody"
+      "description": "Tells Claude which check is due on a branch (simplify, review and on which model, fixes, re-review, or shipping it), worked out from the diff and from the checks that really ran; has Claude name the model of each subagent by the kind of work, and check a merged change where it is used. Runs nothing itself, calls no model and asks nobody"
     }
   ]
 }
