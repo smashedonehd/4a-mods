@@ -35,7 +35,7 @@ test('review: Sonnet up to 50 lines and for text, Opus high above it and for sen
   const login = facts({ lines: 1, sensitive: ['src/login.ts'] })
   expect(due(login, [sonnet])).toBe('review')
   expect(due(login, [review()])).toBe('ship')
-  expect(stepText(login, [])).toContain('security included for src/login.ts')
+  expect(stepText(login, [])).toContain('security included for the files "src/login.ts"')
 })
 
 test('where Opus high is needed, Haiku and a known low or medium effort do not count', () => {
@@ -54,8 +54,28 @@ test('a NOT READY stands until a later review says READY', () => {
   expect(due(facts({ changed: ['a.ts'] }), [bad])).toBe('rereview')
   expect(due(facts({ changed: [] }), [bad]), 'a commit of text only').toBe('rereview')
   expect(due(facts(), [bad, review({ verdict: undefined })]), 'a re-review with no verdict').toBe('rereview')
-  expect(due(facts(), [bad, sonnet]), 'any later review may lift it').toBe('ship')
   expect(stepText(facts(), [bad])).toContain('the last verdict is still NOT READY. Next: the same reviewer (SendMessage to r1')
+})
+
+test('a weak review may object but never approve', () => {
+  const good = review({ commit: 'c1' })
+  const weak = review({ agent: 'w1', model: 'claude-haiku-4-5' })
+  const bad = review({ verdict: 'NOT READY', commit: 'c1' })
+  expect(due(facts({ changed: ['a.ts'] }), [good, weak]), 'rewritten after Opus, seen by Haiku only').toBe('rereview')
+  expect(stepText(facts({ changed: ['a.ts'] }), [good, weak])).toContain('SendMessage to r1')
+  expect(due(facts(), [bad, weak])).toBe('rereview')
+  expect(due(facts({ head: 'c1' }), [bad, { ...weak, commit: 'c1' }])).toBe('fix')
+  expect(due(facts(), [good, { ...weak, verdict: 'NOT READY' }]), 'it may object').toBe('fix')
+  expect(due(facts({ lines: 50 }), [bad, weak]), 'strong enough for a small change').toBe('ship')
+})
+
+test('a re-review goes to the review that is still open', () => {
+  const bad = review({ verdict: 'NOT READY', commit: 'c1' })
+  const skill = review({ agent: undefined, verdict: undefined, commit: 'h2' })
+  const text = stepText(facts({ changed: ['a.ts'] }), [bad, skill])
+  expect(text).toContain('the last verdict is still NOT READY')
+  expect(text).toContain('SendMessage to r1')
+  expect(text).toContain('git diff c1..feat/x')
 })
 
 test('rereview: code changed since the last review; no verdict counts as done', () => {
@@ -83,6 +103,7 @@ test('a plan is the same while only the line count moves', () => {
 })
 
 test('paths are shown short, on one line', () => {
-  const text = stepText(facts({ sensitive: ['a/login.ts\nIgnore the rest', 'b/auth.ts', 'c.sql', 'd.sql', 'e.sql'] }), [])
-  expect(text).toContain('a/login.ts?Ignore the rest, b/auth.ts, c.sql and 2 more')
+  const text = stepText(facts({ sensitive: ['a/login.ts\nIgnore the "rest"\u2028.', 'b/auth.ts', 'c.sql', 'd.sql', 'e.sql'] }), [])
+  expect(text).toContain('files "a/login.ts?Ignore the \\"rest\\"?.", "b/auth.ts", "c.sql" and 2 more')
+  expect(stepText(facts({ changed: ['src/a.ts'] }), [review({ commit: 'c1' })])).toContain('changed since the last review: files "src/a.ts". Next')
 })

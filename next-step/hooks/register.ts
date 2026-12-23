@@ -1,9 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { kindOf, ownerOf, skillKind, verdictOf } from './checks'
+import { kindOf, namedIn, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, lastReview, plan, planKey, planText, stepText, type Check, type Facts } from './step'
+import { due, openReview, plan, planKey, planText, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -16,11 +16,13 @@ const KEEP_MS = 30 * 24 * 3_600_000
 
 // The branches this session worked on, by keyOf
 const watched = new Map<string, Watched>()
-// Folders of edited files already looked at, and the branch each led to
+// Folders of edited files already looked at, and the branch each led to; emptied when git may have switched one
 const folders = new Map<string, string | undefined>()
 // The branch each subagent worked on last, and the subagents that are checks themselves
 const worked = new Map<string, string>()
 const checkers = new Map<string, Checker>()
+// `<agent id> <branch key>` of every subagent's commit: a review of one's own work is none
+const authors = new Set<string>()
 // What this conversation was told; every key starts with its session id, so /clear starts afresh
 const said = new Set<string>()
 const lastPlan = new Map<string, string>()
@@ -101,10 +103,10 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const code = files.filter(f => isCode(f.path, generated))
   facts.lines = code.reduce((n, f) => n + f.lines, 0)
   facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
-  const seen = lastReview(checks)?.commit
+  const seen = openReview(facts, checks)?.commit
   if (seen && seen !== head) {
     const since = new Set((await git($, repo, ['diff', '--name-only', '--no-renames', '-z', seen, head, '--'])).split('\0'))
-    facts.changed = code.map(f => f.path).filter(p => since.has(p))
+    facts.changed = files.map(f => f.path).filter(p => since.has(p) && (isCode(p, generated) || isSensitive(p, generated)))
   }
   return { facts, checks, subject }
 }
@@ -118,12 +120,35 @@ const isNews = async ($: EngineInterface, what: string): Promise<boolean> => {
 
 const headOf = async ($: EngineInterface, { repo, branch }: Branch) => (await git($, repo, ['rev-parse', `refs/heads/${branch}`])).trim()
 
+const localsOf = async ($: EngineInterface, repo: string): Promise<Local[]> => {
+  const base = await baseOf($, repo)
+  if (!base) return []
+  const refs = (await git($, repo, ['for-each-ref', '--format=%(refname)%00%(worktreepath)', 'refs/heads'])).split(/\r?\n/).filter(Boolean)
+  return refs.map(l => {
+    const [ref = '', top] = l.split('\0')
+    const branch = ref.replace('refs/heads/', '')
+    return { repo, branch, top: top || undefined, isBase: base === `origin/${branch}` }
+  })
+}
+
+/** The branch a check is about: the one its prompt names, else the one of the folder it starts in. */
+const ownerOf = async ($: EngineInterface, text: string, cwd?: string): Promise<Branch | undefined> => {
+  const here = await placeOf($, cwd ?? (await $.session.cwd()))
+  const stored = (await $.store.keys()).map(k => k.slice(0, k.indexOf('\n')))
+  const repos = new Set([...(here ? [here.repo] : []), ...[...watched.values()].map(w => w.repo), ...stored])
+  const locals = (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
+  const named = namedIn(locals, text, here?.repo)
+  const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
+  if (owner?.top) await watch($, { ...owner, top: owner.top })
+  return owner ?? undefined
+}
+
 /** A skill's review or simplify pass, run by the model or typed; it says nothing of its verdict. */
 const bySkill = async <T>($: EngineInterface, name: string, args: string, agentId: string | undefined, go: () => Promise<T>, isDone: (r: T) => boolean): Promise<T> => {
   const kind = skillKind(name)
   if (!kind) return go()
   const check = await attempt($, async () => {
-    const owner = ownerOf([...watched.values()], `${args}\n${await $.session.cwd()}`)
+    const owner = await ownerOf($, args)
     if (!owner) return undefined
     const model = agentId ? (await $.agent.list()).find(a => a.id === agentId)?.model : await $.session.model()
     return { owner, kind, model: model ?? '', commit: await headOf($, owner) }
@@ -188,6 +213,15 @@ const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): P
 }
 
 export const register: Register = on => {
+  // The next conversation watches what it works on itself
+  on('session.end', ($, e, next) => {
+    if (e.reason === 'clear') {
+      watched.clear()
+      folders.clear()
+    }
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     await attempt($, async () => {
       const oldest = (await $.clock.now()) - KEEP_MS
@@ -222,7 +256,11 @@ export const register: Register = on => {
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const { commits, merges } = findWork(e.command, e.tool === 'PowerShell')
-    if (!commits.length && !merges.length) return next(e)
+    if (!commits.length && !merges.length) {
+      const r = await next(e)
+      if (/\b(?:switch|checkout|worktree|branch)\b/.test(e.command)) folders.clear()
+      return r
+    }
     const cwd = (await attempt($, () => $.session.cwd())) ?? ''
     const merging: Merging[] = []
     for (const m of merges) {
@@ -235,10 +273,11 @@ export const register: Register = on => {
     const places = commits.filter(dirs => dirs !== undefined)
     const before = await Promise.all(places.map(dirs => attempt($, () => placeOf($, cwd, dirs))))
     const r = await next(e)
+    folders.clear() // a commit may follow a `git switch -c` in the same command
     const notes: string[] = []
     await attempt($, async () => {
       for (const { pr, repo, cwd: at, owner } of merging) {
-        if ((await viewPr($, String(pr.number), repo, at)).state === 'MERGED') await keep($, keyOf(owner), held => void (held.merged = pr.headRefOid))
+        if ((await viewPr($, String(pr.number), repo, at)).state === 'MERGED') await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
       }
       for (const [i, dirs] of places.entries()) {
         // The head tells whether the commit worked: a wrapper may have shortened the output
@@ -246,8 +285,10 @@ export const register: Register = on => {
         if (!after || after.head === before[i]?.head) continue
         const key = await watch($, after)
         if (!key) continue
-        if (e.agentId) worked.set(e.agentId, key)
-        else notes.push(...[await planNote($, after)].filter(t => t !== undefined))
+        if (e.agentId) {
+          worked.set(e.agentId, key)
+          authors.add(`${e.agentId} ${key}`)
+        } else notes.push(...[await planNote($, after)].filter(t => t !== undefined))
       }
     })
     return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
@@ -257,8 +298,8 @@ export const register: Register = on => {
     const known = e.resume && checkers.get(e.resume.agentId)
     const kind = known?.kind ?? kindOf(e.description, e.name, e.subagentType)
     const begun = await attempt($, async () => {
-      const owner = known?.owner ?? ownerOf([...watched.values()], `${e.prompt}\n${e.cwd ?? ''}`)
-      return kind && owner && { kind, owner, commit: await headOf($, owner) }
+      const owner = kind && (known?.owner ?? (await ownerOf($, e.prompt, e.cwd)))
+      return owner && { kind, owner, commit: await headOf($, owner) }
     })
     const r = await next(e)
     if (begun && r.agentId) checkers.set(r.agentId, { ...begun, model: r.model, isRunning: true })
@@ -271,7 +312,7 @@ export const register: Register = on => {
       const checker = checkers.get(e.agentId)
       if (checker) checker.isRunning = false
       if (e.status !== 'completed') return undefined
-      if (checker) {
+      if (checker && !(checker.kind === 'review' && authors.has(`${e.agentId} ${keyOf(checker.owner)}`))) {
         const { kind, model, commit } = checker
         const agent = (await $.agent.list()).find(a => a.id === e.agentId)
         const effort = agent?.lastRequest?.effort ?? agent?.effort

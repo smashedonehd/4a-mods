@@ -13,6 +13,12 @@ type Repo = {
   isDirty?: boolean
   base?: string
   ahead?: number
+  /** The repository it is a worktree of; its own when left out */
+  git?: string
+  /** The branch exists, but in no checkout */
+  isAway?: boolean
+  /** Older commits, as far as they differ */
+  commits?: Record<string, Partial<Repo>>
 }
 const DAY = 24 * 3_600_000
 const T0 = Date.parse('2026-12-20T10:00:00Z')
@@ -34,8 +40,10 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     ran: [] as string[],
     shellResult: { result: {}, text: 'ok' } as object,
     spawned: 0,
-    /** What the other Stop hooks answer */
+    toolResult: { result: {}, text: 'ok' } as object,
+    /** What the other hooks answer */
     beneath: {} as object,
+    reported: undefined as object | undefined,
   }
   mock.clock(on, { now: T0 })
   mock.store(on, stored)
@@ -52,11 +60,19 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
       const [flag, value = ''] = args.splice(0, 2)
       if (flag === '-C') at = /^(?:[A-Za-z]:)?\//.test(value) ? slashes(value) : `${at}/${value}`
     }
-    const top = Object.keys(w.repos).find(t => at === t || at.startsWith(`${t}/`))
-    const r = top && w.repos[top]
-    if (!r) return answer('', 128)
+    const gitOf = (t: string) => w.repos[t]?.git ?? `${t}/.git`
+    const tops = Object.keys(w.repos).sort((a, b) => b.length - a.length)
+    const top = tops.find(t => at === t || at.startsWith(`${t}/`)) ?? tops.find(t => gitOf(t) === at)
+    if (!top) return answer('', 128)
     const said = args.join(' ')
-    if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${top}/.git\n`)
+    const family = tops.filter(t => gitOf(t) === gitOf(top))
+    if (args[0] === 'for-each-ref') return answer(family.map(t => `refs/heads/${w.repos[t]?.branch}\0${w.repos[t]?.isAway ? '' : t}\n`).join(''))
+    // The branch or the commit that is asked about, else the checkout's own
+    const asked = (ref: string) => args.some(a => a === ref || a.endsWith(`..${ref}`) || a === `${ref}^{commit}`)
+    const all = [top, ...family].map(t => w.repos[t] as Repo)
+    const old = all.flatMap(x => Object.entries(x.commits ?? {}).map(([head, over]) => ({ ...x, ...over, head }))).find(x => asked(x.head))
+    const r = old ?? all.find(x => asked(`refs/heads/${x.branch}`) || asked(x.head)) ?? (all[0] as Repo)
+    if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${gitOf(top)}\n`)
     if (said.includes('refs/remotes/origin/dev')) return answer(r.base === 'origin/dev' ? 'b0\n' : '', r.base === 'origin/dev' ? 0 : 1)
     if (args[0] === 'symbolic-ref') return answer(r.base ? `${r.base}\n` : '', r.base ? 0 : 1)
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
@@ -71,6 +87,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     throw new Error(`no answer for ${said}`)
   })
   on('session.start', () => ({ cwd: '.' }) as never)
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
   on('session.cwd', () => ({ value: w.cwd }) as never)
   on('session.id', () => ({ value: w.session }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-6' }) as never)
@@ -83,11 +100,11 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
       w.shell(e.command)
       return w.shellResult as never
     }
-    return { result: {}, text: 'ok' } as never
+    return w.toolResult as never
   })
   on('command.run', () => ({}) as never)
   on('agent.spawn', (_$, e) => ({ model: e.model ?? 'claude-opus-5-6', agentId: e.resume?.agentId ?? `a${++w.spawned}` }) as never)
-  on('agent.report', (_$, e) => ({ text: e.text }) as never)
+  on('agent.report', (_$, e) => (w.reported ?? { text: e.text }) as never)
   on('classic.Stop', () => w.beneath as never)
   return w
 }
@@ -171,7 +188,7 @@ test('a review by an agent: verdict, effort and model decide', async ($, on) => 
   await spawn($, 'Look again', { resume: { agentId: id } })
   expect(await report($, id, 'READY'), 'resumed under any description').toContain('every check is done. Next: push, PR and merge')
   Object.assign(r, { head: 'c3', since: { c2: ['src/a.ts', 'from-dev.ts'] } })
-  expect(await stop($)).toContain('changed since the last review: src/a.ts. Next')
+  expect(await stop($)).toContain('changed since the last review: files "src/a.ts". Next')
   Object.assign(r, { head: 'c4', since: { c2: ['from-dev.ts', 'README.md'] } })
   expect(await stop($), 'only files of the branch’s own diff').toContain('every check is done')
 })
@@ -186,14 +203,144 @@ test('the step is not asked for while such a check runs', async ($, on) => {
   expect(await report($, 'a7', 'Built.')).toContain('every check is done')
 })
 
-test('checks belong to the branch their prompt names, or to none', async ($, on) => {
-  world(on, { '/w/x': repo(), '/w/y': repo({ branch: 'feat/y' }) })
+const DONE = 'every check is done'
+const APP = '/w/app/.git'
+/** One repository: a checkout of the base branch and two worktrees. */
+const app = () => ({
+  '/w/app': repo({ branch: 'dev', head: 'd1', git: APP }),
+  '/w/x': repo({ git: APP }),
+  '/w/y': repo({ branch: 'feat/y', head: 'y1', git: APP }),
+})
+
+test('a check belongs to the branch its prompt names, else to the folder it starts in', async ($, on) => {
+  const w = world(on, app())
   await start($)
   await edit($)
-  await edit($, '/w/y/b.ts')
-  expect(await report($, await spawn($, 'Review'), 'READY'), 'none named').toBe('READY')
+  expect(await report($, await spawn($, 'Review'), 'READY'), 'the only branch worked on, but not named').toBe('READY')
+  expect(await report($, await spawn($, 'Review', { prompt: 'Look at feat/x and feat/y.' }), 'READY'), 'two named').toBe('READY')
+  expect(await report($, await spawn($, 'Review', { prompt: 'Look at feat/y.' }), 'READY')).toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
+  expect(await report($, await spawn($, 'Review', { cwd: '/w/x/src' }), 'READY')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+  w.cwd = '/w/x'
+  expect(await report($, await spawn($, 'Review', { prompt: 'Look at /w/app/src.' }), 'READY'), 'the base branch by its folder').toBe('READY')
+  expect(await report($, await spawn($, 'Review'), 'NOT READY'), 'the session’s folder').toContain('feat/x (100 code lines against origin/dev): the last review said NOT READY')
+})
+
+test('a new chat whose first act is the review', async ($, on) => {
+  const w = world(on, app())
+  await start($)
+  expect(await stop($)).toBeUndefined()
+  const id = await spawn($, 'Review', { prompt: 'Review /w/x, please.' })
+  expect(await stop($), 'the branch is watched from then on').toContain('feat/x')
+  expect(await report($, id, 'READY')).toContain(DONE)
+  Object.assign(w.repos['/w/y'] as Repo, { isAway: true })
+  expect(await report($, await spawn($, 'Review', { prompt: 'Review feat/y.' }), 'READY'), 'a branch checked out nowhere').toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('a branch of another repository is known by its record', async ($, on) => {
+  world(on, { '/w/x': repo(), '/w/y': repo({ branch: 'feat/y', head: 'y1' }), '/w/z': repo({ branch: 'feat/z', head: 'z1' }) }, { '/w/y/.git\nfeat/old': { checks: [], at: T0 } })
+  await start($)
   expect(await report($, await spawn($, 'Review', { prompt: 'Look at feat/y.' }), 'READY')).toContain('feat/y')
-  expect(await report($, await spawn($, 'Review', { cwd: '/w/x' }), 'READY')).toContain('feat/x')
+})
+
+test('a review by an agent that committed on the branch does not count; one that only edited does', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  let id = await spawn($, 'Review feat/x')
+  await commit($, w, 'c2', { over: { agentId: id } })
+  expect(await report($, id, 'READY')).toContain('no review yet')
+  id = await spawn($, 'Review feat/x')
+  await edit($, undefined, id)
+  expect(await report($, id, 'READY')).toContain(DONE)
+})
+
+test('files that are no code: not counted, but the sensitive ones ask for a review and a re-review', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 40], ['README.md', 1000]] }) })
+  await start($)
+  expect((await commit($, w, 'c2')).context?.[0]).toMatch(/has 40 code lines .*\n1\. one agent on Sonnet/)
+  const r = w.repos['/w/x'] as Repo
+  r.diff = [['src/a.ts', 40], ['.claude/settings.json', 3]]
+  expect((await commit($, w, 'c3')).context?.[0]).toMatch(/has 40 code lines .*\n1\. one agent on Opus .* security included for the files ".claude\/settings.json"/)
+  await report($, await spawn($, 'Review feat/x'), 'READY')
+  Object.assign(r, { head: 'c4', since: { c3: ['.claude/settings.json'] } })
+  expect(await stop($)).toContain('changed since the last review: files ".claude/settings.json"')
+})
+
+test('a weak review does not move the commit a re-review starts from', async ($, on) => {
+  const w = world(on)
+  await start($)
+  const id = await spawn($, 'Review feat/x')
+  await report($, id, 'READY')
+  Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', since: { c1: ['src/a.ts'] } })
+  expect(await report($, await spawn($, 'Review feat/x', { model: 'claude-haiku-4-5' }), 'READY')).toContain(`Next: the same reviewer (SendMessage to ${id}`)
+})
+
+test('after a switch of branches in a checkout the new one is watched', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  w.shell = () => void Object.assign(w.repos['/w/x'] as Repo, { branch: 'feat/z', head: 'z1' })
+  await sh($, 'git switch feat/z')
+  await edit($)
+  expect(await stop($)).toContain('feat/z')
+})
+
+test('after /clear the branches of the old conversation are let go', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  await $.session.end({ reason: 'other', sessionId: 's1' } as never)
+  expect(await stop($)).toContain('no review yet')
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  w.session = 's2'
+  expect(await stop($)).toBeUndefined()
+  await edit($)
+  expect(await stop($), 'until one is worked on').toContain('no review yet')
+})
+
+test('a denied or failed edit watches nothing', async ($, on) => {
+  const w = world(on)
+  await start($)
+  for (const toolResult of [{ deny: 'no' }, { isError: true, result: 'no', text: 'no' }]) {
+    w.toolResult = toolResult
+    await edit($)
+    expect(await stop($)).toBeUndefined()
+  }
+})
+
+test('a running check of another kind or branch does not silence a report', async ($, on) => {
+  world(on, app())
+  await start($)
+  await edit($, undefined, 'a7')
+  await spawn($, 'Simplify feat/x', { prompt: 'On feat/x.' })
+  await spawn($, 'Review feat/y', { prompt: 'On feat/y.' })
+  expect(await report($, 'a7', 'Built.')).toContain('feat/x (100 code lines against origin/dev): no review yet')
+})
+
+test('what other hooks add or take is left alone', async ($, on) => {
+  const w = world(on)
+  await start($)
+  w.shellResult = { result: {}, text: 'ok', context: ['of another hook'] }
+  const { context } = await commit($, w, 'c2')
+  expect(context?.length).toBe(2)
+  expect(context?.[0]).toBe('of another hook')
+  const id = await spawn($, 'Review feat/x')
+  w.reported = { consumed: 'kept' }
+  expect(await $.agent.report({ agentId: id, subagentType: 'x', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'READY' } as never)).toEqual({ consumed: 'kept' } as never)
+})
+
+test('a skill that failed is no check; one in a subagent ran on that agent’s model', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  w.toolResult = { isError: true, result: 'no', text: 'no' }
+  await $.tool.call({ tool: 'Skill', skill: 'code-review' } as never)
+  expect(await stop($)).toContain('no review yet')
+  w.toolResult = { result: {}, text: 'ok' }
+  w.agents = [{ id: 'a9', model: 'claude-haiku-4-5' }]
+  await $.tool.call({ tool: 'Skill', skill: 'code-review', agentId: 'a9' } as never)
+  w.session = 's2'
+  expect(await stop($)).toContain('no review strong enough for that yet')
 })
 
 test('skills and typed commands are records too, and records outlive the conversation', async ($, on) => {
@@ -221,6 +368,17 @@ test('Stop: once for a branch, head and step', async ($, on) => {
   ;(w.repos['/w/x'] as Repo).head = 'c2'
   expect(await stop($, { stop_hook_active: true }), 'the same step again in a turn already sent on').toBeUndefined()
   expect(await stop($), 'a new head').toContain('no review yet')
+  await report($, await spawn($, 'Review feat/x'), 'NOT READY')
+  expect(await stop($, { stop_hook_active: true }), 'a new step in a turn already sent on').toContain('Next: fix')
+})
+
+test('Stop: another branch at the same commit is told too', async ($, on) => {
+  world(on, { '/w/x': repo(), '/w/y': repo({ branch: 'feat/y' }) })
+  await start($)
+  await edit($)
+  expect(await stop($)).toContain('feat/x')
+  await edit($, '/w/y/b.ts')
+  expect(await stop($)).toContain('feat/y')
 })
 
 test('Stop is silent when nobody is to be told', async ($, on) => {
@@ -232,7 +390,13 @@ test('Stop is silent when nobody is to be told', async ($, on) => {
     expect(await stop($, { last_assistant_message }), last_assistant_message).toBeUndefined()
   }
   expect(await stop($, { permission_mode: 'plan' })).toBeUndefined()
-  expect(await stop($, { background_tasks: [{ id: '1', type: 'subagent', status: 'running', description: '' }] })).toBeUndefined()
+  for (const type of ['subagent', 'teammate', 'in_process_teammate', 'workflow']) {
+    expect(await stop($, { background_tasks: [{ id: '1', type, status: 'running', description: '' }] }), type).toBeUndefined()
+  }
+  expect(await stop($, { agent_id: 'a1' })).toBeUndefined()
+  w.beneath = { preventContinuation: true }
+  expect(await stop($)).toBeUndefined()
+  w.beneath = {}
   w.surfaces = []
   expect(await stop($), 'a session that draws nowhere').toBeUndefined()
   w.surfaces = ['terminal']
@@ -269,6 +433,37 @@ test('a merge is denied once for a head, then goes through and is recorded', asy
   expect(await stop($), 'this head was merged').toBeUndefined()
   ;(w.repos['/w/x'] as Repo).head = 'c2'
   expect(await stop($), 'work after the merge').toContain('no review yet')
+})
+
+test('a merge that is only queued is not recorded, and a new head is denied anew', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  await sh($, 'gh pr merge 5 --auto')
+  await sh($, 'gh pr merge 5 --auto')
+  expect(w.ran.length).toBe(1)
+  expect(await stop($), 'still open').toContain('no review yet')
+  ;(w.repos['/w/x'] as Repo).head = w.pr.headRefOid = 'c2'
+  expect((await sh($, 'gh pr merge 5 --auto')).deny).toContain('no review yet')
+})
+
+test('the head of the PR is judged, not the local one', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ commits: { c1: {} } }) })
+  await start($)
+  await report($, await spawn($, 'Review feat/x'), 'READY')
+  Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', since: { c1: ['src/a.ts'] } })
+  await sh($, 'gh pr merge 5')
+  expect(w.ran).toEqual(['gh pr merge 5'])
+})
+
+test('the checks of merged work do not count for later work on the branch', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await report($, await spawn($, 'Review feat/x'), 'READY')
+  w.shell = () => void (w.pr.state = 'MERGED')
+  await sh($, 'gh pr merge 5')
+  ;(w.repos['/w/x'] as Repo).head = 'c2'
+  expect(await stop($)).toContain('no review yet')
 })
 
 test('a subagent’s merge is denied too; a branch with all checks done merges at once', async ($, on) => {
