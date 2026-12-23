@@ -52,15 +52,15 @@ function transcript(file, cut) {
     if (!['user', 'assistant', 'queue-operation'].includes(e.type)) continue
     const at = Date.parse(e.timestamp) || s.at
     const c = e.message?.content
-    const blocks = Array.isArray(c) ? c : []
+    const blocks = Array.isArray(c) ? c.filter(Boolean) : []
     const results = blocks.filter(b => b.type === 'tool_result')
     // The app itself writes a synthetic line when it reopens a session; that is not Claude working.
     const synthetic = e.message?.model === '<synthetic>'
     if (at > cut) {
       before ??= copy()
-      // The old process can outlive the app and write on for a while. A new one starts with a line of the app, a prompt,
-      // or a result that says the call was interrupted.
-      if (synthetic || (e.type === 'user' && (!results.length || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
+      // The old process can outlive the app and write on for a while. A new one starts with a line of the app, a prompt
+      // (a meta entry without an origin is a note Claude Code makes at any step), or a result that says the call was interrupted.
+      if (synthetic || (e.type === 'user' && ((!results.length && (!e.isMeta || e.origin)) || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
       if (stopped && e.type === 'assistant' && !synthetic) wokenAt ||= at
     }
     // Only the text: a notice quoted in the result of a call is not one.
@@ -100,15 +100,17 @@ function transcript(file, cut) {
       continue
     }
     const said = textOf(c).replace(/<system-reminder[\s\S]*?<\/system-reminder[^>]*>/g, '').trim()
-    // A message from another session or from the parent of an agent is a request, though it is marked as meta.
-    const sent = ['peer', 'coordinator'].includes(e.origin?.kind)
-    if ((e.isMeta && !sent) || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
+    // A meta entry with an origin is a request: a message from another session or from the parent of an agent, a notice.
+    if ((e.isMeta && !e.origin) || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
     s.at = at
     s.done = said.startsWith('[Request interrupted')
     s.handed = false
   }
   return { file, id: path.basename(file, '.jsonl'), cwd, entrypoint, wokenAt, before: before ?? copy(), stopped: stopped ?? copy(), now: s }
 }
+
+/** When a process that outlived the restart wrote last. */
+const wroteOn = (s, cut) => s.at > cut && s.at
 
 /** Calls whose result never came: they may or may not have happened. */
 const unanswered = s => s.done ? [] : [...s.uses].filter(([id]) => !s.answered.has(id)).map(([, u]) => u)
@@ -144,7 +146,7 @@ function deadAgents(files, told, cut, died) {
     const background = commands(b.uses, new Map([...told, ...b.told]), died)
     // One that ended its turn without a handback may wait for its own command.
     if (b.done && !background.length) continue
-    out.push({ id, what, again: wokenAt && now.at, finished: now.handed || now.done, unanswered: unanswered(stopped), background })
+    out.push({ id, what, wroteOn: wroteOn(stopped, cut), again: wokenAt && now.at, finished: now.handed || now.done, unanswered: unanswered(stopped), background })
   }
   return out
 }
@@ -172,13 +174,13 @@ function deadRuns(ts, told, toldSince, cut, died) {
         if (!/^agent-[\w-]+\.jsonl$/.test(f.name)) continue
         const t = transcript(path.join(d, f.name), cut)
         last = Math.max(last, t.before.at)
-        again = Math.max(again, t.wokenAt && t.now.at)
+        again = Math.max(again, t.now.at)
       }
     }
     if (died - (last || r.at) > RECENT) continue
     const launch = lastLaunch(id, 'now')
-    // Resumed with every result saved, a run starts no agent.
-    if (launch.at > cut) again = Math.max(again, launch.at)
+    // Only a new launch resumes a run: the old process can start the next agent after the restart. With every result saved, a resumed run starts none.
+    again = launch.at > cut ? Math.max(again, launch.at) : 0
     out.push({ id, script: r.script, again, finished: ended(launch, toldSince), saved: saved.size, started: started.size, open: [...started].filter(([k]) => !saved.has(k)).map(([, l]) => l) })
   }
   return out
@@ -195,7 +197,7 @@ function inspect(files, cut, died) {
   // From every transcript: a command goes on over a clear.
   const background = commands(new Map(ts.flatMap(t => [...t.before.uses])), told, died)
   return {
-    id: main.id, cwd: main.cwd, entrypoint: main.entrypoint, at: b.at, words: b.words, cut: !b.done, unanswered: unanswered(main.stopped), background,
+    id: main.id, cwd: main.cwd, entrypoint: main.entrypoint, at: b.at, words: b.words, cut: !b.done, unanswered: unanswered(main.stopped), background, wroteOn: wroteOn(main.stopped, cut),
     agents: deadAgents(files, told, cut, died), runs: deadRuns(ts, told, toldSince, cut, died), wokenAt: Math.min(...ts.map(t => t.wokenAt || Infinity)),
   }
 }
@@ -283,11 +285,12 @@ const gitState = cwd => {
 const call = u => `${u.name} "${clip(u.input.description ?? u.input.command ?? u.input.file_path ?? u.input.title ?? u.input.message ?? Object.values(u.input).find(v => typeof v === 'string'), 110)}" (${stamp(u.at).slice(11)})`
 
 function show(s, n) {
+  const until = x => x.wroteOn ? `, wrote until ${stamp(x.wroteOn).slice(11)}` : ''
   const out = [`${n}. ${s.title ?? (s.entrypoint === 'claude-desktop' ? '(desktop app)' : '(terminal)')}  ${s.address ?? s.id}`]
-  out.push(`   ${s.cut ? 'cut mid-turn' : 'turn finished, still waiting'}, last entry ${stamp(s.at)}; ${s.wokenAt < Infinity ? `working again since ${stamp(s.wokenAt).slice(11)}` : 'not woken'}`)
+  out.push(`   ${s.cut ? 'cut mid-turn' : 'turn finished, still waiting'}, last entry ${stamp(s.at)}; ${s.wokenAt < Infinity ? `working again since ${stamp(s.wokenAt).slice(11)}` : `not woken${until(s)}`}`)
   out.push(`   folder ${s.cwd} (${fs.existsSync(s.cwd ?? '') ? gitState(s.cwd) : 'MISSING'})`)
   for (const u of s.unanswered) out.push(`   no result: ${call(u)}`)
-  const state = x => !x.again ? 'dead' : x.finished ? 'finished since' : `running again, last entry ${stamp(x.again).slice(11)}`
+  const state = x => !x.again ? `dead${until(x)}` : x.finished ? 'finished since' : `running again, last entry ${stamp(x.again).slice(11)}`
   for (const a of s.agents) {
     out.push(`   agent ${a.id} "${clip(a.what, 60)}": ${state(a)}`)
     for (const u of a.unanswered) out.push(`     no result: ${call(u)}`)

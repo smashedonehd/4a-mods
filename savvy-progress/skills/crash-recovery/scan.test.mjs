@@ -29,7 +29,7 @@ const untouched = (id, min) => fs.utimesSync(path.join(root, 'p', `${id}.jsonl`)
 const inBackground = file => `Command running in background with ID: x. Output is being written to: ${file}. You will be notified.`
 
 // Cut in the middle of a call, and the app only reopened it; a broken line and one without a time do not stop the scan.
-main('cut', [ask(-5, 'go'), '{broken', { type: 'user', message: { content: 'no time' } }, use(-4, 'u1', 'Bash', { description: 'save the file' }), say(1, 'No response requested.', '<synthetic>')])
+main('cut', [ask(-5, 'go'), '{broken', { type: 'user', message: { content: 'no time' } }, { type: 'user', message: { content: [null] } }, use(-4, 'u1', 'Bash', { description: 'save the file' }), say(1, 'No response requested.', '<synthetic>')])
 app('cut', ['cut'])
 
 // The old process wrote on for a few seconds after the app was back: not woken, and the call it made then has no result.
@@ -44,8 +44,8 @@ app('woken', ['woken'])
 main('asked', [ask(-30, 'go'), say(-20, 'All done.'), sent(-0.5, 'peer')])
 app('asked', ['asked'])
 
-// Turn finished, one agent of each kind. a2, a3, a5, a6 and a12 were not killed by the crash. A notice quoted in a result is not one.
-main('agents', [ask(-30, 'go'), use(-29, 'u1', 'Agent'), got(-29, 'u1'), note(-15, 'a7'), note(-9, 'a3'), use(-1, 'u2', 'Bash'), got(-1, 'u2', note(0, 'a1').content), say(-1, 'Waiting for the agents.')])
+// Turn finished, one agent of each kind. a2, a3, a5, a6, a12 and a13 were not killed by the crash. A notice quoted in a result is not one.
+main('agents', [ask(-30, 'go'), use(-29, 'u1', 'Agent'), got(-29, 'u1'), note(-15, 'a7'), note(-18, 'ab13'), note(-9, 'a3'), use(-1, 'u2', 'Bash'), got(-1, 'u2', note(0, 'a1').content), say(-1, 'Waiting for the agents.')])
 agent('agents', 'a1', [ask(-29, 'work'), use(-2, 'x', 'Read'), got(-2, 'x')])
 agent('agents', 'a2', [ask(-29, 'work'), ...handback(-3)])
 agent('agents', 'a3', [ask(-29, 'work'), use(-10, 'x', 'Read')]) // stopped, and the chat was told
@@ -53,12 +53,14 @@ agent('agents', 'a4', [ask(-29, 'work'), ...handback(-12), ask(-11, 'one more th
 agent('agents', 'a5', [ask(-200, 'work'), use(-190, 'x', 'Read')]) // long silent: stopped earlier
 agent('agents', 'a6', [ask(-29, 'work'), say(-2, 'My report.')])
 agent('agents', 'a7', [ask(-29, 'work'), use(-16, 'x', 'Read'), ask(-11, 'go on'), use(-1, 'y', 'Bash')]) // stopped once, then sent on
-agent('agents', 'a8', [ask(-29, 'work'), use(-0.1, 'q', 'Read'), got(0.2, 'q'), use(0.3, 'z', 'Bash')]) // its process wrote on after the restart
+const wroteOn = [ask(-29, 'work'), use(-0.1, 'q', 'Read'), got(0.2, 'q'), ask(0.2, '[Image: original 10x10]', { isMeta: true }), use(0.3, 'z', 'Bash')]
+agent('agents', 'a8', wroteOn) // its process wrote on after the restart
 agent('agents', 'a9', [ask(-29, 'work'), use(-0.1, 'q', 'Read'), got(0.2, 'q'), ...handback(0.3)]) // handed back to nobody
 agent('agents', 'a10', [ask(-29, 'work'), ...handback(-12), sent(-1, 'coordinator')]) // sent on, no answer yet
-const itsOwn = [ask(-29, 'work'), use(-20, 'b', 'Bash', { description: 'its render' }), got(-20, 'b', 'Command running in background with ID: ab. Output'), say(-19, 'I wait for the render.')]
-agent('agents', 'a11', itsOwn)
-agent('agents', 'a12', [...itsOwn, note(-18, 'ab')])
+const itsOwn = task => [ask(-29, 'work'), use(-20, 'b', 'Bash', { description: 'its render' }), got(-20, 'b', `Command running in background with ID: ${task}. Output`), say(-19, 'I wait for the render.')]
+agent('agents', 'a11', itsOwn('ab11'))
+agent('agents', 'a12', [...itsOwn('ab12'), note(-18, 'ab12')])
+agent('agents', 'a13', itsOwn('ab13')) // the parent was told
 agent('agents', 'anamed-0f3', [ask(-29, 'work'), use(-2, 'x', 'Read')])
 app('agents', ['agents'])
 
@@ -68,7 +70,7 @@ agent('old', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read')])
 main('new', [ask(-14, 'handoff'), say(-13, 'still waiting'), note(-5, 'b5')])
 agent('new', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read'), got(-15, 'x'), ...handback(-6)])
 agent('new', 'b2', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'the app crashed, go on'), use(4, 'z', 'Read'), got(4, 'z'), ...handback(5)])
-agent('old', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'go on'), use(6, 'z', 'Read')])
+agent('old', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read'), sent(3, 'coordinator'), use(6, 'z', 'Read')])
 agent('new', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read')])
 agent('old', 'b4', [ask(-40, 'work'), ...handback(-30), ask(-12, 'one more thing'), use(-1, 'x', 'Read')])
 agent('new', 'b4', [ask(-40, 'work'), ...handback(-30)])
@@ -79,6 +81,7 @@ app('cleared', ['old'], {}, 'moved') // a second record of the same session
 // Cleared too, with one record: the agent is only under the first id.
 main('p1', [ask(-40, 'go'), say(-39, 'started')])
 agent('p1', 'd1', [ask(-40, 'work'), use(-1, 'x', 'Read')])
+agent('p1', 'd2', [...wroteOn, ask(3, 'go on'), use(4, 'w', 'Read')])
 main('p2', [ask(-14, 'handoff'), say(-13, 'still waiting')])
 app('prior', ['p1', 'p2'])
 
@@ -98,6 +101,7 @@ main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again', 'still', 'moved', 
   ...['still', 'moved', 'wroteon'].map(run => note(1, run, 'tool-use-id')), ask(2, 'the app crashed, go on'), ...['again', 'still', 'cached'].flatMap(run => launch(3, run, `${run}2`)), note(4, 'cached2', 'tool-use-id')])
 main('flows2', [ask(8, 'handoff'), note(9, 'again2', 'tool-use-id'), ...launch(9, 'moved', 'moved2')])
 const flowAgent = (sid, run, ...rows) => put(path.join(root, 'p', sid, 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...rows])
+put(path.join(root, 'p', 'flows', 'subagents', 'workflows', 'wf_wroteon', 'agent-c2.jsonl'), [ask(0.2, 'the next step'), use(0.3, 'x', 'Read')])
 for (const [run, last, woken] of [['told', -21], ['silent', -60], ['again', -1, 4], ['still', -1, 5], ['moved', -1, 10], ['halted', -21], ['twice', -21], ['cached', -1]]) flowAgent('flows', run, use(last, 'x', 'Read'), ...woken ? [ask(woken, 'work'), use(woken, 'y', 'Read')] : [])
 flowAgent('flows', 'wroteon', use(-0.1, 'x', 'Read'), got(0.2, 'x'), use(0.3, 'y', 'Read'))
 app('flows', ['flows0', 'flows', 'flows2'])
@@ -186,7 +190,8 @@ assert.deepEqual(agentOf(by.cleared, 'b3').unanswered.map(u => u.at), [Date.pars
 assert.deepEqual(agentOf(by.cleared, 'b4').unanswered.map(u => u.name), ['Read'], 'the calls of the newer copy')
 assert.equal(by.cleared.id, 'new')
 assert.deepEqual(names(by.cleared.background), ['before the clear'])
-assert.deepEqual(by.prior.agents.map(a => a.id), ['d1'])
+assert.deepEqual(by.prior.agents.map(a => [a.id, a.again, a.wroteOn]), [['d1', 0, false], ['d2', Date.parse(at(4)), Date.parse(at(0.3))]])
+assert.deepEqual(agentOf(by.prior, 'd2').unanswered.map(u => u.name), ['Bash'], 'the call of the old process, not the one made since')
 assert.deepEqual(by.flow.runs, [{ id: 'wf_1-a', script: 'C:\\x\\flow.js', again: 0, finished: false, saved: 1, started: 2, open: ['two'] }])
 assert.equal(by.flow.wokenAt, Infinity, 'the line the app writes itself is not Claude working')
 assert.equal(by.flow.words, 'running')
@@ -223,7 +228,7 @@ execFileSync('git', ['init', '-q', dir])
 execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran; false'])
 const run = (...more) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), ...more, '--root', root, '--store', store, '--log', logFile], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 const out = run()
-for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 13 app sessions, 2 outside the app', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', 'agent a8 "job a8": dead\n     no result: Bash', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 13 app sessions, 2 outside the app', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
 }
 assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[0])

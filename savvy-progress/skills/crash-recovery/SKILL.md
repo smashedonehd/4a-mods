@@ -21,7 +21,9 @@ Read the list with care:
 
 - **NOTHING OPEN** can hold a session that waited for a terminal worker, another session or a notice that came too late to be read. Its last words say so. Match it with the workers under OUTSIDE THE APP; short-lived test runs there need nothing. Such a session needs a message too: say what it waited for, and that a finished agent has its report in its transcript.
 - **"no result"** calls, of a session or of an agent, may or may not have happened. For a push, merge, deploy, mail, order or file write, check the real state (git, the service, the file) before anyone repeats it. The same goes for a background command with no end, of a session or of an agent.
-- Skip this session itself; its `local_…` id is in the environment variable `CLAUDE_CODE_HOST_SESSION_ID`. "Working again" on a session's second line only says that it has replied since. Skip it only if nothing under it is still `dead` or open.
+- Send this session itself no message; its `local_…` id is in the environment variable `CLAUDE_CODE_HOST_SESSION_ID`. If it lost agents or workflows of its own, resume them here.
+- "Wrote until": the old process went on for a while after the app was back. A terminal worker with this mark may still be running.
+- "Working again" on a session's second line only says that it has replied since. Skip it only if nothing under it is still `dead` or open.
 
 If the output is cut, write it to a file in your scratchpad and read that in parts.
 
