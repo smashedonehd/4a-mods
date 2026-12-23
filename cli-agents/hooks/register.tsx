@@ -216,7 +216,8 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   f.rows = all.slice(i)
   if (brief && !f.rows.includes(brief)) {
     f.rows.unshift(brief)
-    f.isCut = true
+    // With only the brief dropped nothing is missing after it
+    if (i > all.indexOf(brief) + 1) f.isCut = true
   }
   await update($, rows, () => f.rows)
 }

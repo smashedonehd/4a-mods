@@ -278,6 +278,16 @@ test('pane: a transcript not there yet is looked for again after 10 s, not every
   expect(drawn(state)).toContain('List the folder.')
 })
 
+test('pane: a transcript that just fits says nothing is left out', async ($, on) => {
+  const { clock, state } = world(on, [run], asked('Paint the shed.') + Array.from({ length: 1999 }, (_, i) => line(`row ${i}`)).join(''))
+  await $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+  await openWorker($)
+  await clock.advance(1000)
+  expect(drawn(state).length).toBe(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ text: /left out$/ })).toBeUndefined()
+})
+
 test('pane: a long transcript draws its brief, then its newest rows', async ($, on) => {
   const many = Array.from({ length: 300 }, (_, i) => line(`row ${i} ${'y'.repeat(600)}`)).join('')
   const { clock, state, append } = world(on, [run], asked(`Paint the shed. ${'z'.repeat(20_000)}`) + many)
