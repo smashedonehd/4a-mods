@@ -685,6 +685,12 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     await ui.press({ key: 'fold-p0' })
     await ui.redraw()
     expect(await ui.find({ text: /primed/ })).toBeUndefined()
+    // Opened anew, a chat starts folded
+    for (const key of ['fold-p0', 'back', `w-${W}`]) {
+      await ui.press({ key })
+      await ui.redraw()
+    }
+    expect((await fold()).text).toBe('▸ 2 commands · 1 error')
     await ui.unmount()
   }
 })

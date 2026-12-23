@@ -411,7 +411,8 @@ export const register: Register = on => {
     const allSteps = await read($, plan)
     const allMine = await read($, mine)
     const isCut = isRead && !!follow?.isCut
-    const chat = chatOf(isRead ? allRows : [], allMine.filter(m => m.to === id), isCut)
+    // Until a transcript that is there is read, what was sent earlier would look unread
+    const chat = isRead && (allRows.length || !paths.has(id)) ? chatOf(allRows, allMine.filter(m => m.to === id), isCut) : []
     // A worker leaves its last step in progress for the app to check off
     const todo = !isRead ? [] : shown.status === 'done' ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const note = await read($, sent)
