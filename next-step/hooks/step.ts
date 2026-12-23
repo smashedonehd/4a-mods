@@ -87,7 +87,7 @@ const size = (f: Facts) =>
   `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} against ${f.base}`
 
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind']) => `"${kind}" in its description and the branch in its prompt`
+const known = (kind: Check['kind']) => `"${kind}" first in its description or name, the branch in its prompt`
 
 const VERDICT = 'READY (nothing of medium weight or worse is open; small findings listed) or NOT READY'
 const LOOKS =

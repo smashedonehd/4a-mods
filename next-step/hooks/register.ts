@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { kindOf, namedIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat, type Changed } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, lastReview, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
@@ -12,7 +12,7 @@ type Held = { checks: Check[]; merged?: string; at: number; /** A chat here edit
 type Checker = { kind: Check['kind']; model: string; commit: string; owner: Branch; isRunning: boolean }
 
 /** This session itself, when it was started as a check. */
-type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When the look that is under way began */ begun?: number; /** Its shell commands and its helpers' since the last verdict */ work: string }
+type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When its turn began */ turnAt?: number; /** When the last turn that ran a command began; none since the last record */ begun?: number }
 
 const RUN_MS = 10_000
 const KEEP_MS = 30 * 24 * 3_600_000
@@ -153,14 +153,19 @@ const localsOf = async ($: EngineInterface, repo: string): Promise<Local[]> => {
 /** The repository at hand, then those of the watched branches. */
 const reposNear = (place?: Branch) => [...(place ? [place.repo] : []), ...[...watched.values()].map(w => w.repo)]
 
-/** The branch a check is about: the one its prompt names, else its `work`, else the one of its folder; null as namedIn says it. */
-const ownerOf = async ($: EngineInterface, text: string, folder: string | undefined, work = ''): Promise<Branch | null | undefined> => {
-  const here = folder === undefined ? undefined : await placeOf($, folder)
+/** Every branch the mod knows: of the repository at hand, of the watched ones and of those with a record. */
+const localsNear = async ($: EngineInterface, here?: Branch): Promise<Local[]> => {
   const stored = (await $.store.keys()).map(k => k.slice(0, k.indexOf('\n')))
   const repos = new Set([...reposNear(here), ...stored])
-  const locals = (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
-  const inText = namedIn(locals, text, here?.repo)
-  const named = inText === undefined ? namedIn(locals, work, here?.repo) : inText
+  return (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
+}
+
+/** The branch a check is about: the one its prompt names, else the one of its folder; null as namedIn says it, and for a pull request. */
+const ownerOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Branch | null | undefined> => {
+  const here = folder === undefined ? undefined : await placeOf($, folder)
+  const locals = await localsNear($, here)
+  const named = namedIn(locals, text, here?.repo)
+  if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   // A branch that is only reviewed here is somebody else's to finish
   if (owner?.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) watched.set(keyOf(owner), { repo: owner.repo, branch: owner.branch, top: owner.top })
@@ -194,12 +199,12 @@ const bySkill = async <T>($: EngineInterface, name: string, args: string, agentI
 const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise<void> => {
   const verdict = self.kind === 'review' ? verdictOf(report) : undefined
   // No command: it only talked. No verdict, or a simplify pass that ends with a question: still at it, or a chat with such a name
-  if (!self.work || (self.kind === 'review' ? !verdict : QUESTION.test(report))) return
-  // Its report does not say which branch it is about: that may mention others
-  const owner = await ownerOf($, self.asked, await $.session.cwd(), self.work)
+  if (self.begun === undefined || (self.kind === 'review' ? !verdict : QUESTION.test(report))) return
+  // Only what it was asked says which branch it is about: its report, its commands and its folder may be about others
+  const owner = nameIn(await localsNear($, await placeOf($, await $.session.cwd())), self.asked)
   if (!owner || (self.kind === 'review' && authors.has(` ${keyOf(owner)}`))) return
   // The branch may have moved during the look: its reflog knows the head at the start
-  const at = new Date(self.begun ?? (await $.clock.now())).toISOString()
+  const at = new Date(self.begun).toISOString()
   const seen = (await git($, owner.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${owner.branch}@{${at}}`]).catch(() => '')).trim()
   const session = await $.session.id()
   const check: Check = { kind: self.kind, session, model: await $.session.model(), commit: seen || (await headOf($, owner)), verdict }
@@ -209,7 +214,7 @@ const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise
     if (before?.verdict === 'NOT READY' && verdict === 'READY' && before.commit === check.commit) return
     held.checks = [...held.checks.filter(c => c !== before), check]
   })
-  self.work = ''
+  self.begun = undefined
 }
 
 type Pr = { number: number; headRefName: string; headRefOid: string; state: string }
@@ -290,7 +295,7 @@ export const register: Register = on => {
     // Only a name given at the start (`claude -n 'Review …'`): a chat gets its title later
     const name = e.session_title ?? ''
     const kind = e.source === 'startup' ? sessionKind(name) : undefined
-    if (e.source !== 'compact') own = kind && { kind, asked: name, work: '' }
+    if (e.source !== 'compact') own = kind && { kind, asked: name }
     return next(e)
   })
 
@@ -301,7 +306,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (own && !e.agentId && !own.work) own.begun = await $.clock.now()
+    if (own && !e.agentId) own.turnAt = await $.clock.now()
     return next(e)
   })
 
@@ -335,7 +340,7 @@ export const register: Register = on => {
   on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    if (own) own.work += `${e.command}\n`
+    if (own) own.begun = own.turnAt
     const { commits, merges } = findWork(e.command, e.tool === 'PowerShell')
     if (!commits.length && !merges.length) {
       const r = await next(e)

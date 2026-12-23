@@ -47,7 +47,7 @@ test('the order to the reviewer: what READY means, and what to try; a change of 
   const text = stepText(facts(), [])
   for (const part of ['break the code and see tests fail', 'run it twice, interrupted, with a missing value and with a lot of data', 'try real data', 'READY (nothing of medium weight or worse is open; small findings listed) or NOT READY']) expect(text).toContain(part)
   expect(text).not.toContain('security')
-  expect(stepText(facts({ lines: 0 }), [])).toContain('Next: one agent on Sonnet reviews feat/x ("review" in its description and the branch in its prompt). It ends with READY')
+  expect(stepText(facts({ lines: 0 }), [])).toContain('Next: one agent on Sonnet reviews feat/x ("review" first in its description or name, the branch in its prompt). It ends with READY')
   expect(stepText(facts({ changedLines: 51, changed: ['a.ts'] }), [review({ commit: 'c1' })])).toContain('ends with READY (nothing of medium')
 })
 
@@ -133,7 +133,7 @@ test('rereview: code changed since the last review; no verdict counts as done', 
 })
 
 test('every new agent is asked for with what makes it known: its description and the branch in its prompt', () => {
-  const known = (kind: string) => `"${kind}" in its description and the branch in its prompt`
+  const known = (kind: string) => `"${kind}" first in its description or name, the branch in its prompt`
   expect(stepText(facts({ lines: 401 }), [])).toContain(`simplifies the changed code of feat/x (${known('simplify')})`)
   expect(stepText(facts(), [])).toContain(known('review'))
   const old = review({ commit: 'c1' })
