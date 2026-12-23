@@ -20,13 +20,16 @@ function* linesOf(file) {
   try { fd = fs.openSync(file, 'r') } catch { return }
   try {
     const buf = Buffer.alloc(1 << 20), utf8 = new StringDecoder('utf8')
-    let rest = ''
+    let parts = []
     for (let n; (n = fs.readSync(fd, buf)) > 0;) {
-      const lines = (rest + utf8.write(buf.subarray(0, n))).split('\n')
-      rest = lines.pop()
+      const lines = utf8.write(buf.subarray(0, n)).split('\n')
+      parts.push(lines.shift())
+      if (!lines.length) continue
+      yield parts.join('')
+      parts = [lines.pop()]
       yield* lines
     }
-    yield rest
+    yield parts.join('')
   } finally { fs.closeSync(fd) }
 }
 const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }) } catch { return [] } }
@@ -54,8 +57,8 @@ function transcript(file, cut) {
       if (e.type === 'assistant' && e.message?.model !== '<synthetic>') wokenAt ||= at
     }
     if (e.type !== 'assistant' && line.includes('<task-notification>')) {
-      // An event of a monitor is not its end.
-      if (!line.includes('<event>') || line.includes('[Monitor expired')) for (const [, id] of line.matchAll(/<(?:task-id|tool-use-id)>([\w-]+)/g)) s.told.set(id, at)
+      // An event of a monitor is not its end. The id is copied: a piece of the line would keep all of it in memory.
+      if (!line.includes('<event>') || line.includes('[Monitor expired')) for (const [, id] of line.matchAll(/<(?:task-id|tool-use-id)>([\w-]+)/g)) s.told.set(Buffer.from(id).toString(), at)
     }
     if (e.type === 'queue-operation') continue
     cwd = (at <= cut && e.cwd) || cwd || e.cwd

@@ -99,9 +99,9 @@ main('compacted', [ask(-9, 'go'), say(-8, 'All done.'), ask(-7, 'This session is
 app('compacted', ['compacted'])
 main('stopped', [ask(-9, 'go'), use(-8, 'u1', 'Bash'), got(-8, 'u1'), ask(-7, '[Request interrupted by user]')])
 app('stopped', ['stopped'])
-// Longer than one read of the file; in one of the two the read ends inside a letter.
-const long = { long0: 'ž'.repeat(700_000), long1: `x${'ž'.repeat(700_000)}` }
-for (const [id, text] of Object.entries(long)) { main(id, [ask(-9, 'go'), say(-8, text, 'm', 'max_tokens')]); app(id, [id]) }
+// Longer than two reads of the file, once with a line after it; in one of the two a read ends inside a letter.
+const long = { long0: 'ž'.repeat(1_200_000), long1: `x${'ž'.repeat(1_200_000)}` }
+for (const [id, text] of Object.entries(long)) { main(id, [ask(-9, 'go'), say(-8, text, 'm', 'max_tokens'), ...id === 'long0' ? [note(-7, 'x')] : []]); app(id, [id]) }
 
 // Text without an end is a cut turn.
 main('half', [ask(-9, 'go'), say(-8, 'Now I will', 'm', null)])
