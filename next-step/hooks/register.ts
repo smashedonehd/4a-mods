@@ -1,0 +1,310 @@
+import type { EngineInterface, Register } from 'claude-code'
+
+import { kindOf, ownerOf, skillKind, verdictOf } from './checks'
+import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
+import { findWork, type Dirs, type Merge } from './shell'
+import { due, lastReview, plan, planKey, planText, stepText, type Check, type Facts } from './step'
+
+type Branch = { repo: string; branch: string }
+type Watched = Branch & { top: string }
+/** What `$.store` keeps of one branch. */
+type Held = { checks: Check[]; merged?: string; at: number }
+type Checker = { kind: Check['kind']; model: string; commit: string; owner: Branch; isRunning: boolean }
+
+const RUN_MS = 10_000
+const KEEP_MS = 30 * 24 * 3_600_000
+
+// The branches this session worked on, by keyOf
+const watched = new Map<string, Watched>()
+// Folders of edited files already looked at, and the branch each led to
+const folders = new Map<string, string | undefined>()
+// The branch each subagent worked on last, and the subagents that are checks themselves
+const worked = new Map<string, string>()
+const checkers = new Map<string, Checker>()
+// What this conversation was told; every key starts with its session id, so /clear starts afresh
+const said = new Set<string>()
+const lastPlan = new Map<string, string>()
+const lastStop = new Map<string, string>()
+
+const keyOf = (b: Branch) => `${b.repo}\n${b.branch}`
+
+// An error of the mod's own must not reach the turn, the commit or the merge
+const attempt = async <T>($: EngineInterface, work: () => Promise<T>): Promise<T | undefined> => {
+  try {
+    return await work()
+  } catch (err) {
+    $.ui.log(`next-step: ${String(err)}`, { to: 'debug' })
+    return undefined
+  }
+}
+
+const run = async ($: EngineInterface, argv: string[], cwd?: string): Promise<string> => {
+  const r = await $.process.run(argv, { cwd, timeoutMs: RUN_MS })
+  if (r.exitCode !== 0) throw new Error(`${argv.slice(0, 4).join(' ')} exited ${r.exitCode}`)
+  return r.stdout
+}
+const git = ($: EngineInterface, cwd: string, args: string[]) => run($, ['git', '--no-optional-locks', ...args], cwd)
+
+/** The checkout a folder is in; undefined outside a repository and on a detached head. */
+const placeOf = async ($: EngineInterface, cwd: string, dirs: Dirs = []): Promise<(Watched & { head: string }) | undefined> => {
+  const isWindows = /^[A-Za-z]:/.test(cwd)
+  const into = dirs.flatMap(d => ['-C', isWindows ? d.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : d])
+  const out = await git($, cwd, [...into, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).catch(() => '')
+  const [head, branch, top, repo] = out.trim().split(/\r?\n/)
+  if (!head || !branch || !top || !repo || branch === 'HEAD') return undefined
+  return { head, branch, top, repo: repo.replace(/^[a-z]:/, d => d.toUpperCase()) }
+}
+
+const baseOf = async ($: EngineInterface, repo: string): Promise<string | undefined> => {
+  if (await git($, repo, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/dev']).catch(() => '')) return 'origin/dev'
+  return (await git($, repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim() || undefined
+}
+
+/** Changes what is kept of a branch, whatever another session writes meanwhile. */
+const keep = async ($: EngineInterface, key: string, change: (held: Held) => void): Promise<void> => {
+  for (let n = 0; n < 5; n++) {
+    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const held = (value as Held | undefined) ?? { checks: [], at: 0 }
+    change(held)
+    held.at = await $.clock.now()
+    if ((await $.store.set(key, held, { ifVersion: version })).isSet) return
+  }
+}
+
+/** Watches the branch checked out at `place`, unless nothing can ever be due on it. */
+const watch = async ($: EngineInterface, place: Watched): Promise<string | undefined> => {
+  const key = keyOf(place)
+  if (!watched.has(key)) {
+    const base = await baseOf($, place.repo)
+    if (!base || base === `origin/${place.branch}`) return undefined
+    await keep($, key, () => {})
+  }
+  watched.set(key, { repo: place.repo, branch: place.branch, top: place.top })
+  return key
+}
+
+type State = { facts: Facts; checks: Check[]; subject: string }
+
+/** All that git and the records say of a branch, or of one commit of it. */
+const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs/heads/${branch}`): Promise<State> => {
+  const { checks = [], merged } = ((await $.store.get(keyOf({ repo, branch }))) ?? {}) as Partial<Held>
+  const base = await baseOf($, repo)
+  const [head = '', subject = ''] = (await git($, repo, ['log', '-1', '--format=%H%n%s', ref, '--'])).split('\n')
+  const facts: Facts = { branch, base, head, merged, ahead: 0, lines: 0, sensitive: [], changed: [] }
+  if (!base) return { facts, checks, subject }
+  facts.ahead = Number(await git($, repo, ['rev-list', '--count', `${base}..${head}`, '--']))
+  if (due(facts, checks) === 'none') return { facts, checks, subject }
+  const from = (await git($, repo, ['merge-base', base, head])).trim()
+  const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+  const files = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', from, head, '--']))
+  const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...diff, '-U0', from, head, '--']))
+  const code = files.filter(f => isCode(f.path, generated))
+  facts.lines = code.reduce((n, f) => n + f.lines, 0)
+  facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
+  const seen = lastReview(checks)?.commit
+  if (seen && seen !== head) {
+    const since = new Set((await git($, repo, ['diff', '--name-only', '--no-renames', '-z', seen, head, '--'])).split('\0'))
+    facts.changed = code.map(f => f.path).filter(p => since.has(p))
+  }
+  return { facts, checks, subject }
+}
+
+const toldKey = async ($: EngineInterface, what: string) => `${await $.session.id()}\n${what}`
+/** True the first time this conversation is told of it. */
+const isNews = async ($: EngineInterface, what: string): Promise<boolean> => {
+  const key = await toldKey($, what)
+  return !said.has(key) && !!said.add(key)
+}
+
+const headOf = async ($: EngineInterface, { repo, branch }: Branch) => (await git($, repo, ['rev-parse', `refs/heads/${branch}`])).trim()
+
+/** A skill's review or simplify pass, run by the model or typed; it says nothing of its verdict. */
+const bySkill = async <T>($: EngineInterface, name: string, args: string, agentId: string | undefined, go: () => Promise<T>, isDone: (r: T) => boolean): Promise<T> => {
+  const kind = skillKind(name)
+  if (!kind) return go()
+  const check = await attempt($, async () => {
+    const owner = ownerOf([...watched.values()], `${args}\n${await $.session.cwd()}`)
+    if (!owner) return undefined
+    const model = agentId ? (await $.agent.list()).find(a => a.id === agentId)?.model : await $.session.model()
+    return { owner, kind, model: model ?? '', commit: await headOf($, owner) }
+  })
+  const r = await go()
+  if (check && isDone(r)) {
+    const { owner, ...rest } = check
+    await attempt($, () => keep($, keyOf(owner), held => void held.checks.push(rest)))
+  }
+  return r
+}
+
+type Pr = { number: number; headRefName: string; headRefOid: string; state: string }
+const viewPr = async ($: EngineInterface, target: string | undefined, repo: string | undefined, cwd: string | undefined): Promise<Pr> =>
+  JSON.parse(await run($, ['gh', 'pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefName,headRefOid,state'], cwd))
+
+type Merging = { pr: Pr; repo?: string; cwd?: string; owner: Branch }
+
+/** The PR a merge command is about, when its branch has a record here. */
+const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise<Merging | undefined> => {
+  const place = merge.dirs && (await placeOf($, cwd, merge.dirs))
+  if (!place && !merge.repo) return undefined
+  const pr = await viewPr($, merge.target, merge.repo, place?.top)
+  for (const repo of new Set([...(place ? [place.repo] : []), ...[...watched.values()].map(w => w.repo)])) {
+    const owner = { repo, branch: pr.headRefName }
+    // The commit tells two repositories with a branch of the same name apart
+    const isHere = (await $.store.get(keyOf(owner))) && (await git($, repo, ['cat-file', '-e', `${pr.headRefOid}^{commit}`]).then(() => true, () => false))
+    if (isHere) return { pr, repo: merge.repo, cwd: place?.top, owner }
+  }
+  return undefined
+}
+
+const refusalOf = async ($: EngineInterface, { pr, owner }: Merging): Promise<string | undefined> => {
+  const { facts, checks } = await stateOf($, owner, pr.headRefOid)
+  const step = due(facts, checks)
+  if (step === 'none' || step === 'ship' || !(await isNews($, `merge ${keyOf(owner)} ${facts.head}`))) return undefined
+  return `${stepText(facts, checks)}\nPR #${pr.number} was not merged for that. If it is to be merged all the same, the same command goes through now.`
+}
+
+/** What a commit leaves ahead on its branch, unless this conversation was told the same before. */
+const planNote = async ($: EngineInterface, owner: Watched): Promise<string | undefined> => {
+  const { facts, checks } = await stateOf($, owner)
+  const key = await toldKey($, keyOf(owner))
+  const now = planKey(facts, checks)
+  if (!plan(facts, checks).length || lastPlan.get(key) === now) return undefined
+  lastPlan.set(key, now)
+  return planText(facts, checks)
+}
+
+const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): Promise<string | undefined> => {
+  const place = await placeOf($, w.top)
+  if (place?.branch !== w.branch || (await git($, w.top, ['status', '--porcelain']))) return undefined
+  const { facts, checks, subject } = await stateOf($, w)
+  const step = due(facts, checks)
+  if (step === 'none' || /^wip\b/i.test(subject)) return undefined
+  // A turn that a Stop hook already sent on is not sent on for the same step again, even on a new commit
+  const key = await toldKey($, keyOf(w))
+  if (isContinued && lastStop.get(key) === step) return undefined
+  if (!(await isNews($, `stop ${keyOf(w)} ${facts.head} ${step}`))) return undefined
+  lastStop.set(key, step)
+  return stepText(facts, checks)
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await attempt($, async () => {
+      const oldest = (await $.clock.now()) - KEEP_MS
+      for (const key of await $.store.keys()) {
+        const held = (await $.store.get(key)) as Held | undefined
+        if (held && held.at < oldest) await $.store.delete(key)
+      }
+    })
+    return next(e)
+  })
+
+  on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {
+    const r = await next(e)
+    if (r.deny !== undefined || r.isError) return r
+    await attempt($, async () => {
+      const path = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
+      const folder = path.replace(/[\\/][^\\/]*$/, '')
+      if (!folders.has(folder)) {
+        const place = await placeOf($, folder)
+        folders.set(folder, place && (await watch($, place)))
+      }
+      const key = folders.get(folder)
+      if (key && e.agentId) worked.set(e.agentId, key)
+    })
+    return r
+  })
+
+  on('tool.call', { tool: 'Skill' }, ($, e, next) =>
+    bySkill($, e.skill, e.args ?? '', e.agentId, () => next(e), r => r.deny === undefined && !r.isError),
+  )
+  on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
+
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    const { commits, merges } = findWork(e.command, e.tool === 'PowerShell')
+    if (!commits.length && !merges.length) return next(e)
+    const cwd = (await attempt($, () => $.session.cwd())) ?? ''
+    const merging: Merging[] = []
+    for (const m of merges) {
+      const found = await attempt($, () => mergingOf($, m, cwd))
+      if (!found) continue
+      const deny = await attempt($, () => refusalOf($, found))
+      if (deny) return { deny }
+      merging.push(found)
+    }
+    const places = commits.filter(dirs => dirs !== undefined)
+    const before = await Promise.all(places.map(dirs => attempt($, () => placeOf($, cwd, dirs))))
+    const r = await next(e)
+    const notes: string[] = []
+    await attempt($, async () => {
+      for (const { pr, repo, cwd: at, owner } of merging) {
+        if ((await viewPr($, String(pr.number), repo, at)).state === 'MERGED') await keep($, keyOf(owner), held => void (held.merged = pr.headRefOid))
+      }
+      for (const [i, dirs] of places.entries()) {
+        // The head tells whether the commit worked: a wrapper may have shortened the output
+        const after = await placeOf($, cwd, dirs)
+        if (!after || after.head === before[i]?.head) continue
+        const key = await watch($, after)
+        if (!key) continue
+        if (e.agentId) worked.set(e.agentId, key)
+        else notes.push(...[await planNote($, after)].filter(t => t !== undefined))
+      }
+    })
+    return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const known = e.resume && checkers.get(e.resume.agentId)
+    const kind = known?.kind ?? kindOf(e.description, e.name, e.subagentType)
+    const begun = await attempt($, async () => {
+      const owner = known?.owner ?? ownerOf([...watched.values()], `${e.prompt}\n${e.cwd ?? ''}`)
+      return kind && owner && { kind, owner, commit: await headOf($, owner) }
+    })
+    const r = await next(e)
+    if (begun && r.agentId) checkers.set(r.agentId, { ...begun, model: r.model, isRunning: true })
+    return r
+  })
+
+  on('agent.report', async ($, e, next) => {
+    const r = await next(e)
+    const line = await attempt($, async () => {
+      const checker = checkers.get(e.agentId)
+      if (checker) checker.isRunning = false
+      if (e.status !== 'completed') return undefined
+      if (checker) {
+        const { kind, model, commit } = checker
+        const agent = (await $.agent.list()).find(a => a.id === e.agentId)
+        const effort = agent?.lastRequest?.effort ?? agent?.effort
+        const check: Check = { kind, agent: e.agentId, model, commit, effort: effort === undefined ? undefined : String(effort), verdict: kind === 'review' ? verdictOf(e.text) : undefined }
+        await keep($, keyOf(checker.owner), held => void held.checks.push(check))
+      }
+      const owner = checker?.owner ?? watched.get(worked.get(e.agentId) ?? '')
+      if (!owner || e.parentAgentId) return undefined
+      const { facts, checks } = await stateOf($, owner)
+      const step = due(facts, checks)
+      // Not asked for again while such a check runs
+      const kind = step === 'simplify' ? 'simplify' : 'review'
+      const isUnderWay = [...checkers.values()].some(c => c.isRunning && c.kind === kind && keyOf(c.owner) === keyOf(owner))
+      return step === 'none' || isUnderWay ? undefined : stepText(facts, checks)
+    })
+    return line && r.consumed === undefined ? { ...r, text: `${r.text}\n\n${line}` } : r
+  })
+
+  on('classic.Stop', async ($, e, next) => {
+    const r = await next(e)
+    if (r.block !== undefined || r.preventContinuation || e.agent_id || e.permission_mode === 'plan') return r
+    if (e.background_tasks?.some(t => /agent|teammate|workflow/.test(t.type))) return r
+    if (/\?[\s"'*_`)\]”“»]*$/.test(e.last_assistant_message ?? '')) return r
+    const lines = await attempt($, async () => {
+      // A worker started with `claude -p` draws nowhere; the desktop app, a program's child too, does
+      if (!watched.size || !(await $.session.surfaces()).length) return []
+      return Promise.all([...watched.values()].map(w => attempt($, () => stopNote($, w, e.stop_hook_active))))
+    })
+    const told = lines?.filter(t => t !== undefined) ?? []
+    if (!told.length) return r
+    return {
+      ...r,
+      block: `${told.join('\n')}\nIf the work on the branch is not finished, or your instructions give the checks to someone else, simply end the turn.`,
+    }
+  })
+}
