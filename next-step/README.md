@@ -51,7 +51,7 @@ An agent whose description, name or type says simplify, review or audit (or `kon
 
 **A session of its own:** a `claude` started with a name whose first word is `Review`, `Re-review` or `Simplify` (`claude -n 'Review feat/x' …`), in a terminal or with `-p`, in any folder. It records itself at the end of its turn, for the one branch that its name or its prompts name by the branch's own name. A path, a pull request's number, its commands and its folder name none; with no branch or with several nothing is recorded, and the check is asked for once more.
 
-It must have run a command. A review also needs a verdict in its last message, a simplify pass must not end with a question. The record is for the commit the branch was at when the last turn with a command began. A later look in the same session replaces it, but its own NOT READY gives way to its READY only on another commit. It is told no next step, and its helpers and skills are part of it, not checks of their own.
+It must have run a command. A review also needs a verdict in its last message, a simplify pass must not end with a question. The record is for the commit the branch was at when the session got the last prompt it ran a command for. A later look in the same session replaces it, but its own NOT READY gives way to its READY only on another commit. It is told no next step, and its helpers and skills are part of it, not checks of their own.
 
 Records are kept per repository and branch, so they outlive `/clear` and a handoff, for 30 days after the last change. A merge ends them: later work on the branch is reviewed anew.
 
@@ -59,7 +59,9 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 
 - A chat works on a branch once it edited a file in its checkout (Edit, Write, NotebookEdit), committed there, or started a check of one that an earlier chat worked on. `/clear` starts that over.
 - When the mod reloads or Claude Code restarts while a reviewer runs, that review and its verdict are lost. A reviewing session continued with `--resume` is an ordinary chat.
-- A reviewing session whose prompt names only a file (`Read brief.md and do what it says`) is not recorded, unless its name has the branch.
+- A reviewing session whose prompt names only a file (`Read brief.md and do what it says`) is not recorded, unless its name has the branch. Neither is one for a branch name that two known repositories share.
+- Names are read, not understood: `Review PR 12` followed by "it goes after feat/x" counts for feat/x, and `PR-12` or `#12` within a sentence is not seen as a pull request.
+- `READY (small findings, fix them after the merge)` and `Verdict: feat/x is READY` are no verdict. READY as the first word, with nothing conditional behind it, always is.
 - A session counts as a check only by the name it was started with. One given a title later is none; one you start as `claude -n 'Review …'` and then build in gets no next steps.
 - A reviewing session that still runs is not known, so a chat that waits for it may read once more that the review is missing.
 - `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
