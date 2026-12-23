@@ -35,10 +35,10 @@ const mtime = file => { try { return fs.statSync(file).mtimeMs } catch { return 
 const subagents = file => path.join(file.slice(0, -'.jsonl'.length), 'subagents')
 const textOf = c => typeof c === 'string' ? c : (c ?? []).map(b => b?.text ?? '').join('\n')
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t }
-const stamp = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * MIN); return d.toISOString().slice(0, 19).replace('T', ' ') }
+const stamp = t => new Date(t).toLocaleString('sv') // Swedish writes local time as YYYY-MM-DD HH:MM:SS
 
 /** The state of one transcript at the restart (`before`) and at its end (`now`). */
-export function transcript(file, cut) {
+function transcript(file, cut) {
   const s = { done: true, handed: false, at: 0, words: '', uses: new Map(), answered: new Set(), told: new Map(), launched: new Map() }
   const copy = () => ({ ...s, answered: new Set(s.answered), told: new Map(s.told), uses: new Map(s.uses), launched: new Map(s.launched) })
   let before, wokenAt = 0, cwd, entrypoint
@@ -110,28 +110,28 @@ function deadAgents(files, told, cut, died) {
       const id = f.name.match(/^agent-([\w-]+)\.jsonl$/)?.[1]
       if (!id || mtime(path.join(dir, f.name)) < died - RECENT) continue
       const t = transcript(path.join(dir, f.name), cut)
-      const seen = byId.get(id)
-      const first = !seen || t.before.at > seen.t.before.at
-      const wokenAt = Math.max(t.wokenAt, seen?.wokenAt ?? 0)
-      const newest = !seen || t.now.at > seen.now.at ? t.now : seen.now
-      byId.set(id, { id, t: first ? t : seen.t, now: newest, wokenAt, what: json(path.join(dir, `agent-${id}.meta.json`))?.description ?? seen?.what ?? '' })
+      const a = byId.get(id) ?? { before: t.before, now: t.now, woken: false, what: '' }
+      if (t.before.at > a.before.at) a.before = t.before
+      if (t.now.at > a.now.at) a.now = t.now
+      a.woken ||= t.wokenAt > 0
+      a.what = json(path.join(dir, `agent-${id}.meta.json`))?.description ?? a.what
+      byId.set(id, a)
     }
   }
-  return [...byId.values()].filter(({ id, t }) => {
-    const b = t.before
-    return b.at && !b.handed && !b.done && died - b.at <= RECENT && !((told.get(id) ?? 0) >= b.at)
-  })
+  return [...byId]
+    .filter(([id, { before: b }]) => b.at && !b.handed && !b.done && died - b.at <= RECENT && !(told.get(id) >= b.at))
+    .map(([id, { before, now, woken, what }]) => ({ id, what, again: woken && now.at, finished: now.handed || now.done, unanswered: unanswered(before) }))
 }
 
 /** Workflow runs whose end was never announced: saved results against started agents, from the run's journal. */
-function deadRuns(ts, told, cut, died) {
+function deadRuns(ts, told, toldSince, cut, died) {
   const runs = new Map()
   for (const t of ts) for (const [id, r] of t.before.launched) if (!told.has(r.use)) runs.set(id, r)
   const out = []
   for (const [id, r] of runs) {
     const dirs = ts.map(t => path.join(subagents(t.file), 'workflows', id)).filter(d => fs.existsSync(d))
     const started = new Map(), saved = new Set()
-    let last = 0, now = 0
+    let last = 0, again = 0
     for (const d of dirs) {
       for (const line of read(path.join(d, 'journal.jsonl')).split('\n')) {
         let e
@@ -143,25 +143,24 @@ function deadRuns(ts, told, cut, died) {
         if (!/^agent-[\w-]+\.jsonl$/.test(f.name)) continue
         const t = transcript(path.join(d, f.name), cut)
         last = Math.max(last, t.before.at)
-        now = Math.max(now, t.wokenAt && t.now.at)
+        again = Math.max(again, t.wokenAt && t.now.at)
       }
     }
     if (died - (last || r.at) > RECENT) continue
     // The last launch counts, and its end may be told in another transcript, after a clear.
     const launch = ts.map(t => t.now.launched.get(id)).filter(Boolean).reduce((a, b) => b.at > a.at ? b : a)
-    const finished = !!now && ts.some(t => t.now.told.has(launch.use))
-    out.push({ id, script: r.script, now, finished, saved: saved.size, started: started.size, open: [...started].filter(([k]) => !saved.has(k)).map(([, l]) => l) })
+    out.push({ id, script: r.script, again, finished: toldSince.has(launch.use), saved: saved.size, started: started.size, open: [...started].filter(([k]) => !saved.has(k)).map(([, l]) => l) })
   }
   return out
 }
 
 /** Everything the crash left open in one session, given all of its transcripts (a clear starts a new one). */
-export function inspect(files, cut, died = cut) {
-  const ts = files.map(f => transcript(f, cut)).filter(t => t.before.at || t.now.at)
-  if (!ts.length) return undefined
+function inspect(files, cut, died) {
+  const ts = files.map(f => transcript(f, cut))
+  if (!ts.some(t => t.before.at)) return undefined
   const main = ts.reduce((a, b) => b.before.at > a.before.at ? b : a)
-  if (!main.before.at) return undefined
-  const told = new Map(ts.flatMap(t => [...t.before.told]))
+  // A notice counts in whichever transcript it landed: a clear moves the chat to a new one.
+  const [told, toldSince] = ['before', 'now'].map(when => new Map(ts.flatMap(t => [...t[when].told]).sort((a, b) => a[1] - b[1])))
   const b = main.before
   // The output file says how a command ended, also when no notice reached the chat. The app marks the ones
   // the crash cut off as killed too, but only when it comes back.
@@ -174,7 +173,7 @@ export function inspect(files, cut, died = cut) {
   const background = [...uses].filter(([id, u]) => u.task && !told.has(id) && !told.has(u.task) && !ended(u)).map(([, u]) => u)
   return {
     id: main.id, cwd: main.cwd, entrypoint: main.entrypoint, at: b.at, words: b.words, cut: !b.done, unanswered: unanswered(b), background,
-    agents: deadAgents(files, told, cut, died), runs: deadRuns(ts, told, cut, died), wokenAt: Math.min(...ts.map(t => t.wokenAt || Infinity)),
+    agents: deadAgents(files, told, cut, died), runs: deadRuns(ts, told, toldSince, cut, died), wokenAt: Math.min(...ts.map(t => t.wokenAt || Infinity)),
   }
 }
 
@@ -265,14 +264,14 @@ function show(s, n) {
   out.push(`   ${s.cut ? 'cut mid-turn' : 'turn finished, still waiting'}, last entry ${stamp(s.at)}; ${s.wokenAt < Infinity ? `working again since ${stamp(s.wokenAt).slice(11)}` : 'not woken'}`)
   out.push(`   folder ${s.cwd} (${fs.existsSync(s.cwd ?? '') ? gitState(s.cwd) : 'MISSING'})`)
   for (const u of s.unanswered) out.push(`   no result: ${call(u)}`)
-  const state = (now, finished) => !now ? 'dead' : finished ? 'finished since' : `running again, last entry ${stamp(now).slice(11)}`
+  const state = x => !x.again ? 'dead' : x.finished ? 'finished since' : `running again, last entry ${stamp(x.again).slice(11)}`
   for (const a of s.agents) {
-    out.push(`   agent ${a.id} "${clip(a.what, 60)}": ${state(a.wokenAt && a.now.at, a.now.handed || a.now.done)}`)
-    for (const u of unanswered(a.t.before)) out.push(`     no result: ${call(u)}`)
+    out.push(`   agent ${a.id} "${clip(a.what, 60)}": ${state(a)}`)
+    for (const u of a.unanswered) out.push(`     no result: ${call(u)}`)
   }
   for (const r of s.runs) {
-    out.push(`   workflow ${r.id}: ${state(r.now, r.finished)}`)
-    if (!r.finished) out.push(`     ${r.saved} of ${r.started} results saved${r.open.length ? `; open: ${clip(r.open.join(', '), 160)}` : ''}`, `     script ${r.script ?? 'unknown'}`)
+    out.push(`   workflow ${r.id}: ${state(r)}`)
+    if (!r.again || !r.finished) out.push(`     ${r.saved} of ${r.started} results saved${r.open.length ? `; open: ${clip(r.open.join(', '), 160)}` : ''}`, `     script ${r.script ?? 'unknown'}`)
   }
   for (const u of s.background) out.push(`   background, no end seen: ${call(u)}`)
   out.push(`   last words: ${clip(s.words, 200)}`)
@@ -283,8 +282,8 @@ function main(argv) {
   const opt = name => { const i = argv.indexOf(`--${name}`); return i < 0 ? undefined : argv[i + 1] }
   const found = appPaths()
   const log = opt('log') ?? found.logs[0]
-  const old = log && log.replace(/main\.log$/, 'main1.log')
-  const r = restart(log ? (old !== log ? `${read(old)}\n` : '') + read(log) : '', opt('at') && Date.parse(opt('at').replace(' ', 'T')))
+  const old = log?.replace(/main\.log$/, 'main1.log')
+  const r = restart([old !== log && old, log].filter(Boolean).map(read).join('\n'), opt('at') && Date.parse(opt('at').replace(' ', 'T')))
   if (!r) return console.error('No restart found in the app log. Pass --at "YYYY-MM-DD HH:MM", the time the app came back; without a log, the time of the crash.'), 1
   const { at: cut, died = cut } = r
   const stores = opt('store') ? [opt('store')] : found.stores
@@ -292,7 +291,7 @@ function main(argv) {
   console.log(`App came back at ${stamp(cut)}.${r.died ? ` Last line of the old instance: ${stamp(died)}. Memory of the app and its children: ${r.tree ?? 'unknown'}.` : ' No log of the old instance: the crash is taken to be at the same time.'}`)
   console.log(`Free memory now: ${(os.freemem() / 2 ** 30).toFixed(1)} of ${(os.totalmem() / 2 ** 30).toFixed(1)} GB.`)
   if (!stores.length) console.log('No session store of the desktop app found: app sessions are listed under OUTSIDE THE APP, without titles.')
-  const agents = [...interrupted, ...outside].reduce((n, s) => n + s.agents.length + s.runs.reduce((m, w) => m + w.open.length, 0), 0)
+  const agents = [...interrupted, ...outside].flatMap(s => [...s.agents, ...s.runs.flatMap(w => w.open)]).length
   console.log(`\nINTERRUPTED: ${interrupted.length} app sessions, ${outside.length} outside the app, ${agents} agents`)
   interrupted.forEach((s, i) => console.log(show(s, i + 1)))
   if (outside.length) console.log('\nOUTSIDE THE APP (terminal or test runs)')

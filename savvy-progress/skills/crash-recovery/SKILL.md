@@ -5,7 +5,7 @@ description: Use after the Claude desktop app or the computer crashed, froze or 
 
 # Crash recovery
 
-A crash loses less than it seems. Every session and agent writes its transcript to disk as it goes, so each can go on from there. What it does lose is the step that was running, and the notices: a session that had finished its turn and was waiting for an agent looks finished, but it waits forever. Find both kinds, then wake them.
+A crash loses less than it seems. Every session and agent writes its transcript to disk as it goes, so each can go on from there. What it does lose is the step that was running, and the notices: a session that had finished its turn and was waiting for an agent ("turn finished, still waiting") looks finished, but it waits forever. Find both kinds, then wake them.
 
 ## 1. Find what died
 
@@ -19,7 +19,6 @@ Check the first line of the output: the last line of the old instance is the tim
 
 Read the list with care:
 
-- **"turn finished, still waiting"** needs waking as much as "cut mid-turn".
 - **NOTHING OPEN** can hold a session that waited for a terminal worker, another session or a notice that came too late to be read. Its last words say so. Match it with the workers under OUTSIDE THE APP; short-lived test runs there need nothing.
 - **"no result"** calls, of a session or of an agent, may or may not have happened. For a push, merge, deploy, mail, order or file write, check the real state (git, the service, the file) before anyone repeats it. The same goes for a background command with no end.
 - Skip this session itself. "Working again" on a session's second line only says that it has replied since. Skip it only if nothing under it is still `dead` or open.
