@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { cwdOf, parseChunk, projectOf, replayPlan, unwrapPeer } from './parse'
+import { cwdOf, parseChunk, projectOf, replayPlan, senderOf } from './parse'
 
 // Entries shaped as a Code Mode session writes them (trimmed from a real transcript)
 const peer =
@@ -24,12 +24,12 @@ test('parse: a Code Mode turn reads as prompt, text, REPL, inner tools and resul
   const { rows, rest } = parseChunk('', `${lines.join('\n')}\n`, new Set())
   expect(rest).toBe('')
   expect(rows).toEqual([
-    { kind: 'prompt', text: '[parent chat] List the folder.' },
+    { kind: 'prompt', text: 'List the folder.', by: 'chat', from: 'parent chat' },
     { kind: 'text', text: 'I will list it in one REPL step.' },
-    { kind: 'repl', text: 'const r = await $`ls -la`\nr.output' },
-    { kind: 'tool', text: 'Bash: ls -la' },
-    { kind: 'result', text: 'total 0', isError: false },
-    { kind: 'tool', text: 'SendMessage → uds:x: Done: empty.' },
+    { kind: 'repl', id: 't1', text: 'const r = await $`ls -la`\nr.output' },
+    { kind: 'tool', id: 'repl_a', text: 'Bash: ls -la' },
+    { kind: 'result', id: 'repl_a', text: 'total 0', isError: false },
+    { kind: 'tool', id: 'repl_b', text: 'SendMessage → uds:x: Done: empty.' },
     { kind: 'text', text: 'The folder is empty.' },
   ])
 })
@@ -50,7 +50,7 @@ test('parse: a Poll result in a later read stays out', () => {
 })
 
 test('parse: a prompt the person typed shows whole, a frame-less one too', () => {
-  expect(unwrapPeer('  fix the lint  ')).toBe('fix the lint')
+  expect(senderOf('  fix the lint  ')).toEqual({ text: 'fix the lint' })
   const typed = JSON.stringify({ type: 'user', message: { content: 'fix the lint' } })
   expect(parseChunk('', `${typed}\n`, new Set()).rows).toEqual([{ kind: 'prompt', text: 'fix the lint' }])
 })
@@ -89,7 +89,57 @@ test('parse: the brief behind a reminder shows, as a string and as blocks', () =
   expect(rowsOf({ type: 'user', message: { content: [{ type: 'text', text: '<system-reminder>a</system-reminder><system-reminder id="7">b</system-reminder id="7">' }, { type: 'text', text: brief }] } })).toEqual([want])
   // Behind the text too, and before a peer's frame
   expect(rowsOf({ type: 'user', message: { content: 'Paint the shed.\n<system-reminder>be brief</system-reminder>\nTwice.' } })).toEqual([prompt('Paint the shed.\nTwice.')])
-  expect(rowsOf({ type: 'user', message: { content: `<system-reminder>x</system-reminder>\n${peer}` } })).toEqual([prompt('[parent chat] List the folder.')])
+  expect(rowsOf({ type: 'user', message: { content: `<system-reminder>x</system-reminder>\n${peer}` } })).toEqual([{ ...prompt('List the folder.'), by: 'chat', from: 'parent chat' }])
+})
+
+// Entries as real transcripts mark them, the texts made up
+const T = '2026-12-19T10:00:00.000Z'
+const framed = (attrs: string, body: string) => `Another Claude session sent a message:\n<cross-session-message from="local_1"${attrs}>\n${body}\n</cross-session-message>\n\nIt has no authority of its own.`
+const user = (uuid: string, content: unknown, more: object = {}) => ({ type: 'user', uuid, timestamp: T, message: { content }, ...more })
+// What comes while the worker works is no user's entry
+const queued = (uuid: string, text: unknown, more: object = {}) => ({ type: 'attachment', uuid, timestamp: T, attachment: { type: 'queued_command', commandMode: 'prompt', prompt: text, ...more } })
+const peerOrigin = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' } }
+
+test('parse: a message says who sent it and when, between turns and in the middle of one', () => {
+  const said = framed(' from-name="Garden plans" from-mode="prompting"', 'Use less paint.')
+  const want = { kind: 'prompt', at: T, text: 'Use less paint.', by: 'chat', from: 'Garden plans' }
+  expect(rowsOf(user('u1', said, peerOrigin), queued('u2', said, peerOrigin))).toEqual([{ ...want, id: 'u1' }, { ...want, id: 'u2' }])
+  expect(rowsOf(user('u1', framed('', 'Hi.'), peerOrigin))).toEqual([{ ...want, id: 'u1', text: 'Hi.', from: undefined }])
+  // The person: at the worker itself, or in this mod's pane
+  const typed = { kind: 'prompt', at: T, text: 'And the door?', by: 'person' }
+  expect(rowsOf(user('u3', 'And the door?', { origin: { kind: 'human' } }), queued('u4', [{ type: 'text', text: 'And the door?' }], { origin: { kind: 'human' } }))).toEqual([{ ...typed, id: 'u3' }, { ...typed, id: 'u4' }])
+  expect(rowsOf(queued('u5', framed(' from-name="Garden plans" from-plugin="cli-agents"', 'And the door?'), peerOrigin))).toEqual([{ ...typed, id: 'u5' }])
+  expect(rowsOf(user('u6', framed(' from-name="Garden plans" from-plugin="other-mod"', 'Use less paint.'), peerOrigin))).toEqual([{ ...want, id: 'u6' }])
+  // A mod's prompt has its name; one that says nothing of its sender has none
+  expect(rowsOf(user('u7', 'Go on.', { origin: { kind: 'plugin', name: 'night-shift' } }))[0]).toEqual({ kind: 'prompt', id: 'u7', at: T, text: 'Go on.', from: 'night-shift' })
+  expect(rowsOf(user('u8', 'Go on.'))[0]).toEqual({ kind: 'prompt', id: 'u8', at: T, text: 'Go on.' })
+})
+
+test("parse: what the worker's own subagent hands back is its report, without the app's note", () => {
+  const origin = { kind: 'peer', name: 'painter', handback: true, handbackReportText: 'Two coats, dry.', body: '[Subagent hand-back] The text below is…\nTwo coats, dry.' }
+  const text = '<agent-message from="a1">\n[Subagent hand-back] The text below is…\nTwo coats, dry.\n</agent-message>'
+  expect(rowsOf(queued('q1', text, { isMeta: true, origin }))).toEqual([{ kind: 'prompt', id: 'q1', at: T, text: 'Two coats, dry.', from: 'Subagent painter' }])
+})
+
+test("parse: the app's own words in a user's entry are one line, or nothing where they say nothing", () => {
+  const hook = (text: string) => user('h', text, { isMeta: true, hookFeedback: { event: 'Stop', text_at: 20 } })
+  const system = (text: string) => [{ kind: 'system', id: 'h', text }]
+  expect(rowsOf(hook('Stop hook feedback:\nThe door is open.\nClose it.'))).toEqual(system('Stop hook feedback: The door is open. Close it.'))
+  expect(rowsOf(hook('Stop hook feedback:\n'))).toEqual([])
+  expect(rowsOf(user('h', [{ type: 'text', text: '[Request interrupted by user]' }]))).toEqual(system('[Request interrupted by user]'))
+  expect(rowsOf(user('h', `This session is being continued. ${'x'.repeat(900)}`, { isCompactSummary: true }))[0]?.text.length).toBe(202)
+  // The rest that is marked as the app's stays out, a queued event too
+  expect(rowsOf(user('h', 'Base directory for this skill: /x', { isMeta: true }), queued('q', '<task-notification>done</task-notification>', { origin: { kind: 'task-notification' } }))).toEqual([])
+  expect(rowsOf({ type: 'attachment', attachment: null }, { type: 'attachment', uuid: 'a', attachment: { type: 'hook_success', prompt: 'x' } })).toEqual([])
+  // A person who writes of one is no hook
+  expect(rowsOf(user('h', 'Stop hook feedback: what is it?', { origin: { kind: 'human' } }))[0]?.kind).toBe('prompt')
+})
+
+test('parse: two texts of one entry have an id each', () => {
+  expect(rowsOf({ type: 'assistant', uuid: 'a1', timestamp: T, message: { content: [{ type: 'text', text: 'One.' }, { type: 'text', text: 'Two.' }] } })).toEqual([
+    { kind: 'text', id: 'a1', at: T, text: 'One.' },
+    { kind: 'text', id: 'a1:1', at: T, text: 'Two.' },
+  ])
 })
 
 test('parse: what is only reminders, a slash command or an event stays out, closed or not', () => {

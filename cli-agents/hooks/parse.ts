@@ -1,8 +1,8 @@
 import type { PlanStep, Row } from '../types'
 
-// Turns a Claude Code session's JSONL lines into drawn rows, the way the app's
-// subagent view reads: prompts, Claude's text, Code Mode REPL scripts, the tool
-// calls inside them, and shortened results. Pure, so the test drives it.
+// Turns a Claude Code session's JSONL lines into rows: what was sent to it, Claude's
+// text, Code Mode REPL scripts, the tool calls inside them, and shortened results.
+// Pure, so the test drives it; chat.ts makes a chat of them.
 
 type Block = {
   type?: string
@@ -14,21 +14,41 @@ type Block = {
   content?: unknown
   is_error?: boolean
 }
-type Entry = { type?: string; isMeta?: boolean; message?: { content?: string | Block[] } }
+type Origin = { kind?: string; name?: unknown; handbackReportText?: unknown }
+type Entry = {
+  type?: string
+  uuid?: string
+  timestamp?: string
+  isMeta?: boolean
+  isCompactSummary?: boolean
+  /** Set where a hook's words are put into a user's entry. */
+  hookFeedback?: unknown
+  origin?: Origin
+  message?: { content?: string | Block[] }
+  attachment?: { type?: string; prompt?: string | Block[]; isMeta?: boolean; origin?: Origin } | null
+}
 
 const RESULT_MAX = 600
 const TOOL_MAX = 200
 
 // So one row takes at most a twentieth of the pane's drawing budget (register.tsx)
-const TEXT_MAX = 4_000
+export const TEXT_MAX = 4_000
 // one back when the cut would split an emoji's surrogate pair (as connector-trim's clip)
 const safeEnd = (s: string, n: number) => (/[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n)
 export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s)
 
-// A peer's message comes framed; the row shows who sent it and its body.
-export const unwrapPeer = (text: string): string => {
-  const m = /<cross-session-message[^>]*?from-name="([^"]*)"[^>]*>([\s\S]*?)<\/cross-session-message>/.exec(text)
-  return m ? `[${m[1]}] ${(m[2] ?? '').trim()}` : text.trim()
+// Who sent a prompt, and its text without the frame another chat's message comes in.
+export const senderOf = (text: string, origin: Origin = {}): Pick<Row, 'text' | 'from' | 'by'> => {
+  const [, frame, body = ''] = /<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/.exec(text) ?? []
+  if (frame !== undefined) {
+    // This mod sends only what the person types in its pane
+    if (frame.includes(' from-plugin="cli-agents"')) return { text: body.trim(), by: 'person' }
+    return { text: body.trim(), by: 'chat', from: / from-name="([^"]*)"/.exec(frame)?.[1] }
+  }
+  const name = isText(origin.name) ? origin.name : ''
+  // What a subagent of the worker's own hands back, without the note the app puts before it
+  if (isText(origin.handbackReportText)) return { text: origin.handbackReportText.trim(), from: `Subagent ${name}`.trim() }
+  return { text: text.trim(), by: origin.kind === 'human' ? 'person' : undefined, from: name || undefined }
 }
 
 // What Claude Code itself puts in a user's entry: reminders, a slash command's record, events.
@@ -36,9 +56,15 @@ export const unwrapPeer = (text: string): string => {
 // one never closed runs to the end.
 const MACHINE = /^(?:[ \t]*<(system-reminder|command-[a-z]+|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|side-sessions-event)\b[^>]*>[\s\S]*?(?:<\/\1\b[^>]*>|(?![\s\S]))\s*)+/gm
 
-const promptRows = (text: string): Row[] => {
-  const left = unwrapPeer(text.replace(MACHINE, ''))
-  return left ? [{ kind: 'prompt', text: clip(left, TEXT_MAX) }] : []
+const promptRows = (raw: string, entry: Entry, id?: string): Row[] => {
+  const left = raw.replace(MACHINE, '')
+  // The app's own words are no message: one line of them, or nothing where only their lead is there
+  if (entry.hookFeedback || entry.isCompactSummary || left.startsWith('[Request interrupted')) {
+    const line = left.replace(/\s+/g, ' ').trim()
+    return /[^:]$/.test(line) ? [{ kind: 'system', id, text: clip(line, TOOL_MAX) }] : []
+  }
+  const { text, ...who } = senderOf(left, entry.origin)
+  return text ? [{ kind: 'prompt', id, at: entry.timestamp, ...who, text: clip(text, TEXT_MAX) }] : []
 }
 
 const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
@@ -86,22 +112,30 @@ const resultText = (content: unknown): string =>
 // `skip` holds the ids of tool calls whose results stay out (NOISE); it is the
 // follower's across reads, so a result in a later read is still known.
 export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
-  if (entry.isMeta || (entry.type !== 'user' && entry.type !== 'assistant')) return []
+  // A message that came while the worker was at work is an attachment, and nowhere else
+  const { attachment } = entry
+  if (entry.type === 'attachment' && attachment?.type === 'queued_command') {
+    return parseEntry({ ...entry, type: 'user', isMeta: attachment.isMeta, origin: attachment.origin, message: { content: attachment.prompt } }, skip)
+  }
+  if (entry.type !== 'user' && entry.type !== 'assistant') return []
+  // Another chat's message is marked so too, and a hook's words
+  if (entry.isMeta && entry.origin?.kind !== 'peer' && !entry.hookFeedback) return []
   const content = entry.message?.content
-  if (typeof content === 'string') return promptRows(content)
+  if (typeof content === 'string') return promptRows(content, entry, entry.uuid)
   const rows: Row[] = []
-  for (const b of content ?? []) {
+  for (const [i, b] of (content ?? []).entries()) {
     if (b.type === 'text' && b.text?.trim()) {
-      if (entry.type === 'assistant') rows.push({ kind: 'text', text: clip(b.text.trim(), TEXT_MAX) })
-      else rows.push(...promptRows(b.text))
+      const id = entry.uuid && (i ? `${entry.uuid}:${i}` : entry.uuid)
+      if (entry.type === 'assistant') rows.push({ kind: 'text', id, at: entry.timestamp, text: clip(b.text.trim(), TEXT_MAX) })
+      else rows.push(...promptRows(b.text, entry, id))
     } else if (b.type === 'tool_use') {
       if (NOISE.has(b.name ?? '')) skip.add(b.id ?? '')
-      else if (b.name === 'REPL') rows.push({ kind: 'repl', text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
-      else rows.push({ kind: 'tool', text: toolLine(b.name ?? '?', b.input ?? {}) })
+      else if (b.name === 'REPL') rows.push({ kind: 'repl', id: b.id, text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
+      else rows.push({ kind: 'tool', id: b.id, text: toolLine(b.name ?? '?', b.input ?? {}) })
     } else if (b.type === 'tool_result') {
       const text = resultText(b.content).trim()
       if (skip.has(b.tool_use_id ?? '') || !text || /^\(dispatched #\d+\)$/.test(text)) continue
-      rows.push({ kind: 'result', text: clip(text, RESULT_MAX), isError: b.is_error === true })
+      rows.push({ kind: 'result', id: b.tool_use_id, text: clip(text, RESULT_MAX), isError: b.is_error === true })
     }
   }
   return rows
