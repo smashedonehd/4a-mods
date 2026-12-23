@@ -56,18 +56,22 @@ function transcript(file, cut) {
     const results = blocks.filter(b => b.type === 'tool_result')
     // The app itself writes a synthetic line when it reopens a session; that is not Claude working.
     const synthetic = e.message?.model === '<synthetic>'
+    // A meta entry without an origin is a note Claude Code makes at any step. With one it is a request: a message from
+    // another session or from the parent of an agent, a notice.
+    const note = e.isMeta && !e.origin
     if (at > cut) {
       before ??= copy()
-      // The old process can outlive the app and write on for a while. A new one starts with a line of the app, a prompt
-      // (a meta entry without an origin is a note Claude Code makes at any step), or a result that says the call was interrupted.
-      if (synthetic || (e.type === 'user' && ((!results.length && (!e.isMeta || e.origin)) || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
+      // The old process can outlive the app and write on for a while. A new one starts with a line of the app, a prompt,
+      // or a result that says the call was interrupted.
+      if (synthetic || (e.type === 'user' && ((!results.length && !note) || results.some(b => textOf(b.content).startsWith('[Tool call interrupted'))))) stopped ??= copy()
       if (stopped && e.type === 'assistant' && !synthetic) wokenAt ||= at
     }
     // Only the text: a notice quoted in the result of a call is not one.
     const notice = e.type === 'assistant' ? '' : textOf(e.type === 'user' ? c : e.content)
-    if (notice.includes('<task-notification>')) {
-      // An event of a monitor is not its end. The id is copied: a piece of the text would keep all of it in memory.
-      if (!notice.includes('<event>') || notice.includes('[Monitor expired')) for (const [, id] of notice.matchAll(/<(?:task-id|tool-use-id)>([\w-]+)/g)) s.told.set(Buffer.from(id).toString(), at)
+    // An event of a monitor is not its end.
+    if (notice.includes('<task-notification>') && (!notice.includes('<event>') || notice.includes('[Monitor expired'))) {
+      // The id is copied: a piece of the text would keep all of it in memory.
+      for (const [, id] of notice.matchAll(/<(?:task-id|tool-use-id)>([\w-]+)/g)) s.told.set(Buffer.from(id).toString(), at)
     }
     if (e.type === 'queue-operation') continue
     cwd = (at <= cut && e.cwd) || cwd || e.cwd
@@ -100,8 +104,7 @@ function transcript(file, cut) {
       continue
     }
     const said = textOf(c).replace(/<system-reminder[\s\S]*?<\/system-reminder[^>]*>/g, '').trim()
-    // A meta entry with an origin is a request: a message from another session or from the parent of an agent, a notice.
-    if ((e.isMeta && !e.origin) || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
+    if (note || e.isCompactSummary || !said || /^<(?:command-|local-command)/.test(said)) continue
     s.at = at
     s.done = said.startsWith('[Request interrupted')
     s.handed = false
@@ -127,12 +130,13 @@ const commands = (uses, told, died) => [...uses].filter(([id, u]) => {
 /** Unfinished agents of a session: one row per agent id, however many copies a clear left behind. */
 function deadAgents(files, told, cut, died) {
   const byId = new Map()
-  for (const file of files) {
-    const dir = subagents(file)
+  for (const session of files) {
+    const dir = subagents(session)
     for (const f of list(dir)) {
       const id = f.name.match(/^agent-([\w-]+)\.jsonl$/)?.[1]
-      if (!id || mtime(path.join(dir, f.name)) < died - RECENT) continue
-      const t = transcript(path.join(dir, f.name), cut)
+      const file = path.join(dir, f.name)
+      if (!id || mtime(file) < died - RECENT) continue
+      const t = transcript(file, cut)
       const a = byId.get(id) ?? { ...t, what: '' }
       for (const when of ['before', 'stopped', 'now']) if (t[when].at > a[when].at) a[when] = t[when]
       a.wokenAt ||= t.wokenAt
@@ -208,7 +212,8 @@ export function restart(logText, at) {
   const time = l => Date.parse(l.slice(0, 19).replace(' ', 'T'))
   const starts = lines.filter(l => l.includes('Starting app'))
   // A time given by hand is rarely exact, and one a few minutes late would take the new instance for the old one.
-  const start = at ? starts.filter(l => Math.abs(time(l) - at) <= 10 * MIN).sort((a, b) => Math.abs(time(a) - at) - Math.abs(time(b) - at))[0] : starts.at(-1)
+  const off = l => Math.abs(time(l) - at)
+  const start = at ? starts.filter(l => off(l) <= 10 * MIN).sort((a, b) => off(a) - off(b))[0] : starts.at(-1)
   const cut = start ? time(start) : at
   if (!cut) return undefined
   const old = start ? lines.slice(0, lines.lastIndexOf(start)) : lines.filter(l => time(l) < cut)
@@ -235,14 +240,15 @@ export function scan({ root, stores, cut, died = cut, hours }) {
     if (!p.isDirectory()) continue
     for (const f of list(path.join(root, p.name))) {
       if (!f.name.endsWith('.jsonl')) continue
-      const id = f.name.slice(0, -'.jsonl'.length)
+      const id = path.basename(f.name, '.jsonl')
       files.set(id, [...files.get(id) ?? [], path.join(root, p.name, f.name)])
     }
   }
   const from = died - hours * 60 * MIN
   // A chat silent for hours still counts when an agent of it was writing.
   const agentsWrote = file => {
-    try { return fs.readdirSync(subagents(file), { recursive: true }).some(f => mtime(path.join(subagents(file), f)) >= died - RECENT) } catch { return false }
+    const dir = subagents(file)
+    try { return fs.readdirSync(dir, { recursive: true }).some(f => mtime(path.join(dir, f)) >= died - RECENT) } catch { return false }
   }
   const fresh = id => (files.get(id) ?? []).filter(f => mtime(f) >= from || agentsWrote(f))
   const alive = (s, since) => s && (s.at >= since || s.agents.length || s.runs.length)
@@ -250,8 +256,9 @@ export function scan({ root, stores, cut, died = cut, hours }) {
   for (const store of stores) for (const a of list(store)) for (const b of list(path.join(store, a.name))) {
     for (const f of list(path.join(store, a.name, b.name))) {
       if (!/^local_.*\.json$/.test(f.name)) continue
-      const r = json(path.join(store, a.name, b.name, f.name))
-      if (!r) { unreadable.push(path.join(store, a.name, b.name, f.name)); continue }
+      const file = path.join(store, a.name, b.name, f.name)
+      const r = json(file)
+      if (!r) { unreadable.push(file); continue }
       const ids = [r.cliSessionId, ...r.priorCliSessionIds ?? []].filter(Boolean)
       ids.forEach(id => owned.add(id))
       if (r.isArchived) continue
@@ -314,10 +321,10 @@ function main(argv) {
   const old = log?.replace(/main\.log$/, 'main1.log')
   const r = restart([old !== log && old, log].filter(Boolean).map(read).join('\n'), at)
   if (!r) return console.error('No restart found in the app log. Pass --at "YYYY-MM-DD HH:MM", the time the app came back; without a log, the time of the crash.'), 1
-  const { at: cut, died = cut } = r
+  const { at: cut, died, tree } = r
   const stores = opt('store') ? [opt('store')].filter(d => fs.existsSync(d)) : found.stores
   const { interrupted, quiet, outside, unreadable } = scan({ root: opt('root') ?? path.join(os.homedir(), '.claude', 'projects'), stores, cut, died, hours: Number(opt('hours') ?? 3) })
-  console.log(`App came back at ${stamp(cut)}.${r.died ? ` Last line of the old instance: ${stamp(died)}. Memory of the app and its children: ${r.tree ?? 'unknown'}.` : ' No log of the old instance: the crash is taken to be at the same time.'}`)
+  console.log(`App came back at ${stamp(cut)}.${died ? ` Last line of the old instance: ${stamp(died)}. Memory of the app and its children: ${tree ?? 'unknown'}.` : ' No log of the old instance: the crash is taken to be at the same time.'}`)
   console.log(`Free memory now: ${(os.freemem() / 2 ** 30).toFixed(1)} of ${(os.totalmem() / 2 ** 30).toFixed(1)} GB.`)
   if (!stores.length) console.log('No session store of the desktop app found: app sessions are listed under OUTSIDE THE APP, without titles.')
   if (unreadable.length) console.log(`Unreadable session records, their sessions are not listed: ${unreadable.join(', ')}`)
