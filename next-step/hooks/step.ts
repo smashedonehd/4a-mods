@@ -87,21 +87,24 @@ const listed = (paths: readonly string[]) =>
 const size = (f: Facts) =>
   `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} against ${f.base}`
 
+// How a new agent is known as a check of this branch (checks.ts)
+const known = (kind: Check['kind']) => `"${kind}" in its description and the branch in its prompt`
+
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   switch (step) {
     case 'simplify':
-      return 'one agent on Sonnet simplifies the changed code ("simplify" in its description), then commit'
+      return `one agent on Sonnet simplifies the changed code of ${f.branch} (${known('simplify')}), then commit`
     case 'review':
       return (
-        `one agent on ${needsHigh(f) ? 'Opus with high effort' : 'Sonnet'} reviews ${f.branch} ("review" in its description, the branch in its prompt)` +
+        `one agent on ${needsHigh(f) ? 'Opus with high effort' : 'Sonnet'} reviews ${f.branch} (${known('review')})` +
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}, and ends with READY or NOT READY`
       )
     case 'fix':
       return 'fix what the review found and commit; a re-review follows'
     case 'rereview':
       return (
-        `${open?.agent ? `the same reviewer (SendMessage to ${open.agent}, a new agent only if it cannot be reached)` : 'a reviewer'} ` +
+        `${open?.agent ? `the same reviewer (SendMessage to ${open.agent}, or if it cannot be reached a new agent with ${known('review')})` : `a reviewer (${known('review')})`} ` +
         `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with READY or NOT READY`
       )
     default:

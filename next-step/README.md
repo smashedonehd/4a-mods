@@ -22,7 +22,7 @@ Lines of code are added plus deleted ones. Text, data, lock files and generated 
 ## When it speaks
 
 - **After a commit** by the main conversation: all that is still ahead on the branch, only when that differs from what this chat was told last.
-- **With a subagent's report**, if the agent is a check or worked on a branch: one line with the next step.
+- **With a subagent's report**, if the agent is a check of a branch worked on here or worked on one itself: one line with the next step.
 - **When Claude is about to stop:** once for a branch, head and step. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
 - **Before `gh pr merge`** of a branch it knows, when a step is missing: denied once for a head, with what is missing. The same command again goes through.
 
@@ -32,15 +32,18 @@ An error of the mod, of `git` or of `gh` never holds up a turn, a commit or a me
 
 An agent whose description, name or type says simplify, review or audit (or `kontrola`, `revize`), unless the description starts with a builder's verb ("Fix review findings", "Add review page"), and the skills `simplify`, `code-review` and `security-review`, run by Claude or typed. The simplify skill's own helpers ("Reuse review", "Efficiency review", "Altitude review") count as simplify. A review by an agent that itself committed on the branch does not count.
 
-**Verdict:** what the last line that starts with `Verdict:` says first (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too), else the last READY or NOT READY in capitals. A review with neither counts as done.
+**Verdict:** what the last line that starts with `Verdict:` says first (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too), else the last READY or NOT READY in capitals. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with neither counts as done.
 
-**Branch:** the local branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A prompt that names several, or the base branch's folder, is about none, and the check is not recorded. A branch named by one plain word (`docs`) is recognised only as `origin/docs`, in quotes or after "branch".
+**Branch:** the branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A prompt that names several, one that is only on the remote, or the base branch's folder is about none, and the check is not recorded. A skill's arguments are read the same way; without a branch in them, a subagent's skill is about the checkout it worked in last, and `simplify` in the main conversation may be about the only branch this chat works on.
+
+**Only reviewed:** a branch no chat here ever edited or committed on gets a record of its review and no more: no next step with the report, none at the end of the turn. The edits a reviewer makes to try things out do not count as work. A branch named by one plain word (`docs`) is recognised only as `origin/docs`, in quotes or after "branch".
 
 Records are kept per repository and branch, so they outlive `/clear` and a handoff, for 30 days after the last change. A merge ends them: later work on the branch is reviewed anew.
 
 ## Limits
 
-- A chat knows a branch once it edited a file in its checkout (Edit, Write, NotebookEdit), committed there or started a check of it. `/clear` starts that over.
+- A chat works on a branch once it edited a file in its checkout (Edit, Write, NotebookEdit), committed there, or started a check of one that an earlier chat worked on. `/clear` starts that over.
+- A prompt that names a pull request only by its number (`Review PR 12`) names no branch, so the check goes to the folder it starts in.
 - When the mod reloads or Claude Code restarts while a reviewer runs, that review and its verdict are lost.
 - `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
 - Agents of a workflow, teammates and remote agents hand in no report a mod can read, so their checks are not recorded. Neither is a skill's verdict: its review counts as done.

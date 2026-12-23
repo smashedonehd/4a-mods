@@ -66,6 +66,7 @@ test('a weak review may object but never approve', () => {
   expect(due(facts(), [bad, weak])).toBe('rereview')
   expect(due(facts({ head: 'c1' }), [bad, { ...weak, commit: 'c1' }])).toBe('fix')
   expect(due(facts(), [good, { ...weak, verdict: 'NOT READY' }]), 'it may object').toBe('fix')
+  expect(due(facts(), [{ ...weak, verdict: 'NOT READY' }]), 'nor stand for the strong review that is needed').toBe('review')
   expect(due(facts({ lines: 50 }), [bad, weak]), 'strong enough for a small change').toBe('ship')
 })
 
@@ -83,7 +84,7 @@ test('rereview: code changed since the last review; no verdict counts as done', 
   expect(due(facts({ changed: ['a.ts'] }), [old])).toBe('rereview')
   expect(due(facts({ changed: [] }), [old])).toBe('ship')
   expect(stepText(facts({ changed: ['a.ts'] }), [old])).toContain('git diff h1abcdefg..feat/x')
-  expect(stepText(facts({ changed: ['a.ts'] }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer looks at')
+  expect(stepText(facts({ changed: ['a.ts'] }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer (')
 })
 
 test('the plan lists all that is ahead', () => {
@@ -94,6 +95,15 @@ test('the plan lists all that is ahead', () => {
   const text = planText(facts({ lines: 401 }), [])
   expect(text).toContain('feat/x has 401 code lines against origin/dev')
   expect(text.split('\n').length).toBe(2)
+})
+
+test('every new agent is asked for with what makes it known: its description and the branch in its prompt', () => {
+  const known = (kind: string) => `"${kind}" in its description and the branch in its prompt`
+  expect(stepText(facts({ lines: 401 }), [])).toContain(`simplifies the changed code of feat/x (${known('simplify')})`)
+  expect(stepText(facts(), [])).toContain(known('review'))
+  const old = review({ commit: 'c1' })
+  expect(stepText(facts({ changed: ['a.ts'] }), [old])).toContain(`SendMessage to r1, or if it cannot be reached a new agent with ${known('review')}`)
+  expect(stepText(facts({ changed: ['a.ts'] }), [{ ...old, agent: undefined }])).toContain(`a reviewer (${known('review')})`)
 })
 
 test('a plan is the same while only the line count moves', () => {

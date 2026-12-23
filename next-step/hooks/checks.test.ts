@@ -10,6 +10,13 @@ test('a check is known by its description, name or type', () => {
   expect(kindOf('Second look', 'reviewer-2', 'general-purpose')).toBe('review')
 })
 
+test('a very long line is read at once', () => {
+  const started = Date.now()
+  for (const line of ['1', 'a', 'a ', '* ', 'NOT ', 'verdict ', '1:']) expect(verdictOf(line.repeat(200_000)), line).toBeUndefined()
+  expect(verdictOf(`${'1'.repeat(200_000)}\nVerdict: NOT READY`)).toBe('NOT READY')
+  expect(Date.now() - started).toBeLessThan(2_000)
+})
+
 test('builders are no reviewers, and the simplify skill’s reviewers simplify', () => {
   for (const d of [
     'Build review gate', 'Add review comments', 'Create the audit log', 'Write review tests', 'Writing the review page', 'Extend review rules', 'Update review docs', 'Refactor review code', 'Remove the audit table',
@@ -18,7 +25,7 @@ test('builders are no reviewers, and the simplify skill’s reviewers simplify',
     expect(kindOf(d), d).toBeUndefined()
   }
   for (const d of ['Reuse review', 'Efficiency review', 'Altitude review', 'Simplification review']) expect(kindOf(d), d).toBe('simplify')
-  for (const d of ['Review: add tests', 'Additional review', 'Implementation review', 'Integration review', 'Correctness review', 'Design review', 'Review of the update', 'Review efficiency of feat/x']) expect(kindOf(d), d).toBe('review')
+  for (const d of ['Fixes re-review', 'Fix-check: review feat/x', 'Review: add tests', 'Additional review', 'Implementation review', 'Integration review', 'Correctness review', 'Design review', 'Review of the update', 'Review efficiency of feat/x']) expect(kindOf(d), d).toBe('review')
 })
 
 test('skills, with a plugin in front or not', () => {
@@ -52,6 +59,15 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['Verdict: NOT READY\n\nSecond round\nVerdict: READY', 'READY'],
     ['Verdict:\n\n**NOT READY**\nOnce fixed it is READY.', 'NOT READY'],
     ['READY\nMy verdict on the tests: they are fine.', 'READY'],
+    ['Verdict: NOT READY\nPrevious verdict: READY', 'NOT READY'],
+    ['NOT READY\nPrevious verdict: READY', 'NOT READY'],
+    ['Earlier verdict:\nNOT READY\n\nREADY\n\nThanks.', 'READY'],
+    ['READY\nLast round’s verdict: NOT READY', 'READY'],
+    ["Verdict: READY\n- The last round's verdict: NOT READY", 'READY'],
+    ['Verdikt: READY\nPředchozí verdikt: NOT READY', 'READY'],
+    ['READY\n**Minulý verdikt:** NOT READY', 'READY'],
+    ['Previous verdict: READY, now NOT READY', 'NOT READY'],
+    [`${'A long paragraph. '.repeat(30)}NOT READY`, 'NOT READY'],
     ['The branch is ready to merge.', undefined],
     ['ALREADY done', undefined],
     ['', undefined],
@@ -67,7 +83,8 @@ test('the branch a prompt names, by name or folder', () => {
   const small = w('fix/small', 'D:/work/small')
   const one = w('feat/one', 'D:/work/app/.worktrees/one')
   const two = w('feat/one-b', 'D:/work/trees/two')
-  const all = [dev, main, docs, small, one, two]
+  const inside = w('feat/in', 'D:/work/small/.trees/in')
+  const all = [dev, main, docs, small, one, two, inside, w('feat/remote', undefined, { isRemote: true })]
   const cases: [string, unknown][] = [
     ['nothing named, in the main checkout, docs too', undefined],
     ['Review origin/feat/one.', one],
@@ -85,6 +102,9 @@ test('the branch a prompt names, by name or folder', () => {
     ['D:/work/trees/two, never D:/work/app', two],
     ['D:/work/app/src/a.ts', null],
     ['D:/work/trees/two and D:/work/small', null],
+    ['D:/work/small/.trees/in/a.ts', inside],
+    ['Review origin/feat/remote', null],
+    ['feat/remote in D:/work/small', null],
     ['D:/work/trees/two-old', undefined],
   ]
   for (const [text, found] of cases) expect(namedIn(all, text), text).toBe(found as never)
