@@ -785,7 +785,10 @@ test('a review by a session of its own is recorded, from the main checkout and h
 test('the branch of such a session: from its commands when the report names none, else its folder', async ($, on) => {
   const w = world(on, app(), APP_OURS)
   await start($)
-  await checksOf($, w, 'NOT READY')
+  await begin($, 'Review feat/x')
+  await sh($, 'git diff origin/dev...feat/x')
+  await begin($, 'Review feat/x', 'compact') // the same look goes on
+  await stop($, { last_assistant_message: 'NOT READY' })
   expect(await other($, w)).toContain('the last review said NOT READY')
   await begin($, 'Re-review it')
   w.session = 's8'
