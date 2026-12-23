@@ -173,7 +173,7 @@ execFileSync('git', ['init', '-q', dir])
 execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', 'echo ran > fsmonitor-ran; false'])
 const run = (...more) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), '--root', root, '--store', store, '--log', logFile, ...more], { encoding: 'utf8' })
 const out = run()
-for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 9 app sessions, 2 outside the app', 'agent a4 "job a4": dead\n     no result: Bash', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead; 1 of 2 results saved; open: two', 'workflow wf_again: finished since', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}.`, 'INTERRUPTED: 9 app sessions, 2 outside the app', 'agent a4 "job a4": dead\n     no result: Bash', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
 }
 assert.equal(run('--at', local(3).slice(0, 16)).split('\n')[0], out.split('\n')[0])

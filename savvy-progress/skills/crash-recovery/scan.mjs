@@ -149,7 +149,7 @@ function deadRuns(ts, told, cut, died) {
     if (died - (last || r.at) > RECENT) continue
     // The last launch counts, and its end may be told in another transcript, after a clear.
     const launch = ts.map(t => t.now.launched.get(id)).filter(Boolean).reduce((a, b) => b.at > a.at ? b : a)
-    const finished = ts.some(t => t.now.told.has(launch.use))
+    const finished = !!now && ts.some(t => t.now.told.has(launch.use))
     out.push({ id, script: r.script, now, finished, saved: saved.size, started: started.size, open: [...started].filter(([k]) => !saved.has(k)).map(([, l]) => l) })
   }
   return out
@@ -270,7 +270,10 @@ function show(s, n) {
     out.push(`   agent ${a.id} "${clip(a.what, 60)}": ${state(a.wokenAt && a.now.at, a.now.handed || a.now.done)}`)
     for (const u of unanswered(a.t.before)) out.push(`     no result: ${call(u)}`)
   }
-  for (const r of s.runs) out.push(`   workflow ${r.id}: ${state(r.now, r.finished)}; ${r.saved} of ${r.started} results saved${r.open.length ? `; open: ${clip(r.open.join(', '), 160)}` : ''}`, `     script ${r.script ?? 'unknown'}`)
+  for (const r of s.runs) {
+    out.push(`   workflow ${r.id}: ${state(r.now, r.finished)}`)
+    if (!r.finished) out.push(`     ${r.saved} of ${r.started} results saved${r.open.length ? `; open: ${clip(r.open.join(', '), 160)}` : ''}`, `     script ${r.script ?? 'unknown'}`)
+  }
   for (const u of s.background) out.push(`   background, no end seen: ${call(u)}`)
   out.push(`   last words: ${clip(s.words, 200)}`)
   return out.join('\n')
