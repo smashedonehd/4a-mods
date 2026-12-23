@@ -43,13 +43,16 @@ agent('agents', 'anamed-0f3', [ask(-29, 'work'), use(-2, 'x', 'Read')])
 app('agents', ['agents'])
 
 // The chat was cleared: an agent has a copy under both ids, and either can be the stale one. The command started before the clear still ran.
-main('old', [ask(-40, 'go'), use(-40, 'o1', 'Bash', { description: 'before the clear' }), got(-40, 'o1', 'Command running in background with ID: o1x. Output'), say(-39, 'started')])
+main('old', [ask(-40, 'go'), use(-40, 'o1', 'Bash', { description: 'before the clear' }), got(-40, 'o1', 'Command running in background with ID: o1x. Output'), say(-39, 'started'), note(-38, 'b5')])
 agent('old', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read')])
-main('new', [ask(-14, 'handoff'), say(-13, 'still waiting')])
+main('new', [ask(-14, 'handoff'), say(-13, 'still waiting'), note(-5, 'b5')])
 agent('new', 'b1', [ask(-40, 'work'), use(-15, 'x', 'Read'), got(-15, 'x'), ...handback(-6)])
 agent('new', 'b2', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'the app crashed, go on'), use(4, 'z', 'Read'), got(4, 'z'), ...handback(5)])
 agent('old', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read'), ask(3, 'go on'), use(6, 'z', 'Read')])
 agent('new', 'b3', [ask(-40, 'work'), use(-1, 'x', 'Read')])
+agent('old', 'b4', [ask(-40, 'work'), ...handback(-30), ask(-12, 'one more thing'), use(-1, 'x', 'Read')])
+agent('new', 'b4', [ask(-40, 'work'), ...handback(-30)])
+agent('new', 'b5', [ask(-40, 'work'), use(-6, 'x', 'Read')]) // stopped twice, the second time after the clear
 app('cleared', ['old', 'new'])
 app('cleared', ['old'], {}, 'moved') // a second record of the same session
 
@@ -60,16 +63,17 @@ main('p2', [ask(-14, 'handoff'), say(-13, 'still waiting')])
 app('prior', ['p1', 'p2'])
 
 // A workflow with one saved result of two; one whose end was told, one long silent, one resumed and finished since,
-// with the end told after a clear, and one resumed that still runs, though the app reported its first launch as stopped.
+// with the end told after a clear, and one resumed that still runs, though the app reported its first launch as stopped;
+// the same with the second launch after the clear.
 main('flow', [ask(-30, 'go'), use(-29, 'w', 'Workflow'), got(-29, 'w', 'Script file: C:\\x\\flow.js (Edit it)\nRun ID: wf_1-a'), say(-28, 'running'), say(1, 'No response requested.', '<synthetic>')])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'journal.jsonl'), [{ type: 'started', key: 'k1', label: 'one' }, { type: 'result', key: 'k1' }, { type: 'started', key: 'k2', label: 'two' }])
 put(path.join(root, 'p', 'flow', 'subagents', 'workflows', 'wf_1-a', 'agent-c1.jsonl'), [ask(-29, 'work'), use(-1, 'x', 'Read')])
 app('flow', ['flow'])
 const flowOf = run => `Script file: C:\\x\\${run}.js (Edit it)\nRun ID: wf_${run}`
-main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again', 'still'].flatMap(run => [use(-80, run, 'Workflow'), got(-80, run, flowOf(run))]), note(-20, 'told'), say(-19, 'running'),
-  note(1, 'still'), ask(2, 'the app crashed, go on'), ...['again', 'still'].flatMap(run => [use(3, `${run}2`, 'Workflow'), got(3, `${run}2`, flowOf(run))])])
-main('flows2', [ask(8, 'handoff'), note(9, 'again2')])
-for (const [run, ...mins] of [['told', -21], ['silent', -60], ['again', -1, 4], ['still', -1, 5]]) put(path.join(root, 'p', 'flows', 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...mins.map(m => use(m, `x${m}`, 'Read'))])
+main('flows', [ask(-90, 'go'), ...['told', 'silent', 'again', 'still', 'moved'].flatMap(run => [use(-80, run, 'Workflow'), got(-80, run, flowOf(run))]), note(-20, 'told'), say(-19, 'running'),
+  note(1, 'still'), note(1, 'moved'), ask(2, 'the app crashed, go on'), ...['again', 'still'].flatMap(run => [use(3, `${run}2`, 'Workflow'), got(3, `${run}2`, flowOf(run))])])
+main('flows2', [ask(8, 'handoff'), note(9, 'again2'), use(9, 'moved2', 'Workflow'), got(9, 'moved2', flowOf('moved'))])
+for (const [run, ...mins] of [['told', -21], ['silent', -60], ['again', -1, 4], ['still', -1, 5], ['moved', -1, 9]]) put(path.join(root, 'p', 'flows', 'subagents', 'workflows', `wf_${run}`, 'agent-c1.jsonl'), [ask(-79, 'work'), ...mins.map(m => use(m, `x${m}`, 'Read'))])
 app('flows', ['flows', 'flows2'])
 
 // Background commands: cut off (with and without the app's mark, moved there later), ended, stopped earlier, never started, announced.
@@ -135,7 +139,7 @@ assert.deepEqual(names(by.cut.unanswered), ['save the file'])
 assert.equal(by.agents.cut, false, 'a finished turn that waits is not cut')
 assert.deepEqual(by.agents.agents.map(a => a.id).sort(), ['a1', 'a4', 'anamed-0f3'])
 assert.ok(!by.agents.agents[0].again)
-assert.deepEqual(by.cleared.agents.map(a => a.id).sort(), ['b2', 'b3'])
+assert.deepEqual(by.cleared.agents.map(a => a.id).sort(), ['b2', 'b3', 'b4'])
 assert.equal(by.cleared.agents.find(a => a.id === 'b2').finished, true, 'finished after it was woken')
 assert.equal(by.cleared.agents.find(a => a.id === 'b3').again, Date.parse(at(6)), 'the newer copy tells how it goes now')
 assert.equal(by.cleared.id, 'new')
@@ -144,7 +148,7 @@ assert.deepEqual(by.prior.agents.map(a => a.id), ['d1'])
 assert.deepEqual(by.flow.runs, [{ id: 'wf_1-a', script: 'C:\\x\\flow.js', again: 0, finished: false, saved: 1, started: 2, open: ['two'] }])
 assert.equal(by.flow.wokenAt, Infinity, 'the line the app writes itself is not Claude working')
 assert.equal(by.flow.words, 'running')
-assert.deepEqual(by.flows.runs.map(w => [w.id, w.again, w.finished]), [['wf_again', Date.parse(at(4)), true], ['wf_still', Date.parse(at(5)), false]])
+assert.deepEqual(by.flows.runs.map(w => [w.id, w.again, w.finished]), [['wf_again', Date.parse(at(4)), true], ['wf_still', Date.parse(at(5)), false], ['wf_moved', Date.parse(at(9)), false]])
 assert.deepEqual(names(by.shell.background), ['long check', 'marked', 'moved', 'sent back', 'watching'])
 
 // The app came back 13 hours after the crash: the same agents are lost.
