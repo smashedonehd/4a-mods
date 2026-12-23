@@ -592,10 +592,11 @@ test('project: 64 KB that name no folder are not read again', async ($, on) => {
   expect(calls.filter(c => c === 'head').length).toBe(1)
 })
 
+const planCall = (input: unknown) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
+
 test("detail: the worker's plan opens above the field, its steps told apart by more than colour", async ($, on) => {
-  const call = (input: unknown) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input }] } })}\n`
   const items = ['Sand', 'Paint', 'Dry'].map((content, i) => ({ content, status: i ? 'pending' : 'in_progress' }))
-  const { clock, append, file, write } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], call({ items }) + call({ items: 'x' }))
+  const { clock, append, file, write } = world(on, [cli(W, { stepNote: 'Painting', stepDone: 1, stepTotal: 3 })], planCall({ items }) + planCall({ items: 'x' }))
   await $.session.start(START)
   await openWorker($)
   await clock.advance(1000)
@@ -615,7 +616,7 @@ test("detail: the worker's plan opens above the field, its steps told apart by m
     return steps
   }
   expect(await steps('desktop')).toEqual(['▸ Sand', '○ Paint', '○ Dry'])
-  append(call({ advance: true }))
+  append(planCall({ advance: true }))
   await clock.advance(1000)
   for (const surface of ['desktop', 'terminal'] as const) expect(await steps(surface), surface).toEqual(['✓ Sand', '▸ Paint', '○ Dry'])
   // A transcript that starts over takes its plan with it
@@ -623,7 +624,7 @@ test("detail: the worker's plan opens above the field, its steps told apart by m
   await clock.advance(1000)
   expect(await steps('desktop')).toEqual([])
   // A worker ends with a step still in progress; the app checks it off
-  append(call({ items }))
+  append(planCall({ items }))
   write([cli(W, { status: 'done' })])
   await clock.advance(1000)
   expect(await steps('desktop')).toEqual(['✓ Sand', '✓ Paint', '✓ Dry'])
@@ -813,8 +814,7 @@ test('chat: rows an older version kept draw, and a narrow pane has no icon colum
 })
 
 test('chat: on the terminal the messages scroll alone where the pane is tall enough, and with the plan shut', async ($, on) => {
-  const call = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p', name: 'mcp__ccd_turn__update_plan', input: { items: [{ content: 'Sand', status: 'in_progress' }] } }] } })}\n`
-  const { clock } = world(on, [run], asked('Paint the shed.') + call)
+  const { clock } = world(on, [run], asked('Paint the shed.') + planCall({ items: [{ content: 'Sand', status: 'in_progress' }] }))
   await openChat($, clock)
   const scrolls = async (surface: 'desktop' | 'terminal', bodyRows: number, press?: string) => {
     const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows } }, surface })

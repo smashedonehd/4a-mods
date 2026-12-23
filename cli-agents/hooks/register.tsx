@@ -95,6 +95,7 @@ const words = async ($: EngineInterface) => {
 }
 
 const stateOf = (w: Worker): IconState => (w.status === 'failed' ? 'fail' : w.status === 'done' ? 'done' : w.isQuiet ? 'quiet' : 'run')
+const madeOf = (w: Worker): number => (w.status === 'done' ? w.stepTotal : w.stepDone)
 const shareOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' ? 1 : w.stepTotal ? Math.min(1, Math.max(0, w.stepDone / w.stepTotal)) : 0.5)
 
 // The icons the person picked, one key a project, so two chats never write over each other's
@@ -369,7 +370,7 @@ export const register: Register = on => {
       return Svg && <Svg source={iconSvg({ ...look, state, from: w.from, to: shareOf(w), isStill })} alt={isStill ? '' : `${s.subjects[look.subject]}, ${s.states[state]}`} width={size} height={size} />
     }
     const doing = (w: Worker) => (stateOf(w) === 'run' && w.note) || s.states[stateOf(w)]
-    const steps = (w: Worker) => (w.stepTotal ? s.steps(w.status === 'done' ? w.stepTotal : w.stepDone, w.stepTotal) : '')
+    const steps = (w: Worker) => (w.stepTotal ? s.steps(madeOf(w), w.stepTotal) : '')
 
     if (!shown) {
       const states = list.map(stateOf)
@@ -487,7 +488,7 @@ export const register: Register = on => {
         <Box key={m.key} flexDirection="column" alignItems={Svg ? 'flex-end' : 'stretch'} marginLeft={side}>
           {head('▶', [who, timeOf(m.at), m.isWaiting ? s.unread : ''])}
           <Box {...bubble(isYou ? MINE : QUIET[look.subject])}>
-            <Text {...(Svg ? ink : {})} wrap="wrap" maxLines={isWhole ? undefined : 3}>
+            <Text {...ink} wrap="wrap" maxLines={isWhole ? undefined : 3}>
               {isWhole ? m.text : clip(m.text, 600)}
             </Text>
           </Box>
@@ -547,7 +548,7 @@ export const register: Register = on => {
     }
 
     // The steps it reports, else those of its plan
-    const [made, total] = shown.stepTotal ? [shown.status === 'done' ? shown.stepTotal : shown.stepDone, shown.stepTotal] : [todo.filter(p => p.status === 'completed').length, todo.length]
+    const [made, total] = shown.stepTotal ? [madeOf(shown), shown.stepTotal] : [todo.filter(p => p.status === 'completed').length, todo.length]
     const pieces = Math.min(total, PIECES)
     const lit = Math.round((made / total) * pieces)
     const pieceColor = (i: number) => (i < lit ? GLOW[look.subject] : i === lit && stateOf(shown) === 'run' ? `${GLOW[look.subject]}80` : FAINT)
