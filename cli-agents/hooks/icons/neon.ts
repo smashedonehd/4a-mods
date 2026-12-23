@@ -41,8 +41,9 @@ const SIGNS: Record<Subject, Sign> = {
     accent: ['#ff1467', '#ff3d8a', '#ffb3d1'],
     back: 'M24 34 48 14 72 34V82q0 5-5 5H29q-5 0-5-5Z',
     seams: 'M36 26V86M48 16V86M60 26V86',
-    outline: [['M24 40V82q0 5 5 5H67q5 0 5-5V40', 0, 0.56], ['M14 35 46 10q2-1.500 4 0', 0.56, 0.22], ['M50 10 82 35', 0.78, 0.22]],
-    loose: { tube: 2, hang: 'rotate(32 50 10)', x: 66, y: 50 },
+    // the roof goes on where the walls end, over the right eave, so the lit part stays in one piece
+    outline: [['M24 40V82q0 5 5 5H67q5 0 5-5V40', 0, 0.56], ['M82 35 50 10', 0.56, 0.22], ['M50 10q-2-1.500-4 0L14 35', 0.78, 0.22]],
+    loose: { tube: 1, hang: 'rotate(32 50 10)', x: 66, y: 50 },
     steady: ['M62 70V77'],
     moving: [['heart-small', heart(4.5)], ['heart-big', heart(11)]],
     clips: [[24, 64, 90], [72, 64, 90], [29, 23.3, -38], [67, 23.3, 38]],
@@ -223,6 +224,8 @@ export const neon: IconStyle = {
       (isQuiet ? '' : outline(halo)) +
       accents(halo) +
       glass.map(([id, width]) => unlit(id, width)).join('') +
+      // in `run` the unlit glass keeps a breath of its colour, so that it reads as still to light up and not as broken
+      (isRun ? use('outline', TUBE - 1.2, ` stroke="${sign.main[0]}" opacity=".25"`) : '') +
       (isQuiet ? `<g opacity=".4">${use('before', TUBE, ` stroke="${sign.main[0]}"`)}</g>` : outline(lit)) +
       accents(lit) +
       sign.clips.map(([x, y, angle]) => `<rect x="-1.5" y="-4.3" width="3" height="8.6" rx="1.2" fill="url(#clip)" transform="translate(${x} ${y})rotate(${angle})"/>`).join('') +

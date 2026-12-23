@@ -333,31 +333,35 @@ const sheet: Model = {
   ],
 }
 
-const vents = (pen: Pen, zs: number[]) => (pen.isGhost ? '' : pen.right(56, zs.map(z => rect(-18, -z, 12, 1.6, 0.8, `fill="${pen.flat(PINK, 0.05)}"`)).join('')))
-const LEAN = turn('y', 9, [28, 0, 5])
+// A flat screen on a stand, with a keyboard in front
+const LEAN = turn('y', 9, [28, 0, 7])
 const screen = (pen: Pen) => {
   const isBroken = pen.state === 'fail' && !pen.isGhost
-  const reflection = pen.isGhost ? '' : '<path d="M30-38.5h13L25-9.5H12z" fill="#fff" fill-opacity=".06"/>'
+  const reflection = pen.isGhost ? '' : '<path d="M31-39.5h14L27-10.5H13z" fill="#fff" fill-opacity=".06"/>'
   const cracks = isBroken
-    ? `<path d="M51-32l-9 5 2 5-10 3 1 5-7 4.5M42-27l-8-3M34-19l-7-4" fill="none" stroke="${pen.flat('#ffffff', 0.7)}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>`
+    ? `<path d="M52-33l-9 5 2 5-10 3 1 5-7 5M43-28l-8-3M35-20l-7-4" fill="none" stroke="${pen.flat('#ffffff', 0.7)}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>`
     : ''
-  const prompt = `<path d="M13-34.5l7.5 9.5-7.5 9.5" fill="none" stroke="${pen.isGhost ? '#fff' : pen.flat(INK, 0.7)}" stroke-opacity="${pen.isGhost ? 0.7 : 1}" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>`
-  const cursor = isBroken ? '' : rect(25.5, -18, 17, 5, 1.5, (pen.isGhost ? '' : 'class="cursor" ') + pen.ink(INK, 0.7, 0.7))
-  return pen.left(24, rect(4, -39.5, 48, 31, 3.5, pen.ink('#8d3f86', LEFT, 0.1)) + rect(5, -38.5, 46, 29, 2.8, pen.ink('#231a38', LEFT, 0.22)) + reflection + cracks + prompt + cursor)
+  const prompt = `<path d="M11.5-34.5l9.5 9.5-9.5 9.5" fill="none" stroke="${pen.isGhost ? '#fff' : pen.flat(INK, 0.7)}" stroke-opacity="${pen.isGhost ? 0.7 : 1}" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>`
+  const cursor = isBroken ? '' : rect(26, -18.5, 19, 5.6, 1.5, (pen.isGhost ? '' : 'class="cursor" ') + pen.ink(INK, 0.7, 0.7))
+  return pen.left(15, rect(3, -40.5, 50, 31, 3, pen.ink('#8d3f86', LEFT, 0.1)) + rect(4, -39.5, 48, 29, 2.4, pen.ink('#231a38', LEFT, 0.22)) + reflection + cracks + prompt + cursor)
+}
+const keyboard = (pen: Pen) => {
+  const keys = '<path d="M11 23.7H46M11 27H46" stroke-dasharray="3.3 1.2"/><path d="M11 30.3H15M19 30.3H38M42 30.3H46"/>'
+  return pen.box(8, 21, 0, 49, 33, 3, '#8c6cf0') + (pen.isGhost ? '' : pen.top(3, `<g fill="none" stroke="${pen.flat('#e6dcff', 0.7)}" stroke-width="2.2">${keys}</g>`))
 }
 
 const terminal: Model = {
   tint: '#f5cdf2',
-  plate: [-5, -5, 61, 33],
+  plate: [-4, 0, 60, 38],
   plateColor: '#74478a',
-  shadow: [2, 1, 50, 23],
-  token: [64, 21],
+  shadow: [8, 7, 48, 31],
+  token: [64, 27],
   parts: [
-    { order: 1, failed: turn('z', 9, [28, 12, 0]), draw: pen => pen.box(12, 4, 0, 44, 22, 5, '#5b3a78') },
-    { order: 2, failed: LEAN, draw: pen => pen.prism('y', rounded(0, 5, 56, 24, [5, 5, 0, 0]), 0, 24, PINK) + vents(pen, [11, 15, 19]) },
-    { order: 4, failed: LEAN, draw: pen => pen.prism('y', rounded(0, 24, 56, 43, [0, 0, 5, 5]), 0, 24, PINK) + vents(pen, [27, 31]) },
+    { order: 1, failed: turn('z', 9, [28, 12, 0]), draw: pen => pen.box(15, 5, 0, 41, 19, 2.5, '#5b3a78') + pen.box(23, 9, 2.5, 33, 14, 12, '#5b3a78') },
+    { order: 2, failed: LEAN, draw: pen => pen.prism('y', rounded(0, 7, 56, 25, [4, 4, 0, 0]), 8, 15, PINK) },
+    { order: 4, failed: LEAN, draw: pen => pen.prism('y', rounded(0, 25, 56, 43, [0, 0, 4, 4]), 8, 15, PINK) },
     { order: 3, failed: LEAN, draw: screen },
-    { order: 5, failed: both(LEAN, turn('y', 16, [48, 0, 43], [3, 0, 0])), draw: pen => pen.box(28, 6, 43, 48, 18, 52, '#8c6cf0') },
+    { order: 5, failed: turn('z', -13, [28, 28, 0], [2, 3, 0]), draw: keyboard },
   ],
 }
 
@@ -428,6 +432,7 @@ const FITS: Record<Subject, ReturnType<typeof fit>> = { cabin: fit(cabin), van: 
 const count = (share: number, parts: number) => (share >= 1 ? parts : share <= 0 ? 0 : Math.max(1, Math.min(parts - 1, Math.round(share * parts))))
 
 const DOOR_ANGLES = [[0, 0], [30, 0], [37, 6], [44, 15], [51, 20], [64, 20], [71, 15], [78, 6], [85, 0], [100, 0]] as const
+// `step`: the share has just changed; without it the token stands there from the first frame on (as the check in signs.ts)
 const css = `
 .fade,.sheen{opacity:0}
 .fade{animation:fade .9s linear both}
@@ -449,7 +454,7 @@ const css = `
 .run .landing{animation:landing 3.8s cubic-bezier(.4,0,.5,1) 1.1s infinite backwards}
 .fail .alarm{animation:alarm 1.4s ease-in-out infinite alternate}
 .done .sheen{animation:sheen 1.3s ease-in-out .8s both}
-.done .token{animation:drop .7s cubic-bezier(.45,.05,.55,1) .5s both}
+.step .token{animation:drop .7s cubic-bezier(.45,.05,.55,1) .5s both}
 @keyframes fade{0%,60%{opacity:1}}
 @keyframes drop{0%{transform:translateY(-7px);opacity:0}45%{opacity:1}55%{transform:none}72%{transform:translateY(-1.8px)}}
 @keyframes nudge{40%{transform:translateY(-2px)}}
@@ -539,7 +544,7 @@ export const blocks: IconStyle = {
       ? `<g id="body">${body}</g><mask id="cover" style="mask-type:alpha"><use href="#body"/></mask><g mask="url(#cover)"><path class="sheen" d="M${middleX}-60h9l-40 120h-9zm14 0h3l-40 120h-3z" fill="#fff" fill-opacity=".55"/></g>`
       : body
     return (
-      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}" viewBox="0 0 96 96"><defs>${defs}</defs>` +
+      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}${from === to ? '' : ' step'}" viewBox="0 0 96 96"><defs>${defs}</defs>` +
       `<g transform="translate(${num(x)} ${num(y)}) scale(${num(size)})" stroke-width="1.2" stroke-linejoin="round">` +
       `<ellipse class="shadow" cx="${middleX}" cy="${num(middleY + (isDone ? 3 : 5))}" rx="${num(width * (isDone ? 0.54 : 0.5))}" ry="${num(height * (isDone ? 0.56 : 0.5))}" fill="url(#shadow)"/>` +
       `<g class="model"><path d="${plate.side}" fill="url(#edge)"/><path d="${plate.top}" fill="${pen.flat(model.plateColor, TOP)}" stroke="#fff" stroke-opacity=".28" stroke-width=".8"/>${drawing}</g></g></svg>`

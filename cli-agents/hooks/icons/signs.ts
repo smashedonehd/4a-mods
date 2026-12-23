@@ -17,6 +17,8 @@ const TILES: Record<Subject, Record<IconState, Tile>> = {
 const TILE =
   'M35.3 4L60.7 4C69.7 4 74.2 4 79.1 5.5C84.4 7.5 88.5 11.6 90.5 16.9C92 21.8 92 26.3 92 35.3L92 60.7C92 69.7 92 74.2 90.5 79.1C88.5 84.4 84.4 88.5 79.1 90.5C74.2 92 69.7 92 60.7 92L35.3 92C26.3 92 21.8 92 16.9 90.5C11.6 88.5 7.5 84.4 5.5 79.1C4 74.2 4 69.7 4 60.7L4 35.3C4 26.3 4 21.8 5.5 16.9C7.5 11.6 11.6 7.5 16.9 5.5C21.8 4 26.3 4 35.3 4Z'
 
+// `step`: the share has just changed. Without it the check is there from the first frame on: an
+// image's clock starts when it is first painted, so a mark that waits is missing until then.
 const css = `
 .faint{opacity:.32}
 .level{transform:translateY(calc((1 - var(--to))*var(--height)));animation:level .9s cubic-bezier(.3,.9,.3,1) .15s both}
@@ -73,7 +75,7 @@ const css = `
 .done .sign{transform-origin:48px 48px;animation:pop .7s cubic-bezier(.3,1.5,.5,1) .5s both}
 @keyframes pop{0%{transform:none}40%{transform:scale(1.06)}100%{transform:none}}
 .check{stroke-dasharray:10 20}
-.done .check{animation:check .45s cubic-bezier(.4,0,.2,1) .55s both}
+.step .check{animation:check .45s cubic-bezier(.4,0,.2,1) .55s both}
 @keyframes check{0%{stroke-dashoffset:10;opacity:0}8%{opacity:1}100%{stroke-dashoffset:0}}
 .done .road{stroke-dasharray:none}
 
@@ -182,7 +184,7 @@ export const signs: IconStyle = {
     const [light, dark] = TILES[subject][state]
     const edge = state === 'run' || state === 'done' ? 0.55 : 0.22
     return (
-      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}" viewBox="0 0 96 96" style="--from:${from};--to:${to};--height:${height}px"><defs>` +
+      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}${from === to ? '' : ' step'}" viewBox="0 0 96 96" style="--from:${from};--to:${to};--height:${height}px"><defs>` +
       `<linearGradient id="tile" x1=".25" y1="0" x2=".7" y2="1"><stop stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient>` +
       `<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="${edge}"/><stop offset=".25" stop-color="#fff" stop-opacity="0"/></linearGradient>` +
       `<mask id="sign" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">${mask(state)}</mask></defs>` +
