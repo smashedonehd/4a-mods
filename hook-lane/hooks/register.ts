@@ -46,6 +46,13 @@ function drop(why: Error) {
   waiting.clear()
 }
 
+/** Ends the helper at once, also in the middle of a hook. Whoever waits for it asks the own command. */
+function kill($: Engine, why: Error) {
+  const old = token
+  drop(why)
+  void $.process.signal({ token: old, signal: 'SIGKILL' }).catch(() => {})
+}
+
 /** Ends the helper, but only while nobody waits for it; the next question opens a new one. */
 function retire($: Engine) {
   if (!token || waiting.size > 0) return
@@ -101,13 +108,19 @@ async function helper($: Engine, root: string) {
   return opening
 }
 
-async function ask($: Engine, root: string, body: object, isOver: () => boolean): Promise<Said> {
+async function ask($: Engine, root: string, body: object, isOver: () => boolean, stop: AbortSignal): Promise<Said> {
   quiet?.cancel()
   if (answers >= MOST) retire($)
   const mine = await helper($, root)
   if (isOver()) throw new Error('given up meanwhile') // the own command has the question: asked here too, an output would be stored twice
   const id = ++seq
   const answer = new Promise<Said>((ok, no) => waiting.set(id, { ok, no }))
+  // On an interrupt the engine ends a hook's own process. The question is in `waiting` only as long as this very helper owes the answer.
+  stop.addEventListener('abort', () => {
+    if (!waiting.has(id)) return
+    $.ui.log('hook-lane: interrupted, the helper is ended', { to: 'debug' })
+    kill($, new Error('the helper was ended by an interrupt'))
+  })
   answer.then(() => { answers++ }, () => {}).finally(() => { if (waiting.size === 0) { quiet?.cancel(); quiet = $.clock.after(IDLE, () => retire($)) } })
   await $.process.send({ token: mine, text: JSON.stringify({ id, body: JSON.stringify(body), session: (body as any).session_id, cwd: (body as any).cwd }) + '\n' })
     .catch((err) => { waiting.get(id)?.no(err); waiting.delete(id); throw err }) // over 4 MiB it does not go through
@@ -115,14 +128,18 @@ async function ask($: Engine, root: string, body: object, isOver: () => boolean)
 }
 
 /** Today's way: the plugin's own command. */
-async function original($: Engine, root: string, body: object): Promise<Said> {
+async function original($: Engine, root: string, body: object, stop: AbortSignal, why: unknown): Promise<Said | undefined> {
   const env = await envOf($, root)
+  // Of several calls interrupted at once the first ends the helper; the interrupt of the others is here only now.
+  if (stop.aborted) return undefined
+  $.ui.log(`hook-lane: ${String(why)}; asked the plugin's own command`, { to: 'debug' })
   const r = await $.process.run(['node', root + '/hook.mjs', '--agent', 'claude-code'], { stdin: JSON.stringify(body), env, timeoutMs: LIMIT })
   $.ui.log(`hook-lane: own command ${(body as any).hook_event_name} code ${r.exitCode}, out ${r.stdout.length}, err ${r.stderr.slice(0, 300)}`, { to: 'debug' })
   return { code: r.exitCode, stdout: r.stdout, stderr: r.stderr }
 }
 
 async function decide($: Engine, root: string, body: object, stop: AbortSignal): Promise<Said | undefined> {
+  if (stop.aborted) return undefined // interrupted before the question went out
   const started = Date.now()
   const tooSlow = new Error('the helper was silent past its limit')
   let timer: any
@@ -138,18 +155,13 @@ async function decide($: Engine, root: string, body: object, stop: AbortSignal):
   })
   const stopped = new Promise<undefined>((ok) => stop.addEventListener('abort', () => ok(undefined)))
   try {
-    const said = await Promise.race([ask($, root, body, () => isOver), late, stopped])
+    const said = await Promise.race([ask($, root, body, () => isOver, stop), late, stopped])
     if (said?.failed) throw new Error(said.failed)
     if (said?.code === 0 && said.stdout.trim().startsWith('{')) JSON.parse(said.stdout) // broken: asked again below
     return said
   } catch (err) {
-    if (err === tooSlow && token) {
-      const bad = token
-      drop(tooSlow)
-      void $.process.signal({ token: bad, signal: 'SIGKILL' }).catch(() => {})
-    }
-    $.ui.log(`hook-lane: ${String(err)}; asked the plugin's own command`, { to: 'debug' })
-    return original($, root, body).catch((why) => { $.ui.log(`hook-lane: the plugin's own command failed too: ${String(why)}`, { to: 'debug' }); return undefined })
+    if (err === tooSlow && token) kill($, tooSlow)
+    return original($, root, body, stop, err).catch((why) => { $.ui.log(`hook-lane: the plugin's own command failed too: ${String(why)}`, { to: 'debug' }); return undefined })
   } finally {
     timer?.cancel()
     isOver = true
