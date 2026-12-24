@@ -16,9 +16,10 @@ const DRAW_MAX = 80_000
 const INDENTS_MAX = 12_000
 // And at most this many rows
 const ROWS_MAX = 2_000
-// The desktop app does not draw a tree that is too large and keeps the old drawing. Its code names
-// 262,144 characters; what it counts was not tried in the running app, so here everything counts:
-// the JSON of the whole tree, svgs too (an icon has 6,000 to 16,500), with room for the engine's own.
+// The desktop app does not draw a tree that is too large and keeps the old drawing. By its code, read
+// and not tried, it counts text: 262,144 characters in each top-level part, an icon only by its `alt`;
+// nodes, depth and all data together have limits of their own. This one is stricter: the JSON of the
+// whole tree, svgs too (an icon has 6,000 to 16,500), with room for the engine's own.
 const TREE_MAX = 230_000
 // So only this many answers have the icon, the newest ones: with one at each, a long chat did not fit
 const FACES = 4
@@ -484,7 +485,7 @@ export const register: Register = on => {
     const beside = (key: string, face: RenderChildren, ...body: RenderChildren[]) => (
       <Box key={key} gap={isWide ? 'sm' : 0} marginRight={side}>
         {isWide && (
-          <Box width={4} flexShrink={0} paddingTop={2}>
+          <Box width={4} flexShrink={0} paddingTop={2} alignItems="flex-start">
             {face}
           </Box>
         )}
@@ -530,14 +531,14 @@ export const register: Register = on => {
         undefined,
         <Button key={`fold-${key}`} plain dimColor label={errors ? `${label}, ${s.errors(errors)}` : label} onPress={() => toggle(key)}>
           {label}
-          {errors > 0 && <Text color="red"> · {s.errors(errors)}</Text>}
+          {errors > 0 && <Text color="error"> · {s.errors(errors)}</Text>}
         </Button>,
         isUnfolded && (
           <Box {...bubble(NEUTRAL, CLEAR)}>
             <Text mono size="footnote" wrap="wrap">
               {lines.map((l, i) => {
                 const line = `${i ? '\n' : ''}${l.text}`
-                return l.isError ? <Text color="red">{line}</Text> : line
+                return l.isError ? <Text color="error">{line}</Text> : line
               })}
             </Text>
           </Box>
@@ -558,14 +559,19 @@ export const register: Register = on => {
           </Text>,
         )
       }
+      // In a row it is as wide as its text and never wider than the pane, also with a long path in it.
+      // With more lines there may be a table or code, wider than the pane itself: it takes the whole width
+      const isOneLine = !!Svg && !item.text.includes('\n')
+      const answer = (
+        <Box {...bubble(NEUTRAL, CLEAR)} {...(isOneLine ? { flexShrink: 1, minWidth: 0 } : {})} flexDirection="column">
+          <Markdown text={item.text} />
+        </Box>
+      )
       return beside(
         item.key,
         faces.has(item) && icon(shown, 28, true),
         head('●', [Svg ? '' : s.agent, timeOf(item.at)]),
-        // As wide as its text; with more lines there may be a table or code, wider than the pane itself
-        <Box {...bubble(NEUTRAL, CLEAR)} alignSelf={Svg && !item.text.includes('\n') ? 'flex-start' : 'auto'} flexDirection="column">
-          <Markdown text={item.text} />
-        </Box>,
+        isOneLine ? <Box>{answer}</Box> : answer,
       )
     }
 
@@ -611,7 +617,7 @@ export const register: Register = on => {
             </Text>
             <Text {...dim}>{[shown.project, modelName(shown.model)].filter(Boolean).join(' · ')}</Text>
           </Box>
-          {canSwap && chip('swap', isOpen ? s.close : s.swap, () => update($, isPicking, v => !v))}
+          {canSwap && <Box flexShrink={0}>{chip('swap', isOpen ? s.close : s.swap, () => update($, isPicking, v => !v))}</Box>}
         </Box>
         {canSwap && isOpen && (
           <Box flexDirection="column">

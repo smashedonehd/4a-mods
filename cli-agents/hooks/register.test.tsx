@@ -732,7 +732,7 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     expect((await fold()).text, 'still open as the chat grows').toBe('▾ 2 commands · 1 error')
     const block = (await ui.findAll({ type: 'Text' })).find(t => t.props.mono)
     expect(block?.text).toBe('Bash: step p0\n  ⎿ primed\nBash: step p1\n  ⎿ no brush')
-    expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'red').map(t => t.text)).toEqual([' · 1 error', '\n  ⎿ no brush'])
+    expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'error').map(t => t.text)).toEqual([' · 1 error', '\n  ⎿ no brush'])
     await ui.press({ key: 'fold-p0' })
     await ui.redraw()
     expect(await ui.find({ text: /primed/ })).toBeUndefined()
@@ -860,6 +860,30 @@ test('chat: rows an older version kept draw, and a narrow pane has no icon colum
     expect([(await ui.findAll({ type: 'Markdown' })).length, (await ui.find({ key: 'fold-r2' }))?.text]).toEqual([1, '▸ 1 command'])
     expect((await ui.findAll({ type: 'Svg' })).filter(x => x.props.width === 28).length).toBe(bodyColumns === 80 ? 1 : 0)
     await ui.unmount()
+  }
+})
+
+test('chat: a one-line answer narrows with the pane, the small icon stands at its top, the button beside the title keeps its line', async ($, on) => {
+  const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + line('Two.\nLines.') + line('Fixed `/work/acorn-shop/src/shed/walls/paint.test.ts`.'))
+  await openChat($, clock)
+  type Node = { type?: string; props?: Record<string, unknown>; children?: Node[] }
+  const holds = (n: Node, what: (c: Node) => boolean) => (n.children ?? []).some(what)
+  const isAnswer = (n: Node) => holds(n, c => c.type === 'Markdown')
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const boxes = (await ui.findAll({ type: 'Box' })) as Node[]
+    await ui.unmount()
+    const answers = boxes.filter(isAnswer).map(b => b.props)
+    const around = boxes.filter(b => holds(b, isAnswer)).map(b => b.props?.flexDirection ?? 'row')
+    if (surface === 'terminal') {
+      const plain = { paddingLeft: 2, flexDirection: 'column' }
+      expect([answers, around], 'the terminal needs no row').toEqual([[plain, plain], ['column', 'column']])
+      continue
+    }
+    expect([answers.map(p => [p?.flexShrink, p?.minWidth]), around]).toEqual([[[undefined, undefined], [1, 0]], ['column', 'row']])
+    // The app puts an icon in the middle of a row that has no alignItems
+    expect(boxes.filter(b => holds(b, c => c.type === 'Svg' && c.props?.width === 28)).map(b => b.props?.alignItems)).toEqual(['flex-start'])
+    expect(boxes.filter(b => holds(b, c => c.type === 'Button' && c.props?.key === 'swap')).map(b => b.props?.flexShrink)).toEqual([0])
   }
 })
 
