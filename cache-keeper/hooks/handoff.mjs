@@ -442,7 +442,7 @@ export function openItems(rows) {
     const bare = bareText(text)
     const section = isHandoff(bare) && /^## Deferred \+ open questions[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(bare)
     for (const line of section ? section[1].split('\n') : []) {
-      if (/^[-*] /.test(line)) items.push(line.slice(2))
+      if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
       else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
     }
   }
@@ -610,7 +610,7 @@ ${list([...(g.facts.plan ? [`Plan file: \`${g.facts.plan.path}\` (${planCount(g.
 - none recorded
 
 ## Deferred + open questions
-${list(asks.slice(-10).map((a) => `User asked: ${a}: status unknown`))}
+${list([...(g.openItems || []), ...asks.slice(-10).map((a) => `User asked: ${a}: status unknown`)])}
 - Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
 
 ## Pick up here

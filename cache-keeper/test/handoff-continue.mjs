@@ -388,6 +388,8 @@ await check('draft and fork prompt carry the facts; the prompt asks for English 
   assert.ok(d.includes('`D:/proj/src/parse.mjs`: changed'))
   assert.ok(d.includes('b42: parser tests'))
   assert.ok(d.includes('User asked: Fix the parser in D:\\proj\\src\\parse.mjs please'))
+  const open = draftText({ ...g, openItems: ['merge the parser branch:\n  - `old-a`'] })
+  assert.ok(open.includes('## Deferred + open questions\n- merge the parser branch:\n  - `old-a`\n- User asked: '), 'the earlier open items come first')
   const p = forkPrompt(g)
   for (const s of ['Do not call any tool', 'in English', 'User asked', 'My own idea (confirm with the user before acting)', 'Deferred by rule', 'Open (needs the user', 'Pick up here', 'No git state from memory', 'D:/proj/src/parse.mjs (changed)', 'acme/tool#12', 'Absolute paths']) assert.ok(p.includes(s), s)
 })
@@ -627,8 +629,8 @@ const promptOf = async (id, rows, opts = {}) => {
   files.delete(`/t/${id}.jsonl`)
   return s.prompts[0]
 }
-const OPEN_ITEMS = ['- User asked: a dark theme: half done', '- Deferred by rule (the user does this): merge acme/tool#7; delete two branches:', '  - `old-a`', '', '  - `old-b`', '- **Open (needs the user\'s answer):** blue or green?']
-const OPEN_LISTED = "1. User asked: a dark theme: half done\n2. Deferred by rule (the user does this): merge acme/tool#7; delete two branches:\n  - `old-a`\n  - `old-b`\n3. **Open (needs the user's answer):** blue or green?"
+const OPEN_ITEMS = ['- User asked: a dark theme: half done', '- Deferred by rule (the user does this): merge acme/tool#7; delete two branches:', '  - `old-a`', '', '  - `old-b`', '- **Open (needs the user\'s answer):** blue or green?', '* a star item', '+ a plus item', '1. a numbered item']
+const OPEN_LISTED = "1. User asked: a dark theme: half done\n2. Deferred by rule (the user does this): merge acme/tool#7; delete two branches:\n  - `old-a`\n  - `old-b`\n3. **Open (needs the user's answer):** blue or green?\n4. a star item\n5. a plus item\n6. a numbered item"
 
 await check('the open items of the handoff a chat started from are listed, numbered, with their continuation lines', async () => {
   assert.equal(earlierItems(await promptOf('open0001-0', [typed(sentOpen(OPEN_ITEMS, ['one\n## Deferred + open questions\n- mine, no open item']), byKeeper), typed('go on')])), OPEN_LISTED)
