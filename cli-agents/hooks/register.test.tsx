@@ -878,6 +878,24 @@ for (const [what, text, isPicking] of [['quotes', '"'.repeat(570), true], ['line
   })
 }
 
+for (const [what, answer] of [['answered', line('"'.repeat(1000))], ['one after another', '']]) {
+  test(`chat: a message opened where the drawing is full stays, so it can be shut (${what})`, async ($, on) => {
+    const asks = Array.from({ length: 26 }, (_, i) => `${JSON.stringify({ type: 'user', uuid: `u${i}`, message: { content: '"'.repeat(3000) } })}\n${answer}`).join('')
+    const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + asks, undefined, NEON)
+    await openChat($, clock)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'swap' })
+    // Opened from the newest up, until no more fit
+    for (let i = 25; await ui.find({ key: `whole-u${i}` }); i--) {
+      await ui.press({ key: `whole-u${i}` })
+      await ui.redraw()
+      expect((await ui.find({ key: `whole-u${i}` }))?.props.label, `message ${i}`).toBe('Show less ▴')
+    }
+    expect(await weight(ui)).toBeLessThan(DESKTOP_MAX)
+    expect(await weight(ui), 'it is full').toBeGreaterThan(215_000)
+  })
+}
+
 const said = (uuid: string, second: number, text: string, more: object = {}) =>
   `${JSON.stringify({ type: 'attachment', uuid, timestamp: `2026-12-19T10:00:${String(second).padStart(2, '0')}.000Z`, attachment: { type: 'queued_command', prompt: text, ...more } })}\n`
 const fromChat = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' } }
@@ -947,14 +965,18 @@ test('chat: a transcript with no messages yet is read, and shows what was sent',
 })
 
 test('chat: a transcript with no messages yet draws itself once it was read', { plugins: [savvy] }, async ($, on) => {
-  const { clock } = world(on, null, '')
+  const { clock, file } = world(on, null, '{"type":"mode"}\n')
+  let release = () => {}
+  file.hold = new Promise(done => (release = done))
   await $.command.run({ command: 'write-agents', args: JSON.stringify([run]) } as never)
   await openList($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: `w-${W}` })
-  expect(await ui.find({ text: /^Reading the transcript/ })).toBeDefined()
+  await clock.advance(1000)
+  expect(await ui.find({ text: /^Reading the transcript/ }), 'the read is still out').toBeDefined()
+  release()
   // No redraw() here: only the state written may draw the pane again
-  await clock.advance(2000)
+  await clock.advance(1000)
   expect(await ui.find({ text: /^Reading the transcript/ })).toBeUndefined()
 })
 
