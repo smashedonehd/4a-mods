@@ -294,6 +294,51 @@ function isReference(value) {
   return REFERENCES.some((re) => re.test(v))
 }
 
+// ---- the chat's task list ----------------------------------------------------
+
+const LIST_TOOL = 'mcp__ccd_turn__update_plan' // the desktop app's task list
+const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
+
+// The chat's task list as its calls left it: { open, done }, the texts of its
+// steps, one in progress marked. Reads the calls as Plan Keeper does (applyPlanUpdate
+// and record in plan-keeper/hooks/register.mjs), since the chat may run without it.
+export function openTasks(messages) {
+  let list = []
+  const move = (from, to) => {
+    const x = list.find((t) => t.status === from)
+    if (x) x.status = to
+    return x
+  }
+  for (const u of (messages || []).flatMap((m) => (m && m.toolUses) || [])) {
+    if (u.isError) continue
+    const e = u.input || {}
+    const whole = u.tool === 'TodoWrite' ? e.todos : u.tool === LIST_TOOL ? e.items : null
+    if (Array.isArray(whole)) list = whole.map((x) => ({ text: String((x && x.content) || ''), status: String((x && x.status) || 'pending') }))
+    if (u.tool === LIST_TOOL) {
+      for (const n of [].concat(e.done || [])) if (list[n - 1]) list[n - 1].status = 'completed'
+      if (e.advance) {
+        const at = list.indexOf(move('in_progress', 'completed'))
+        const next = list.find((t, i) => i > at && t.status === 'pending')
+        if (next) next.status = 'in_progress'
+      }
+      if (list[e.start - 1]) list[e.start - 1].status = 'in_progress'
+    } else if (u.tool === WRAP_TOOL) {
+      // The app checks the running step off, unless the turn stops on a question
+      if (!e.blocked && !e.ask) move('in_progress', 'completed')
+    } else if (u.tool === 'TaskCreate') {
+      const id = (u.result && u.result.task && u.result.task.id) || (/#(\w+)/.exec(u.text || '') || [])[1]
+      list.push({ id: String(id || ''), text: String(e.subject || ''), status: 'pending' })
+    } else if (u.tool === 'TaskUpdate') {
+      const x = list.find((t) => t.id && t.id === String(e.taskId))
+      if (!x) continue
+      if (e.subject) x.text = String(e.subject)
+      if (e.status) x.status = e.status
+    }
+  }
+  const texts = (test) => list.filter((t) => t.text && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed') }
+}
+
 // Anything shaped like a secret, cut out: { text, count }
 export function redact(input) {
   let count = 0
@@ -330,7 +375,9 @@ function shellLine(s) {
 // The first words of a handoff sent to a fresh chat (continuationHead)
 export const HANDOFF_LEAD = 'Handoff from my previous session'
 const WORDS_HEADING = "## The user's own words"
-const WORDS_NOTE = 'Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open. Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.'
+const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
+const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
+const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
@@ -433,6 +480,9 @@ const isHandoff = (bare) => bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved
 // "Open (needs the user's answer): none.", not "Open: none of them fits"
 const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*none[\s*.]*$/i
 
+// A section of a handoff, from its first line on, '' for none
+const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
+
 // The open items of the handoff a chat started from, each with its continuation
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
 // (a rewind) brings its items once.
@@ -440,13 +490,25 @@ export function openItems(rows) {
   const items = []
   for (const { text } of rows) {
     const bare = bareText(text)
-    const section = isHandoff(bare) && /^## Deferred \+ open questions[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(bare)
-    for (const line of section ? section[1].split('\n') : []) {
+    for (const line of isHandoff(bare) ? sectionOf(bare, 'Deferred \\+ open questions').split('\n') : []) {
       if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
       else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
     }
   }
   return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
+}
+
+// Where a chat started, from userRows() and the messages: { handoff } the section
+// of the handoff it started from, { brief } its first prompt when another session or
+// a schedule sent it, {} when the user typed it or it is not known
+const BRIEF = /^(?:(?:Background|Task) \(from the session that started this one\)|Another Claude session sent|<(?:cross-session|scheduled-task)\b)/
+function chatStart(rows, messages) {
+  const sent = rows.map((r) => bareText(r.text)).find(isHandoff)
+  const handoff = sent ? sectionOf(sent, 'Where it started').trim() : ''
+  if (sent) return { handoff }
+  const first = messageRows(messages).map((r) => bareText(r.text).trim()).find((t) => t && !/^<(?:command-|local-command)/.test(t)) || ''
+  if (!BRIEF.test(first)) return {}
+  return { brief: first.length > WORDS_MAX ? first.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
 }
 
 // Every message of the user, oldest first: those the chat's handoff brought, then
@@ -476,7 +538,7 @@ export const messageRows = (messages) => (messages || []).filter((m) => m && m.r
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
-export function wordsSection(all) {
+export function wordsSection(all, note = WORDS_NOTE) {
   if (!all.length) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
   const row = (cap) => (t) => '- ' + (t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t).replace(/\n/g, '\n  ')
@@ -490,7 +552,7 @@ export function wordsSection(all) {
   let from = 0
   while (left > WORDS_MAX) left -= rows[from++].length + 1
   const gone = all.reduce((n, w) => n + Number((WORDS_GONE.exec(w) || [])[1] || 0), from)
-  return [WORDS_HEADING, WORDS_NOTE, '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
+  return [WORDS_HEADING, note, '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
 }
 
 // Plan Keeper's active plan as facts lines: its path and counts, then its open
@@ -581,17 +643,44 @@ ${transcriptText(g.rawMessages)}
 ${forkPrompt(g)}`
 }
 
+// The draft's open list: what code can know, each part under where it comes from.
+// The lead lines are no list items, so openItems() does not read them as open work.
+function draftOpen(g, hasWords) {
+  const plan = g.facts.plan
+  const tasks = openTasks(g.rawMessages)
+  // A step as planFacts() writes it
+  const rowOf = (t) => '- [ ] ' + clip(t.replace(/ \(in progress\)$/, ''), 120)
+  const done = tasks.done.map(rowOf)
+  const fresh = tasks.open.filter((t) => !(plan && plan.rows.includes(rowOf(t))))
+  const parts = [
+    plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r) => r + (done.includes(r) ? " (done in this chat's task list)" : ''))],
+    fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t)],
+    g.openItems && g.openItems.length && ['Open when this chat started, says the handoff before it. Not checked since, some may be done:', ...g.openItems.map((t) => '- ' + t)],
+  ].filter(Boolean)
+  return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')
+}
+
 // The model-free draft, saved before the fork: the facts and the user's own
-// requests in the handoff's sections, so a failed fork still leaves a start
+// messages in the handoff's sections, so a failed fork still leaves a start
 export function draftText(g) {
-  const asks = (g.words || ownWords(messageRows(g.rawMessages))).filter((t) => !WORDS_GONE.test(t)).map((t) => clip(t, 300))
-  const first = asks[0] || 'unknown'
+  const rows = g.rows || messageRows(g.rawMessages)
+  const words = g.words || ownWords(rows)
+  const asks = words.filter((t) => !WORDS_GONE.test(t))
+  const { handoff, brief } = chatStart(rows, g.rawMessages)
+  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : clip(asks[0], 300) || 'unknown'
+  const next = asks.length
+    ? `Confirm with the user where the last request under "The user's own words" stands before acting on it.`
+    : brief
+      ? 'Compare the brief under "Where it started" with the files and git, then ask the user what is next.'
+      : g.openItems && g.openItems.length
+        ? 'Compare the open items above with the files and git, then ask the user what is next.'
+        : 'Ask the user what is next.'
   return `# Session Handoff: draft without the model step (${g.cwd})
 
-This draft was saved by Cache Keeper before the model wrote the handoff, from the transcript alone. It holds no decisions. Read the user's requests and the files, then ask the user what is next.
+This is a draft: Cache Keeper built it from the transcript by code alone, before the model step that writes the handoff. It holds no decisions and cannot tell what was finished. Check it against the files before relying on it.
 
 ## Where it started
-${first}
+${start}
 
 ## Decisions locked + what shipped
 - unknown: the model step did not finish
@@ -603,19 +692,20 @@ ${list([...(g.facts.plan ? [`Plan file: \`${g.facts.plan.path}\` (${planCount(g.
 - Background processes: ${g.facts.shells.length ? g.facts.shells.map(shellLine).join('; ') : 'none'}
 - Subagents still running: ${(g.facts.agents || []).length ? g.facts.agents.map(agentLine).join('; ') + ': their reports arrive in this chat' : 'none'}
 - Dev servers / ports: unknown
-- Open worktrees / branches: see the live git state above
+- Open worktrees / branches: unknown, ask git
 - Pull requests and links: ${[...g.facts.prs, ...g.facts.links.slice(-5)].join(', ') || 'none'}
+- Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
 
 ## Verification: how to confirm things still work
 - none recorded
 
 ## Deferred + open questions
-${list([...(g.openItems || []), ...asks.slice(-10).map((a) => `User asked: ${a}: status unknown`)])}
-- Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
+${draftOpen(g, asks.length > 0)}
 
 ## Pick up here
-Confirm with the user where the last request above stands before acting on it.
-`
+${next}
+
+${wordsSection(words, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
 }
 
 // The fork's reply as the handoff: fences and any preamble before the heading off,

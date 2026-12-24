@@ -4,7 +4,7 @@
 // module instance: its module state is empty.
 import assert from 'node:assert/strict'
 import {
-  normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, cleanReply,
+  normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
   missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
@@ -387,9 +387,7 @@ await check('draft and fork prompt carry the facts; the prompt asks for English 
   assert.deepEqual(missingSections(d), [])
   assert.ok(d.includes('`D:/proj/src/parse.mjs`: changed'))
   assert.ok(d.includes('b42: parser tests'))
-  assert.ok(d.includes('User asked: Fix the parser in D:\\proj\\src\\parse.mjs please'))
-  const open = draftText({ ...g, openItems: ['merge the parser branch:\n  - `old-a`'] })
-  assert.ok(open.includes('## Deferred + open questions\n- merge the parser branch:\n  - `old-a`\n- User asked: '), 'the earlier open items come first')
+  assert.ok(d.includes("\n## The user's own words\n") && d.includes('\n- Fix the parser in D:\\proj\\src\\parse.mjs please'), d)
   const p = forkPrompt(g)
   for (const s of ['Do not call any tool', 'in English', 'User asked', 'My own idea (confirm with the user before acting)', 'Deferred by rule', 'Open (needs the user', 'Pick up here', 'No git state from memory', 'D:/proj/src/parse.mjs (changed)', 'acme/tool#12', 'Absolute paths']) assert.ok(p.includes(s), s)
 })
@@ -663,6 +661,105 @@ await check('a chat that started from no handoff has no block of earlier items',
 await check('the fork is told where every earlier item goes, and when it may close one', () => {
   const p = forkPrompt({ cwd: '/w', messages: 0, files: [], facts: gatherFacts([]) })
   for (const s of ['every part of an item that lists several', 'names it once as closed', 'the next handoff would read it as open', 'The word limit is no reason to leave one out']) assert.ok(p.includes(s), s)
+})
+
+// ======================= the open list of the draft =======================
+
+// The draft of a chat whose transcript file holds these rows: its model step fails
+const draftOf = async (id, rows, opts = {}) => {
+  if (rows.length) files.set(`/t/${id}.jsonl`, rows.join('\n') + '\n')
+  const s = await boot('/w/draft', id, { transcript: `/t/${id}.jsonl`, fork: async () => ({ isAnswered: false, reason: 'api-error' }), ...opts })
+  await s.run('handoff', 'keep')
+  files.delete(`/t/${id}.jsonl`)
+  const text = files.get(drafts().find((d) => d.includes(id.slice(0, 8))))
+  assert.deepEqual(missingSections(text), [])
+  const section = (title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)\\n(?=\\n## |$(?![\\s\\S]))`, 'm').exec(text) || [])[1]
+  return { text, start: section('Where it started'), open: section('Deferred'), next: section('Pick up here') }
+}
+const uses = (...calls) => ({ role: 'assistant', text: '', toolUses: calls.map(([tool, input, more]) => ({ tool, input, ...more })) })
+const LIST_TOOL = 'mcp__ccd_turn__update_plan'
+const steps = (...names) => names.map((content) => ({ content, status: 'pending' }))
+const BRIEF = '<system-reminder>\nYou are in a worktree.\n</system-reminder>\n\nBackground (from the session that started this one):\nThe shop needs a sitemap.\n\n## Task\n- write sitemap.xml'
+
+await check('draft, no earlier handoff and no list: the open list says it could not be determined, never "none"', async () => {
+  const d = await draftOf('drft0001-0', [typed('add a dark theme'), typed('and a print view')])
+  assert.equal(d.open, 'What is open could not be determined without the model step: read "The user\'s own words" at the end.')
+  assert.ok(d.text.trimEnd().endsWith('\n- add a dark theme\n- and a print view'), d.text.slice(-400))
+  assert.ok(!d.text.includes('only the handoff says what is open'), 'a draft cannot say it')
+  assert.match(d.text.split('\n## ')[0], /^# Session Handoff: draft without the model step[^\n]*\n\nThis is a draft/)
+})
+
+await check('draft: items of the earlier handoff stand apart as not checked since, the live ones as open now', async () => {
+  const rows = [typed(sentOpen(['- User asked: a dark theme', '- User asked: two views:', '  - print', '- User asked: none']), byKeeper)]
+  const messages = [{ role: 'user', text: 'x', toolUses: [] }, uses([LIST_TOOL, { items: steps('Dark theme', 'Print view', 'New question') }], [LIST_TOOL, { done: [1], start: 2 }])]
+  const d = await draftOf('drft0002-0', rows, { messages })
+  assert.equal(d.open, [
+    'Open in this chat\'s task list now:', '- Print view (in progress)', '- New question', '',
+    'Open when this chat started, says the handoff before it. Not checked since, some may be done:', '- User asked: a dark theme', '- User asked: two views:', '  - print', '',
+    'What else is open could not be determined without the model step: read "The user\'s own words" at the end.',
+  ].join('\n'))
+})
+
+await check('draft: the open items of the active plan, one the task list has as done says so, none twice', async () => {
+  const plan = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/dr-1/shop.md'
+  files.set(plan, '# Shop\n\n- [x] Read\n- [ ] Dark theme\n- [ ] Print view\n')
+  states.set('drft0003-0:plan', { value: { path: plan, why: 'generated' }, version: 1 })
+  const messages = [{ role: 'user', text: 'x', toolUses: [] }, uses(['TodoWrite', { todos: [{ content: 'Dark theme', status: 'completed' }, { content: 'Print view', status: 'pending' }, { content: 'Sitemap', status: 'pending' }] }])]
+  const d = await draftOf('drft0003-0', [typed('x')], { messages })
+  assert.ok(d.open.startsWith(`Open in the active plan now (${plan}):\n- [ ] Dark theme (done in this chat's task list)\n- [ ] Print view\n\nOpen in this chat's task list now:\n- Sitemap\n\nWhat else is open `), d.open)
+  // All ticked: nothing is claimed open, nor that nothing is
+  files.set(plan, '# Shop\n\n- [x] Read\n')
+  const done = await draftOf('drft0004-0', [typed('x')], { messages: [] })
+  assert.match(done.open, /^What is open could not be determined/)
+  files.delete(plan)
+  states.delete('drft0003-0:plan')
+})
+
+await check('the task list is read from the calls that made it: whole lists, steps, the wrap-up, single tasks', () => {
+  const list = (...calls) => openTasks([uses(...calls)])
+  const three = [LIST_TOOL, { items: steps('a', 'b', 'c') }]
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], [LIST_TOOL, { advance: true }]).open, ['b (in progress)', 'c'])
+  assert.deepEqual(list(three, [LIST_TOOL, { items: steps('d') }]).open, ['d'], 'a new list replaces the old')
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], ['mcp__ccd_turn__wrap_up', {}]).open, ['b', 'c'])
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], ['mcp__ccd_turn__wrap_up', { ask: 'which?' }]).open, ['a (in progress)', 'b', 'c'], 'it waits for an answer')
+  assert.deepEqual(list(three, [LIST_TOOL, { done: [1] }, { isError: true }]).open, ['a', 'b', 'c'], 'a refused call changes nothing')
+  assert.deepEqual(list(['TaskCreate', { subject: 'x' }, { result: { task: { id: '7' } } }], ['TaskCreate', { subject: 'y' }, { text: 'Task #8 created successfully: y' }], ['TaskCreate', { subject: 'z' }, { text: 'Task #9 created successfully: z' }],
+    ['TaskUpdate', { taskId: '7', status: 'completed' }], ['TaskUpdate', { taskId: '9', status: 'deleted' }]), { open: ['y'], done: ['x'] })
+  assert.deepEqual(list([LIST_TOOL, { advance: true }], ['TodoWrite', {}]), { open: [], done: [] })
+})
+
+await check('draft of a chat another session started: its brief says where it started, no "last request" stands', async () => {
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'user', text: BRIEF, toolUses: [] }]
+  const d = await draftOf('drft0005-0', [typed(BRIEF, { origin: undefined })], { messages })
+  assert.equal(d.start, 'Not typed by the user. This chat was started with this brief:\n> Background (from the session that started this one):\n> The shop needs a sitemap.\n> \n> ## Task\n> - write sitemap.xml')
+  assert.equal(d.open, 'What is open could not be determined without the model step.')
+  assert.equal(d.next, 'Compare the brief under "Where it started" with the files and git, then ask the user what is next.')
+  assert.ok(!/last request|own words/.test(d.text))
+  // A word the user typed later is a request, not where it started
+  const later = await draftOf('drft0006-0', [typed(BRIEF, { origin: undefined }), typed('use https')], { messages })
+  assert.ok(later.start.includes('> The shop needs a sitemap.'))
+  assert.match(later.next, /^Confirm with the user where the last request under "The user's own words" stands/)
+})
+
+await check('draft of a chat that started from a handoff: where it started comes from there', async () => {
+  const sent = sentOpen(['- User asked: a sitemap'], []).replace('\n## Decisions', '\n## Where it started\nThe shop needs a sitemap.\nNo new tools.\n\n## Decisions')
+  const d = await draftOf('drft0007-0', [typed(sent, byKeeper)])
+  assert.equal(d.start, 'From the handoff this chat started from:\nThe shop needs a sitemap.\nNo new tools.')
+  assert.equal(d.next, 'Compare the open items above with the files and git, then ask the user what is next.')
+  const typedLater = await draftOf('drft0008-0', [typed(sent, byKeeper), typed('yes, go on')])
+  assert.ok(typedLater.start.includes('The shop needs a sitemap.'))
+})
+
+await check('draft with nothing to go by: it says so and asks', async () => {
+  const d = await draftOf('drft0009-0', [], { messages: [] })
+  assert.equal(d.start, 'unknown')
+  assert.ok(!d.text.includes('git state above'), 'a draft has none above it')
+  assert.equal(d.next, 'Ask the user what is next.')
+})
+
+await check('the skills used stand outside the open list, so a next handoff does not take them for an open item', async () => {
+  const d = await draftOf('drft0010-0', [typed('x')])
+  assert.ok(!d.open.includes('Skills used') && d.text.includes('\n- Skills used: '))
 })
 
 // ======================= the state of pull requests =======================
