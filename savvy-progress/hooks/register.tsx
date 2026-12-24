@@ -757,7 +757,8 @@ const CLI_STALE_MS = 30 * 60_000
 // A record no one wrote for this long has lost its parent: any session drops it.
 const CLI_GC_MS = 24 * 3_600_000
 // A /clear gives the session a new id while it keeps the old one for its workers:
-// `root/<new id>` names the old, so a reload after the clear knows itself.
+// `root/<new id>` names the old, so a reload after the clear knows itself. One per chat:
+// the next clear drops it.
 const ROOT_PREFIX = 'root/'
 // shortcut: a lineage with no clear and no start of its chat for this long is dropped by
 // any chat's start; a reload then takes the chat for a worker, a new process takes its
@@ -1694,6 +1695,8 @@ export const register: Register = (on, options) => {
   // This session's id; for a CLI worker, its key in the store ('' when it is none)
   // and whether it shows a row yet (it has a task title, or has reported a step).
   let selfId = ''
+  // The store's key of this chat's `root/` record; '' before its first /clear
+  let rootKey = ''
   let cliTask = ''
   const w: CliWorker = { key: '', isOn: false, rec: cliBlank(0) }
   // A linked session was asked for its steps, as a subagent's brief does
@@ -1801,7 +1804,10 @@ export const register: Register = (on, options) => {
         await cliSet($, w, r => ({ ...r, title: r.title || cliTask || 'CLI worker', model: r.model || model }))
       } else {
         // Its 30 days begin again, or the cleanup below drops it while this chat goes by it
-        if (root?.id === selfId) await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
+        if (root?.id === selfId) {
+          rootKey = `${ROOT_PREFIX}${await $.session.id()}`
+          await $.store.set(rootKey, { id: selfId, at: await $.clock.now() } as never)
+        }
         await cliCollect($)
         await takeLink($, w, selfId, true)
       }
@@ -2027,9 +2033,13 @@ export const register: Register = (on, options) => {
       Object.assign(w, { key: '', isOn: false, rec: cliBlank(0) })
       isBriefed = false
       try {
-        await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
+        const key = `${ROOT_PREFIX}${await $.session.id()}`
+        await $.store.set(key, { id: selfId, at: await $.clock.now() } as never)
+        const old = rootKey
+        rootKey = key
+        if (old && old !== key) await $.store.delete(old)
       } catch {
-        // A reload after this clear takes the session for a worker
+        // With no new record, a reload after this clear takes the session for a worker; an old one left goes after its 30 days
       }
       await takeLink($, w, selfId)
     }

@@ -671,6 +671,43 @@ test('linked: a chat cleared over 30 days ago stays itself over a start and a re
   expect([...s.store]).toEqual([['root/P2', { id: 'P', at: T0 }]])
 })
 
+// Each start of any chat reads them all
+test('linked: a chat cleared again and again keeps one record of its first id, and a reload and a restart still know it', async ($, on) => {
+  const s = session(on, 'P2', { SAVVY_PROGRESS_PARENT: 'P' }, { 'root/P2': { id: 'P', at: T0 }, 'root/Q2': { id: 'Q', at: T0 } })
+  await start($)
+  await clear($, s, 'P3')
+  expect([...s.store.keys()]).toEqual(['root/Q2', 'root/P3'])
+  await clear($, s, 'P4')
+  expect([...s.store.keys()]).toEqual(['root/Q2', 'root/P4'])
+  // A reload keeps the variable, a new process has none
+  for (const parent of ['P', undefined]) {
+    s.env.SAVVY_PROGRESS_PARENT = parent
+    await start($)
+    expect(s.env.SAVVY_PROGRESS_PARENT).toBe('P')
+    expect(await call($, { tool: STEP, done: 1, task: 'Itself' })).toMatchObject({ result: 'ignored: only subagents report steps' })
+  }
+  expect(s.store.get('root/P4')).toEqual({ id: 'P', at: T0 })
+})
+
+test('linked: a clear whose old record cannot be deleted keeps the new one', async ($, on) => {
+  const s = session(on, 'P')
+  await start($)
+  await clear($, s, 'P2')
+  s.isLocked = true
+  await clear($, s, 'P3')
+  expect(s.store.get('root/P3')).toEqual({ id: 'P', at: T0 })
+  s.isLocked = false
+  await clear($, s, 'P4')
+  expect([...s.store.keys()]).toEqual(['root/P2', 'root/P4'])
+})
+
+test('linked: a clear leaves a record that names another id than the chat goes by', async ($, on) => {
+  const s = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'N' }, { 'root/N': { id: 'O', at: T0 } })
+  await start($)
+  await clear($, s, 'N2')
+  expect([...s.store]).toEqual([['root/N', { id: 'O', at: T0 }], ['root/N2', { id: 'N', at: T0 }]])
+})
+
 test('linked: closed in the middle of a turn its row ends', async ($, on) => {
   const s = child(on)
   await start($)
