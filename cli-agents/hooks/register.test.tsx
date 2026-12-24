@@ -878,15 +878,17 @@ for (const [what, text, isPicking] of [['quotes', '"'.repeat(570), true], ['line
   })
 }
 
-for (const [what, answer] of [['answered', line('"'.repeat(1000))], ['one after another', '']]) {
+for (const [what, answer] of [['from the newest', line('"'.repeat(1000))], ['from the oldest', '']]) {
   test(`chat: a message opened where the drawing is full stays, so it can be shut (${what})`, async ($, on) => {
     const asks = Array.from({ length: 26 }, (_, i) => `${JSON.stringify({ type: 'user', uuid: `u${i}`, message: { content: '"'.repeat(3000) } })}\n${answer}`).join('')
     const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + asks, undefined, NEON)
     await openChat($, clock)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await ui.press({ key: 'swap' })
-    // Opened from the newest up, until no more fit
-    for (let i = 25; await ui.find({ key: `whole-u${i}` }); i--) {
+    const order = Array.from({ length: 26 }, (_, i) => (answer ? 25 - i : i))
+    for (const i of order) {
+      // The older ones go as the newer take their place
+      if (!(await ui.find({ key: `whole-u${i}` }))) continue
       await ui.press({ key: `whole-u${i}` })
       await ui.redraw()
       expect((await ui.find({ key: `whole-u${i}` }))?.props.label, `message ${i}`).toBe('Show less ▴')
