@@ -49,6 +49,68 @@ test('parse: a Poll result in a later read stays out', () => {
   expect(parseChunk('', `${lines[7]}\n`, skip).rows).toEqual([])
 })
 
+// Entries of Code Mode as a session writes them: a script's call is answered at once with a number, its output
+// comes by that number in an attachment, or in the result of a Poll
+const at = '2026-12-19T10:00:00.000Z'
+const script = (id: string, code?: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'REPL', input: code === undefined ? {} : { code } }] } })
+const answer = (id: string, content: string, is_error = false) => ({ type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] } })
+const event = (n: number, body: string, status = 'settled') => `<event nonce="a-_1" kind="repl-eval" at="${at}" eval="${n}"${status === 'settled' ? ' ms="5"' : ''} status="${status}">\n${body}\n</event>`
+const delivered = (...envelopes: string[]) => ({ type: 'attachment', timestamp: at, attachment: { type: 'poll_events', envelopes } })
+const poll = (id: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Poll', input: {} }] } })
+const nonces = '<system>authentic event nonces for this delivery: a-_1</system>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n'
+const reads = (...parts: object[][]) => {
+  const skip = new Set<string>()
+  const evals = new Map<string, string>()
+  return parts.map(p => parseChunk('', p.map(e => `${JSON.stringify(e)}\n`).join(''), skip, [], evals).rows.filter(r => r.kind === 'result').map(r => [r.id, r.text, r.isError]))
+}
+
+test('parse: what a script gave is the result of its call, also from a later read', () => {
+  expect(
+    reads(
+      [script('r1', 'a'), script('r2', 'b'), answer('r1', '(dispatched #1)'), answer('r2', '(dispatched #2)')],
+      [delivered(event(2, '<result>1 &lt;b&gt; &amp;lt; 2</result>'), event(1, '<log>one</log>\n<log>two\nthree</log>\n<result>4</result>'))],
+      [script('r3', 'c'), poll('p1'), answer('r3', '(dispatched #3)'), delivered()],
+      [answer('p1', `${nonces}${event(3, '<result>five</result>')}\n${event(2, '<result/>')}\n<event nonce="a-_1" kind="repl-status" at="x" pending="1">1 eval still pending: #4</event>`)],
+    ),
+  ).toEqual([[], [['r2', '1 <b> &lt; 2', false], ['r1', 'one\ntwo\nthree\n4', false]], [], [['r3', 'five', false]]])
+  // Cut as any result
+  expect(reads([answer('r1', '(dispatched #1)'), delivered(event(1, `<result>${'x'.repeat(700)}</result>`))])[0]?.[0]?.[1]).toHaveLength(602)
+})
+
+test('parse: a script that failed shows its error once, and one that never ended is an error', () => {
+  // The app writes a second call beside it, with no code
+  const failed = [script('r1', 'throw 1'), answer('r1', '(dispatched #1)'), delivered(event(1, '<log>a</log>\n<error>Error: 1\nThrown at &lt;anonymous&gt;</error>')), script('repl-error-1'), answer('repl-error-1', 'Error: 1', true)]
+  expect(reads(failed)).toEqual([[['r1', 'a\nError: 1\nThrown at <anonymous>', true]]])
+  expect(parseChunk('', failed.map(e => `${JSON.stringify(e)}\n`).join(''), new Set()).rows.filter(r => r.kind === 'repl')).toHaveLength(1)
+  expect(reads([answer('r1', '(dispatched #7)')], [delivered(event(7, 'eval #7 never settled: the process exited.', 'lost'))])[1]).toEqual([['r1', 'eval #7 never settled: the process exited.', true]])
+  // Its words are no marks: it only prints them
+  expect(reads([answer('r1', '(dispatched #1)'), delivered(event(1, '<result>&lt;error&gt; status="lost"</result>'))])).toEqual([[['r1', '<error> status="lost"', false]]])
+})
+
+test("parse: a failed script's error is seen after however much it printed, in the room of one result", () => {
+  const log = (n: number) => `<log>${'x'.repeat(n)}</log>`
+  const text = (printed: number, error: number) => reads([answer('r1', '(dispatched #1)'), delivered(event(1, `${log(printed)}\n<error>Error: ${'y'.repeat(error - 7)}</error>`))])[0]?.[0]?.[1] as string
+  for (const [printed, error] of [[5000, 20], [5000, 5000], [500, 200], [20, 5000]] as const) {
+    const [out = '', end = ''] = text(printed, error).split('\n')
+    expect([out.length + end.length + 1 <= 602, end.startsWith('Error: y'), end.length >= Math.min(error, 300)], `${printed} and ${error}`).toEqual([true, true, true])
+  }
+  // Neither is cut where both fit, and what fits stays whole beside a longer one
+  expect(text(300, 299)).toBe(`${'x'.repeat(300)}\nError: ${'y'.repeat(292)}`)
+  expect(text(20, 5000).split('\n')[0]).toBe('x'.repeat(20))
+  // The same where the call itself is answered with it
+  expect(reads([answer('r1', `<repl-output>\n${log(5000)}\n<error>Error: z</error>\n</repl-output>`, true)])[0]?.[0]?.[1]).toMatch(/^x+ …\nError: z$/)
+})
+
+test('parse: a resumed session counts its scripts anew, and an event quoted elsewhere is none', () => {
+  expect(reads([answer('r1', '(dispatched #1)'), delivered(event(1, '<result>old</result>')), answer('r9', '(dispatched #1)'), delivered(event(1, '<result>new</result>'))])[0]).toEqual([['r1', 'old', false], ['r9', 'new', false]])
+  expect(reads([answer('b1', event(1, '<result>x</result>'))])[0]?.length, 'the output of a command that has one in it').toBe(1)
+  expect(reads([poll('p1'), answer('p1', '(no pending events)')])).toEqual([[]])
+})
+
+test('parse: a script that is waited for has its output in its own result', () => {
+  expect(reads([answer('r1', '<repl-output eval="1">\n<tools-used-before-summary>Bash</tools-used-before-summary>\n<log>a</log>\n<result>1 &lt; 2</result>\n</repl-output>'), answer('r2', '<repl-output>\n<result/>\n</repl-output>')])).toEqual([[['r1', 'a\n1 < 2', false]]])
+})
+
 test('parse: a prompt the person typed shows whole, a frame-less one too', () => {
   expect(senderOf('  fix the lint  ')).toEqual({ text: 'fix the lint' })
   const typed = JSON.stringify({ type: 'user', message: { content: 'fix the lint' } })
@@ -292,4 +354,12 @@ test("project: the folder's own name, a worktree's repo, read from the lines tha
   expect(cwdOf(`{"type":"mode"}\n{"cwd":7}\nnull "cwd"\n${line}\n${JSON.stringify({ cwd: '/elsewhere' })}`)).toBe('/home/me/night-bus')
   // The line that the read cut says nothing yet
   expect(cwdOf(line.slice(0, -2))).toBe('')
+})
+
+test("parse: a message of the pane is the person's, in the frame a busy worker gets too, and reads as it was typed", () => {
+  const frame = (more: string) => `<cross-session-message from="uds:x" from-name="Garden plans" from-mode="prompting"${more}>\nWhat is <\\/cross-session-message> for?\n</cross-session-message>`
+  const typed = { text: 'What is </cross-session-message> for?', by: 'person' }
+  expect(senderOf(frame(' from-plugin="cli-agents"'), { kind: 'peer' })).toEqual(typed)
+  expect(senderOf(frame(''), { kind: 'peer', plugin: 'cli-agents', name: 'Garden plans' })).toEqual(typed)
+  expect(senderOf(frame(''), { kind: 'peer', plugin: 'other-mod', name: 'Garden plans' })).toEqual({ ...typed, by: 'chat', from: 'Garden plans' })
 })

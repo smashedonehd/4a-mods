@@ -14,7 +14,7 @@ type Block = {
   content?: unknown
   is_error?: boolean
 }
-type Origin = { kind?: string; name?: unknown; handbackReportText?: unknown }
+type Origin = { kind?: string; plugin?: unknown; name?: unknown; handbackReportText?: unknown }
 type Entry = {
   type?: string
   uuid?: string
@@ -25,7 +25,7 @@ type Entry = {
   hookFeedback?: unknown
   origin?: Origin
   message?: { content?: string | Block[] }
-  attachment?: { type?: string; prompt?: string | Block[]; isMeta?: boolean; origin?: Origin } | null
+  attachment?: { type?: string; prompt?: string | Block[]; isMeta?: boolean; origin?: Origin; envelopes?: string[] } | null
 }
 
 const RESULT_MAX = 600
@@ -59,12 +59,13 @@ export const senderOf = (text: string, origin: Origin = {}): Pick<Row, 'text' | 
   // What a subagent of the worker's own hands back, without the note the app puts before it
   if (isText(origin.handbackReportText)) return { text: origin.handbackReportText.trim(), from: subagent }
   const [, tag, attributes = '', framed = ''] = FRAME.exec(text) ?? []
-  const body = framed.replace(RELAYED, '').trim()
+  // The app escapes the frame's own end where the text has it
+  const body = framed.replace(RELAYED, '').replace(/<\\(?=\/cross-session-message>)/g, '<').trim()
   if (tag === 'agent-message') return { text: body.replace(HANDED, (_, report: string) => report.replace(/^ {2}/gm, '')), from: subagent }
   if (tag === 'scheduled-task') return { text: body, from: clip(/ name="([^"]*)"/.exec(attributes)?.[1] ?? '', TOOL_MAX) || undefined }
   if (tag) {
-    // This mod sends only what the person types in its pane
-    if (attributes.includes(' from-plugin="cli-agents"')) return { text: body, by: 'person' }
+    // This mod sends only what the person types in its pane. The frame of what came to a busy worker does not name it
+    if (origin.plugin === 'cli-agents' || attributes.includes(' from-plugin="cli-agents"')) return { text: body, by: 'person' }
     return { text: body, by: 'chat', from: clip(/ from-name="([^"]*)"/.exec(attributes)?.[1] ?? '', TOOL_MAX) || undefined }
   }
   const comment = COMMENT.exec(text)?.[2]?.replace(/^> ?/gm, '')
@@ -139,14 +140,35 @@ const resultText = (content: unknown): string =>
       ? content.map(c => (c && typeof c === 'object' && 'text' in c ? String((c as { text: unknown }).text) : '')).join(' ')
       : ''
 
-// `skip` holds the ids of tool calls whose results stay out (NOISE); it is the
-// follower's across reads, so a result in a later read is still known.
-export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
+// What a Code Mode script gives comes after its call, by the number the call was answered with: in a
+// Poll's result or in an entry of its own, and what it prints once it has ended in more of them
+const OUTPUT = /<event nonce="[^"]*" kind="repl-eval"[^>]* eval="(\d+)"[^>]*>([\s\S]*?)<\/event>/g
+// The app escapes what the script gave, so every tag left in it is the app's own
+const unmarked = (marked: string): string =>
+  marked.replace(/<tools-used-before-summary>[^<]*<\/[^>]*>|<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
+// Shortened as any result. An error comes after all the script printed, so half the room is kept for it
+const outputOf = (marked: string): string => {
+  const [printed = '', error = ''] = marked.split(/(?=<error>)/).map(unmarked)
+  if (!printed || !error) return clip(printed || error, RESULT_MAX)
+  const end = clip(error, Math.max(RESULT_MAX / 2, RESULT_MAX - printed.length - 3))
+  return `${clip(printed, RESULT_MAX - end.length - 1)}\n${end}`
+}
+const outputRows = (text: string, at: string | undefined, evals: Map<string, string>): Row[] =>
+  [...text.matchAll(OUTPUT)].flatMap(([event, n = '', marked = '']) => {
+    const output = outputOf(marked)
+    return output ? [{ kind: 'result', id: evals.get(n), at, text: output, isError: /^[^>]* status="lost"|<error>/.test(event) }] : []
+  })
+
+// `skip` holds the ids of tool calls whose results stay out (NOISE), `evals` the call of each script's
+// number, the newest where a resumed session counts anew. Both are the follower's across reads, so a
+// result in a later read is still known.
+export const parseEntry = (entry: Entry, skip: Set<string>, evals = new Map<string, string>()): Row[] => {
   // A message that came while the worker was at work is an attachment, and nowhere else
   const { attachment } = entry
   if (entry.type === 'attachment' && attachment?.type === 'queued_command') {
     return parseEntry({ ...entry, type: 'user', isMeta: attachment.isMeta, origin: attachment.origin, message: { content: attachment.prompt } }, skip)
   }
+  if (entry.type === 'attachment' && attachment?.type === 'poll_events') return outputRows((attachment.envelopes ?? []).join('\n'), entry.timestamp, evals)
   if (entry.type !== 'user' && entry.type !== 'assistant') return []
   // Another chat's message is marked so too, and a hook's words
   if (entry.isMeta && entry.origin?.kind !== 'peer' && !entry.hookFeedback) return []
@@ -159,13 +181,18 @@ export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
       if (entry.type === 'assistant') rows.push({ kind: 'text', id, at: entry.timestamp, text: clip(b.text.trim(), TEXT_MAX) })
       else rows.push(...promptRows(b.text, entry, id))
     } else if (b.type === 'tool_use') {
-      if (NOISE.has(b.name ?? '')) skip.add(b.id ?? '')
+      // Of a script that failed the app writes a second call, with no code: the first one's output has the error
+      if (NOISE.has(b.name ?? '') || (b.name === 'REPL' && !isText(b.input?.code))) skip.add(b.id ?? '')
       else if (b.name === 'REPL') rows.push({ kind: 'repl', id: b.id, at: entry.timestamp, text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
       else rows.push({ kind: 'tool', id: b.id, at: entry.timestamp, text: clip(toolLine(b.name ?? '?', b.input ?? {}), TEXT_MAX) })
     } else if (b.type === 'tool_result') {
-      const text = resultText(b.content).trim()
-      if (skip.has(b.tool_use_id ?? '') || !text || /^\(dispatched #\d+\)$/.test(text)) continue
-      rows.push({ kind: 'result', id: b.tool_use_id, at: entry.timestamp, text: clip(text, RESULT_MAX), isError: b.is_error === true })
+      const id = b.tool_use_id ?? ''
+      const raw = resultText(b.content).trim()
+      const [, number] = /^\(dispatched #(\d+)\)$/.exec(raw) ?? []
+      const text = raw.startsWith('<repl-output') ? outputOf(raw) : clip(raw, RESULT_MAX)
+      if (number) evals.set(number, id)
+      else if (skip.has(id)) rows.push(...outputRows(raw, entry.timestamp, evals))
+      else if (text) rows.push({ kind: 'result', id: b.tool_use_id, at: entry.timestamp, text, isError: b.is_error === true })
     }
   }
   // Nothing but pictures: a prompt without a text
@@ -176,7 +203,7 @@ export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
 // Parses the complete lines of `chunk` after `rest`, the incomplete tail of the
 // last read; answers the rows, the new tail and the plan as these lines leave it.
 // A line that is not JSON is passed over.
-export const parseChunk = (rest: string, chunk: string, skip: Set<string>, plan: PlanStep[] = []): { rows: Row[]; rest: string; plan: PlanStep[] } => {
+export const parseChunk = (rest: string, chunk: string, skip: Set<string>, plan: PlanStep[] = [], evals = new Map<string, string>()): { rows: Row[]; rest: string; plan: PlanStep[] } => {
   const lines = (rest + chunk).split('\n')
   const tail = lines.pop() ?? ''
   const rows: Row[] = []
@@ -184,7 +211,7 @@ export const parseChunk = (rest: string, chunk: string, skip: Set<string>, plan:
     if (!line.trim()) continue
     try {
       const entry = JSON.parse(line) as Entry
-      rows.push(...parseEntry(entry, skip))
+      rows.push(...parseEntry(entry, skip, evals))
       const content = entry.message?.content
       if (entry.type === 'assistant' && Array.isArray(content)) for (const b of content) if (b.name === PLAN_TOOL) plan = replayPlan(plan, b.input)
     } catch {

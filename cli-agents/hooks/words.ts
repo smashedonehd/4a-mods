@@ -40,9 +40,9 @@ type Words = {
   plan: string
   message: string
   send: string
-  notDelivered: (reason: string) => string
+  notDelivered: string
   noReason: string
-  notSent: (error: string) => string
+  again: string
 }
 
 export const WORDS: Record<'cs' | 'en', Words> = {
@@ -50,7 +50,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     title: 'CLI agents',
     about: "Show the CLI workers, each one's transcript, Code Mode steps included, and message them",
     opened: 'CLI agents pane opened.',
-    none: "No CLI workers yet. Start one with SAVVY_PROGRESS_PARENT set to this session's id (see the cli-agents README); savvy-progress lists it and it shows here.",
+    none: "No CLI workers yet. Start one with SAVVY_PROGRESS_PARENT set to what `echo $SAVVY_PROGRESS_PARENT` prints in this chat's shell (see the cli-agents README); savvy-progress lists it and it shows here. Sessions Claude starts in the Desktop app with start_session show up by themselves.",
     counts: { run: n => `${n} working`, quiet: n => `${n} asleep`, done: n => `${n} done`, fail: n => `${n} failed` },
     states: { run: 'Working', quiet: 'Asleep', done: 'Done', fail: 'Failed' },
     steps: (done, total) => `${done} of ${total}`,
@@ -79,15 +79,15 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     plan: 'Steps',
     message: 'Message this agent',
     send: 'send',
-    notDelivered: reason => `Not delivered: ${reason}`,
+    notDelivered: 'not delivered',
     noReason: 'no reason given',
-    notSent: error => `Not sent: ${error}`,
+    again: 'Send again',
   },
   cs: {
     title: 'CLI agenti',
     about: 'Ukáže CLI agenty a přepis práce každého z nich, i s kroky Code Mode, a pošle jim zprávu',
     opened: 'Panel CLI agentů je otevřený.',
-    none: 'Zatím tu není žádný CLI agent. Spusť ho s proměnnou SAVVY_PROGRESS_PARENT nastavenou na id tohoto chatu (viz README modu cli-agents); savvy-progress ho zapíše a objeví se tady.',
+    none: 'Zatím tu není žádný CLI agent. Spusť ho s proměnnou SAVVY_PROGRESS_PARENT nastavenou na hodnotu, kterou v tomhle chatu vypíše `echo $SAVVY_PROGRESS_PARENT` (viz README modu cli-agents); savvy-progress ho zapíše a objeví se tady. Chaty, které Claude spustí v desktopové aplikaci přes start_session, se tu ukážou samy.',
     counts: {
       run: n => cz(n, 'pracuje', 'pracují', 'pracuje'),
       quiet: n => cz(n, 'spí', 'spí', 'spí'),
@@ -121,8 +121,8 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     plan: 'Kroky',
     message: 'Napiš tomuto agentovi',
     send: 'odeslat',
-    notDelivered: reason => `Nedoručeno: ${reason}`,
+    notDelivered: 'nedoručeno',
     noReason: 'důvod chybí',
-    notSent: error => `Neodesláno: ${error}`,
+    again: 'Poslat znovu',
   },
 }
