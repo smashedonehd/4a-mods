@@ -251,6 +251,8 @@ export function restart(logText, at) {
     // Archiving mostly ends the process without such a line.
     const shelf = l.match(/Archived session (local_[\w-]+)/)?.[1]
     if (shelf) { asked.add(shelf); ended.set(shelf, time(l) + 1000) }
+    // Back in use: an end from here on is its own.
+    asked.delete(l.match(/Unarchived session (local_[\w-]+)/)?.[1])
     const gone = l.match(/Session (local_[\w-]+) query iterator completed/)?.[1]
     if (gone && asked.delete(gone)) ended.set(gone, time(l) + 1000) // the log has whole seconds
     const [, typed, exited] = l.match(/typing into (local_\S+): |Shell PTY for session (local_\S+) exited/) ?? []
@@ -269,7 +271,7 @@ function logOf(file) {
     const start = l.includes('Starting app')
     if (start && last) out.push(last)
     last = l
-    if (start || !out.length || /trigger=interval|(?:Pausing|Stopping|Archived) session|iterator completed|quit|typing into|Shell PTY/.test(l)) { out.push(l); last = undefined }
+    if (start || !out.length || /trigger=interval|(?:Pausing|Stopping|Archived|Unarchived) session|iterator completed|quit|typing into|Shell PTY/.test(l)) { out.push(l); last = undefined }
   }
   return [...out, last ?? ''].join('\n')
 }
@@ -471,7 +473,7 @@ function main(argv) {
   outside.forEach((s, i) => console.log(show(s, `${i + 1}.`)))
   if (archived.length) console.log(`\nARCHIVED, cut off too, not in the counts: ${archived.map(s => `${s.title}  ${s.address}`).join(', ')}`)
   console.log(`\nNOTHING OPEN: ${quiet.length}${older ? `, and ${older} silent for more than ${hours} hours before the crash (--hours lists them)` : ''}. Read the last words: one may be waiting for a terminal worker or another session.`)
-  for (const s of quiet) console.log(`- ${s.title}  ${s.address}: ${clip(s.words, 140)}`)
+  for (const s of quiet) console.log(`- ${s.title}  ${s.address}${s.behind ? ` (transcript ${s.id}, which its record in the app does not have)` : ''}: ${clip(s.words, 140)}`)
   return 0
 }
 
