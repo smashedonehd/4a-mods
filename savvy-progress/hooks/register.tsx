@@ -855,8 +855,8 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string, isStar
     const stored = (await $.store.get(key)) as CliRecord | undefined
     const model = await $.session.model()
     // A tool that ran outside a turn leaves the pose at work too. So a record that has ended stays ended until the
-    // next turn starts, and so does a missing one at the module's start: the chat has read its end
-    const isRunning = (await read($, mainPose)) !== 'wait' && (stored ? stored.endedAt === undefined : !isStart)
+    // next turn starts, and so does a missing one at the module's start or a /clear: the chat has read its end
+    const isRunning = (await read($, mainPose)) !== 'wait' && (stored ? stored.status === 'running' && !stored.endedAt : !isStart)
     const at = await $.clock.now()
     // A turn began before the link came: what it did so far is in memory
     const isLate = w.rec.startedAt > 0
@@ -1813,7 +1813,7 @@ export const register: Register = (on, options) => {
         // Its own children are not this task
         await $.env.set('SAVVY_PROGRESS_TASK', undefined)
         // After a reload the record so far is in the store
-        // shortcut: not once the chat has read a turn's end: reloaded between turns, a worker in a terminal shows again with its next `step`; keep the record in `$.state` if that bites
+        // shortcut: not once the chat has read a turn's end: reloaded between turns, a worker in a terminal reads ended until its next `step`, counts from zero and has no title but that step's `task`; keep the record in `$.state` if that bites
         const stored = (await $.store.get(w.key)) as CliRecord | undefined
         w.rec = stored ?? cliBlank(await $.clock.now())
         w.isOn = w.isOn || !!cliTask || stored !== undefined
@@ -2058,7 +2058,7 @@ export const register: Register = (on, options) => {
       } catch {
         // With no new record, a reload after this clear takes the session for a worker; an old one left goes after its 30 days
       }
-      await takeLink($, w, selfId)
+      await takeLink($, w, selfId, true)
     }
 
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it

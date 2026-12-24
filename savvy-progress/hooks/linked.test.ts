@@ -616,8 +616,21 @@ test('linked: so does one whose end the chat has read, which leaves no record', 
   expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', startedAt: T0 + 120_000 })
 })
 
-test('linked: a link found late takes a record that has ended for ended too', async ($, on) => {
-  const ended = { ...record, status: 'done', endedAt: T0 - 1000 }
+test('linked: after a /clear between turns with the pose at work it writes nothing until its next turn', async ($, on) => {
+  const s = child(on)
+  await start($)
+  await startTurn($)
+  await endTurn($)
+  await call($, { tool: 'Bash', command: 'ls' })
+  await clear($, s, 'C2')
+  await s.clock.advance(120_000)
+  expect(s.store.has('cli/P/C2')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/C2')).toMatchObject({ status: 'running' })
+})
+
+for (const [name, end] of [['its end', { status: 'done', endedAt: T0 - 1000 }], ['no time of its end', { status: 'done' }], ['an end and running, as 1.17.1 left it', { endedAt: T0 - 1000 }]] as const) test(`linked: a link found late takes a record with ${name} for ended`, async ($, on) => {
+  const ended = { ...record, ...end }
   const s = child(on, { 'cli/P/C': ended })
   await start($)
   await call($, { tool: 'Bash', command: 'ls' })
