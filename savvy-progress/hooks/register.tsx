@@ -825,7 +825,7 @@ const leaveLinks = async ($: EngineInterface, w: CliWorker, said: RegExp, text: 
 
 // Makes this chat a worker of the chat that left it a link. The variable for what it
 // starts keeps its own id: those workers show in its own panel.
-const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promise<void> => {
+const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string, isStart = false): Promise<void> => {
   if (w.key || !selfId) return
   try {
     const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
@@ -837,13 +837,15 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
     const key = `${CLI_PREFIX}${link.parent}/${await $.session.id()}`
     const stored = (await $.store.get(key)) as CliRecord | undefined
     const model = await $.session.model()
-    const isIdle = (await read($, mainPose)) === 'wait'
+    // A tool that ran outside a turn leaves the pose at work too. So a record that has ended stays ended until the
+    // next turn starts, and so does a missing one at the module's start: the chat has read its end
+    const isRunning = (await read($, mainPose)) !== 'wait' && (stored ? stored.endedAt === undefined : !isStart)
     const at = await $.clock.now()
     // A turn began before the link came: what it did so far is in memory
     const isLate = w.rec.startedAt > 0
     const mine: CliRecord = { ...w.rec, title: link.title, model: w.rec.model || model }
     // Else it goes on from the store. With nothing there in the middle of a turn, whose start this module did not see, it counts from now
-    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isIdle ? 0 : at }), status: isIdle ? 'done' : 'running' }
+    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isRunning ? at : 0 }), status: isRunning ? 'running' : 'done' }
     w.key = key
     w.isOn = true
     // Between turns it writes nothing, so a stored record a crash left running is not kept alive
@@ -1801,7 +1803,7 @@ export const register: Register = (on, options) => {
         // Its 30 days begin again, or the cleanup below drops it while this chat goes by it
         if (root?.id === selfId) await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
         await cliCollect($)
-        await takeLink($, w, selfId)
+        await takeLink($, w, selfId, true)
       }
     } catch {
       // No id or env here: CLI workers go unseen, the rest works as before

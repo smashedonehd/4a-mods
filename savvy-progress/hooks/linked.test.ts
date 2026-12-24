@@ -593,6 +593,39 @@ test('linked: reloaded in the middle of a turn it goes on beating', async ($, on
   expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', at: T0 + 60_000 })
 })
 
+// The avatar's pose is no proof of a turn: a tool that ran outside one leaves it at work
+test('linked: reloaded between turns with the pose at work, a record that has ended stays ended until its next turn', async ($, on) => {
+  const ended = { ...record, status: 'failed', endedAt: T0 - 1000, tokens: 500 }
+  const s = child(on, { [`link/${HOST}`]: link, 'cli/P/C': ended })
+  await call($, { tool: 'Bash', command: 'ls' })
+  await start($)
+  await s.clock.advance(120_000)
+  expect(s.store.get('cli/P/C')).toEqual(ended)
+  await startTurn($)
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', tokens: 500 })
+  expect((s.store.get('cli/P/C') as { endedAt?: number }).endedAt).toBeUndefined()
+})
+
+test('linked: so does one whose end the chat has read, which leaves no record', async ($, on) => {
+  const s = child(on)
+  await call($, { tool: 'Bash', command: 'ls' })
+  await start($)
+  await s.clock.advance(120_000)
+  expect(s.store.has('cli/P/C')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', startedAt: T0 + 120_000 })
+})
+
+test('linked: a link found late takes a record that has ended for ended too', async ($, on) => {
+  const ended = { ...record, status: 'done', endedAt: T0 - 1000 }
+  const s = child(on, { 'cli/P/C': ended })
+  await start($)
+  await call($, { tool: 'Bash', command: 'ls' })
+  s.store.set(`link/${HOST}`, link)
+  await s.clock.advance(120_000)
+  expect(s.store.get('cli/P/C')).toEqual(ended)
+})
+
 test('linked: linked only after a reload in the middle of its first turn, it counts from then', async ($, on) => {
   const s = child(on, {})
   await start($)
