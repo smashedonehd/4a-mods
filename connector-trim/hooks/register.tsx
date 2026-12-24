@@ -55,8 +55,9 @@ const LEDGER_ROTATE = 3_000_000
 // Retention runs at session start and again after this many saves.
 const PRUNE_EVERY = 25
 const DAY_MS = 86_400_000
-// The tools whose long output cut_shell_output cuts.
+// The tools whose long output cut_shell_output cuts, and the field that holds it.
 const SHELL = /^(Bash|PowerShell|Grep)$/
+const outputOf = (tool: string, result: unknown) => (isObject(result) ? result[tool === 'Grep' ? 'content' : 'stdout'] : undefined)
 // Claude Code's own marker where it cut an output and kept no full copy.
 const CUT_BY_ENGINE = /\n\.\.\. \[\d+ (?:characters|lines) truncated\] \.\.\.\n/
 // Keys of a tool call's input that are the engine's, not the tool's arguments.
@@ -486,8 +487,7 @@ async function cutShell($: EngineInterface, cfg: Config, e: Call, tool: string, 
   }
   if (!isObject(ran.result)) return undefined
   const { persistedOutputPath: path, persistedOutputSize: size, ...rest } = ran.result
-  const key = tool === 'Grep' ? 'content' : 'stdout'
-  let text = rest[key]
+  let text = outputOf(tool, rest)
   if (typeof text !== 'string' || rest.isImage || rest.structuredContent || rest.interrupted || rest.backgroundTaskId) return undefined
   if (path === undefined && text.length <= SHELL_MAX) return undefined
   if ((await $.store.get('off')) === true) return undefined
@@ -495,8 +495,9 @@ async function cutShell($: EngineInterface, cfg: Config, e: Call, tool: string, 
     const st = await $.fs.stat(String(path))
     if (st.size > SAVE_MAX_BYTES) return await whole(`${fmt(st.size)} bytes is more than one saved file holds`)
     const full = String(await $.fs.read(String(path)))
-    // The part ends at a byte count, maybe inside a character.
-    if (st.size !== size || !full.includes(text.replace(/\u{fffd}+$/u, ''))) return await whole("Claude Code's file is not the whole of this output")
+    // Output that is not UTF-8 reads back at another size: a copy of it would be
+    // damaged. The part ends at a byte count, maybe inside a character.
+    if (new TextEncoder().encode(full).length !== size || !full.includes(text.replace(/\u{fffd}+$/u, ''))) return await whole("Claude Code's file is not the whole of this output")
     text = full
   } else if (CUT_BY_ENGINE.test(text)) return await whole('Claude Code cut it and kept no full copy')
   if (text.length <= SHELL_MAX) return undefined
@@ -514,7 +515,7 @@ async function cutShell($: EngineInterface, cfg: Config, e: Call, tool: string, 
   const before = ran.text?.length ?? text.length
   await ledger($, e, tool, 'cut', before, cut.length, null)
   await update($, totals, t => ({ ...t, results: t.results + 1, before: t.before + tokens(before), after: t.after + tokens(cut.length) }))
-  return { ...rest, [key]: cut }
+  return { ...rest, [tool === 'Grep' ? 'content' : 'stdout']: cut }
 }
 
 // ---------- the command ----------
@@ -602,10 +603,10 @@ export const register: Register = (on, options) => {
   }).catch((_$, e, next) => next(e))
 
   if (!cfg.cutShell) return
-  // What other plugins' hooks said about a call. A result one of them replaced
-  // or objected to is theirs, and looks like any other. Their notes to Claude
-  // go with the result they came with, so a cut result has to bring them.
-  const theirs = new Set<string>()
+  // What the tool itself put out, undefined when another plugin's hook replaced
+  // or objected to it: a result that differs is that plugin's. Hooks' notes to
+  // Claude go with the result they came with, so a cut result has to bring them.
+  const made = new Map<string, unknown>()
   const notes = new Map<string, string[]>()
   const keep = (id: string, more: readonly string[] = []) => more.length > 0 && notes.set(id, [...(notes.get(id) ?? []), ...more])
   on('classic.PreToolUse', { tool: SHELL }, async (_$, e, next) => {
@@ -616,7 +617,8 @@ export const register: Register = (on, options) => {
   on('classic.PostToolUse', { tool_name: SHELL }, async (_$, e, next) => {
     const answer = await next(e)
     keep(e.tool_use_id, answer.additionalContext)
-    if (answer.updatedToolOutput !== undefined || answer.block !== undefined || answer.preventContinuation) theirs.add(e.tool_use_id)
+    const isTheirs = answer.updatedToolOutput !== undefined || answer.block !== undefined || answer.preventContinuation
+    made.set(e.tool_use_id, isTheirs ? undefined : outputOf(e.tool_name, e.tool_response))
     return answer
   })
   on('tool.call', { tool: SHELL }, async ($, e, next) => {
@@ -625,8 +627,10 @@ export const register: Register = (on, options) => {
     const ran = await next(e)
     const context = [...(ran.context ?? []), ...(notes.get(id) ?? [])]
     notes.delete(id)
-    // No `ref`: another mod answered in place of the tool.
-    if (theirs.delete(id) || ran.deny !== undefined || ran.isError === true || ran.ref === undefined) return ran
+    const isTheirs = made.has(id) && made.get(id) !== outputOf(tool, ran.result)
+    made.delete(id)
+    // No `ref`: the call was denied, or another mod answered in place of the tool.
+    if (isTheirs || ran.isError === true || ran.ref === undefined) return ran
     if (!wanted(tool, cfg)) return ran
     try {
       const result = await cutShell($, cfg, e as unknown as Call, tool, ran)

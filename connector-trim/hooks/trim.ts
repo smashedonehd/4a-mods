@@ -772,7 +772,7 @@ export function cutLong(text: string, file: string) {
   const n = lines.length
   return [
     text.slice(0, start) + (text[start - 1] === NL ? '' : NL) +
-      `[Connector Trim] ${fmt(n)} line${n === 1 ? '' : 's'} (${fmt(end - start)} characters) left out here, lines ${first}-${first + n - 1}${isInside ? ', cut inside a line' : ''}. Whole output: ${file}`,
+      `[Connector Trim] ${fmt(n)} line${n === 1 ? '' : 's'} (${fmt(end - start)} characters) left out here, lines ${first}-${first + n - 1}${isInside ? ', cut inside a line' : ''}. This output in full: ${file}`,
     ...(found > 0 ? [`Left-out lines that look like errors, ${shown.length} of ${found}, numbered as in that file:`, ...shown] : []),
     text.slice(end),
   ].join(NL)

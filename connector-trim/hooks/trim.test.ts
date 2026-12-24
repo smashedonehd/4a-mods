@@ -921,7 +921,7 @@ test('a long output keeps whole lines at both ends, CRLF and a last line without
   const left = text.length - head.length - tail.length
   const [from, to] = [head.split('\n').length, 400 - tail.split('\n').length]
   expect(cutLong(text, FILE)).toContain(
-    `[Connector Trim] ${to - from + 1} lines (${String(left).replace(/(\d{3})$/, ',$1')} characters) left out here, lines ${from}-${to}. Whole output: ${FILE}\n`,
+    `[Connector Trim] ${to - from + 1} lines (${String(left).replace(/(\d{3})$/, ',$1')} characters) left out here, lines ${from}-${to}. This output in full: ${FILE}\n`,
   )
 })
 
@@ -934,6 +934,12 @@ test('left-out error lines carry their own line numbers, at most 20 lines and 2,
   const long = listed(`${'e'.repeat(500)} error ${'f'.repeat(500)}\n`.repeat(20))
   expect(long.join('\n').length).toBeLessThanOrEqual(2000)
   expect(long[0]).toMatch(/^2001: e{99} error f+$/)
+})
+
+test('a short line beside a very long one does not stand for a whole end', () => {
+  const text = `head\n${'a'.repeat(20_000)}\ntail`
+  const [head = '', tail = ''] = cutLong(text, FILE).split(/\n\[Connector Trim\].*\n/)
+  expect([head.length, tail.length]).toEqual([6000, 6000])
 })
 
 test('a line cut inside never splits a surrogate pair', () => {

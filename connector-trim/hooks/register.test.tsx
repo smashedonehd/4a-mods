@@ -1021,11 +1021,11 @@ const KEPT_AT = KEPT.split('\\').join('/')
 // all of it in its own file.
 const shortened = (whole: string, extra: Record<string, unknown> = {}) => ({
   files: { [KEPT_AT]: whole },
-  ran: { ...shell(whole.slice(0, 30_000), { persistedOutputPath: KEPT, persistedOutputSize: whole.length, ...extra }), text: 'preview' },
+  ran: { ...shell(whole.slice(0, 30_000), { persistedOutputPath: KEPT, persistedOutputSize: new TextEncoder().encode(whole).length, ...extra }), text: 'preview' },
 })
 const bash = async ($: any, extra: Record<string, unknown> = {}, tool = 'Bash'): Promise<any> =>
   await $.tool.call({ tool, command: 'x', tool_use_id: 'toolu_0000aaaa', ...extra })
-const pathIn = (text: string) => /Whole output: (.+)/.exec(text)?.[1] ?? ''
+const pathIn = (text: string) => /This output in full: (.+)/.exec(text)?.[1] ?? ''
 
 test('shell output of 16,000 characters is untouched, one more is cut', CUT, async ($, on) => {
   let out = output(16_000)
@@ -1084,6 +1084,42 @@ test("a file that is not the output's whole is never taken for it", CUT, async (
   delete files[KEPT_AT]
   expect((await bash($)).result).toEqual(ran.result)
   expect(saved(files)).toEqual([])
+})
+
+test('output that is not UTF-8 is left as it came: a copy would be damaged', CUT, async ($, on) => {
+  // Read as UTF-8, one byte becomes a replacement character of three.
+  const whole = output(40_000) + String.fromCodePoint(0xfffd)
+  const w = shortened(whole, { persistedOutputSize: 40_001 })
+  const { files } = world(on, { ...w, stat: { [KEPT_AT]: { size: 40_001, mtimeMs: NOW } } })
+  expect((await bash($)).result).toEqual(w.ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('an output of many bytes but at most 16,000 characters is untouched', CUT, async ($, on) => {
+  const w = shortened('漢'.repeat(15_000))
+  const { files } = world(on, w)
+  expect((await bash($)).result).toEqual(w.ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('a search result over 4 MB is left as it came', CUT, async ($, on) => {
+  const content = output(4_000_001)
+  const { files } = world(on, { ran: { ref: 1, result: { mode: 'content', content }, text: 'preview' } })
+  expect((await bash($, {}, 'Grep')).result.content.length).toBe(4_000_001)
+  expect(saved(files)).toEqual([])
+})
+
+test('the status names the option and counts the cuts, and old files are cleared after 25 of them', CUT, async ($, on) => {
+  const old = `${RESULTS}/old.txt`
+  const { files } = world(on, { ran: shell(output(20_000)), stat: { [old]: { size: 1000, mtimeMs: NOW - 8 * DAY } } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // It turns old during the session: the clearing at the start did not see it.
+  files[old] = 'x'.repeat(1000)
+  for (let i = 0; i < 25; i++) await bash($, { tool_use_id: `toolu_${i}` })
+  expect(files[old]).toBe(CLEARED_TEXT)
+  const { text } = await command($, '')
+  expect(text).toContain('cut_shell_output is on')
+  expect(text).toContain('25 results shortened, about 125,000')
 })
 
 test('output over what one saved file holds is left as it came', CUT, async ($, on) => {
@@ -1157,13 +1193,15 @@ test('Read, web pages, skills, agents and MCP documents stay whole', CUT, async 
 
 test("a result another plugin's hook replaced or objected to is left alone, its notes go with a cut one", CUT, async ($, on) => {
   const out = output(20_000)
+  let made = out
+  let isWrapped = false
   let answer: Record<string, unknown> = {}
   on('classic.PreToolUse', (): any => ({ additionalContext: ['before'] }))
   on('classic.PostToolUse', (): any => answer)
   const { files } = world(on, {
     ran: async (e: any) => {
-      await $.classic.PostToolUse({ tool_name: e.tool, tool_input: {}, tool_response: {}, tool_use_id: e.tool_use_id })
-      return shell(out)
+      await $.classic.PostToolUse({ tool_name: e.tool, tool_input: {}, tool_response: { stdout: made }, tool_use_id: e.tool_use_id })
+      return { ...shell(out), ...(isWrapped ? { context: ['a mod'] } : {}) }
     },
   })
   for (answer of [{ updatedToolOutput: {} }, { block: 'no' }, { preventContinuation: true }]) expect((await bash($)).result.stdout).toBe(out)
@@ -1173,7 +1211,11 @@ test("a result another plugin's hook replaced or objected to is left alone, its 
   expect(cut.result.stdout).toContain('[Connector Trim]')
   expect(cut.context).toEqual(['before', 'after'])
   answer = {}
-  expect((await bash($)).context).toEqual(['before'])
+  isWrapped = true
+  expect((await bash($)).context).toEqual(['a mod', 'before'])
+  // The tool put out more than the result holds: another mod cut it.
+  made = output(40_000)
+  expect((await bash($)).result.stdout).toBe(out)
 })
 
 test('a result another mod answered, or Claude Code cut with no copy, is left alone', CUT, async ($, on) => {
