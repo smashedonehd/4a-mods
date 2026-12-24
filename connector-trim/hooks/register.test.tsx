@@ -79,8 +79,10 @@ const world = (on: any, w: World) => {
   mock.clock(on, { now: NOW })
   if (w.store !== false) mock.store(on)
   on('fs.exists', async (_: unknown, e: any): Promise<any> => {
+    // Looked up first, answered later: two looks at the same moment both find a name free.
+    const value = at(e) in files || Object.keys(files).some(p => p.startsWith(`${at(e)}/`))
     if (w.slow?.exists && at(e).startsWith(`${RESULTS}/`)) await sleep(w.slow.exists)
-    return { value: at(e) in files || Object.keys(files).some(p => p.startsWith(`${at(e)}/`)) }
+    return { value }
   })
   on('fs.read', (_: unknown, e: any): any => {
     if (w.bad?.read === at(e)) throw new Error('EACCES')
@@ -1153,9 +1155,10 @@ test('Read, web pages, skills, agents and MCP documents stay whole', CUT, async 
   expect(saved(files)).toEqual([])
 })
 
-test("a result another plugin's hook replaced is left as that plugin made it", CUT, async ($, on) => {
+test("a result another plugin's hook replaced or objected to is left alone, its notes go with a cut one", CUT, async ($, on) => {
   const out = output(20_000)
-  let answer: Record<string, unknown> = { updatedToolOutput: {} }
+  let answer: Record<string, unknown> = {}
+  on('classic.PreToolUse', (): any => ({ additionalContext: ['before'] }))
   on('classic.PostToolUse', (): any => answer)
   const { files } = world(on, {
     ran: async (e: any) => {
@@ -1163,10 +1166,14 @@ test("a result another plugin's hook replaced is left as that plugin made it", C
       return shell(out)
     },
   })
-  expect((await bash($)).result.stdout).toBe(out)
+  for (answer of [{ updatedToolOutput: {} }, { block: 'no' }, { preventContinuation: true }]) expect((await bash($)).result.stdout).toBe(out)
   expect(saved(files)).toEqual([])
+  answer = { additionalContext: ['after'] }
+  const cut = await bash($)
+  expect(cut.result.stdout).toContain('[Connector Trim]')
+  expect(cut.context).toEqual(['before', 'after'])
   answer = {}
-  expect((await bash($)).result.stdout).toContain('[Connector Trim]')
+  expect((await bash($)).context).toEqual(['before'])
 })
 
 test('a result another mod answered, or Claude Code cut with no copy, is left alone', CUT, async ($, on) => {

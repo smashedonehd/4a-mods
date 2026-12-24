@@ -602,25 +602,37 @@ export const register: Register = (on, options) => {
   }).catch((_$, e, next) => next(e))
 
   if (!cfg.cutShell) return
-  // The calls whose result another plugin's hook replaced: that answer names
-  // it, while the result itself looks like any other.
-  const replaced = new Set<string>()
+  // What other plugins' hooks said about a call. A result one of them replaced
+  // or objected to is theirs, and looks like any other. Their notes to Claude
+  // go with the result they came with, so a cut result has to bring them.
+  const theirs = new Set<string>()
+  const notes = new Map<string, string[]>()
+  const keep = (id: string, more: readonly string[] = []) => more.length > 0 && notes.set(id, [...(notes.get(id) ?? []), ...more])
+  on('classic.PreToolUse', { tool: SHELL }, async (_$, e, next) => {
+    const answer = await next(e)
+    keep(String(e.tool_use_id), answer.additionalContext)
+    return answer
+  })
   on('classic.PostToolUse', { tool_name: SHELL }, async (_$, e, next) => {
     const answer = await next(e)
-    if (answer.updatedToolOutput !== undefined) replaced.add(e.tool_use_id)
+    keep(e.tool_use_id, answer.additionalContext)
+    if (answer.updatedToolOutput !== undefined || answer.block !== undefined || answer.preventContinuation) theirs.add(e.tool_use_id)
     return answer
   })
   on('tool.call', { tool: SHELL }, async ($, e, next) => {
     const tool = String(e.tool)
+    const id = String(e.tool_use_id)
     const ran = await next(e)
+    const context = [...(ran.context ?? []), ...(notes.get(id) ?? [])]
+    notes.delete(id)
     // No `ref`: another mod answered in place of the tool.
-    if (replaced.delete(String(e.tool_use_id)) || ran.deny !== undefined || ran.isError === true || ran.ref === undefined) return ran
+    if (theirs.delete(id) || ran.deny !== undefined || ran.isError === true || ran.ref === undefined) return ran
     if (!wanted(tool, cfg)) return ran
     try {
       const result = await cutShell($, cfg, e as unknown as Call, tool, ran)
       if (result === undefined) return ran
       if (++saves % PRUNE_EVERY === 0) await prune($, cfg).catch(() => 0)
-      return { result, context: ran.context } as unknown as typeof ran
+      return { result, ...(context.length > 0 ? { context } : {}) } as unknown as typeof ran
     } catch (err) {
       await log($, `${tool}: failed, the plain result was sent: ${message(err)}`)
       return ran
