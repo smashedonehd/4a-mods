@@ -280,9 +280,10 @@ async function inNested($, rel) {
 
 // Up to max plans with an open item, changed in the last week, that are this
 // folder's, newest first, each with its open count and how many were left out:
-// one in ~/.claude/plans that names it, or one in its own plans folder. None from the home folder or a drive
-// root, where every plan would name it; the plans Plan Keeper wrote for this
-// folder count from any folder: their own folder already names it.
+// one in ~/.claude/plans that names it, or one in its own plans folder. None
+// from the home folder or a drive root, where every plan would name it; the
+// plans Plan Keeper wrote for this folder count from any folder: their own
+// folder already names it.
 async function folderPlans($, max) {
   const out = []
   const c = key(S.cwd)
