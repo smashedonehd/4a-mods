@@ -2,7 +2,7 @@
 // The helper on a made-up hook that reads and writes the way context-mode's does.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,9 +63,10 @@ try {
   assert.ok(last.clock <= performance.now() - asked, `the clock of a hook starts with its question, not with the helper: ${last.clock}`)
 
   put(12, { say: 'inside' }, 'chat-a', chat)
+  assert.deepEqual((await heard()).place, [chat, true], 'a hook runs in the folder of its question, relative files included')
+  renameSync(chat, chat + '2') // the helper left it before it answered: Windows refuses this while a process stands in the folder
   put(13, { say: 'no folder' })
   put(14, { say: 'folder gone' }, 'chat-a', join(dir, 'gone'))
-  assert.deepEqual((await heard()).place, [chat, true], 'a hook runs in the folder of its question, relative files included')
   assert.deepEqual((await heard()).place, root, 'and the helper leaves it with the answer')
   assert.deepEqual((await heard()).place, root, 'a folder that is gone costs nothing')
 
