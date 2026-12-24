@@ -762,7 +762,7 @@ const openChat = async ($: Engine, clock: { advance: (ms: number) => Promise<voi
 }
 
 test('chat: the calls between two messages are one line, which opens and shuts by its first call', async ($, on) => {
-  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: '\x1b[32m  primed\x1b[0m\n  twice\n   \nthrice' }, { text: 'no brush', isError: true }]) + line('Primed.'))
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: `\x1b[32m  primed\x1b[0m\n  twice\n   \nthrice\n${' '.repeat(40)}far` }, { text: 'no brush', isError: true }]) + line('Primed.'))
   await openChat($, clock)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -776,10 +776,10 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     await ui.redraw()
     expect((await fold()).text, 'still open as the chat grows').toBe('▾ 2 commands · 1 error')
     const block = (await ui.findAll({ type: 'Text' })).find(t => t.props.mono)
-    // The desktop would put a long word below ordinary spaces and leave their row empty; a line of spaces alone keeps them
+    // The desktop would put a long word below ordinary spaces and leave their row empty; a line of spaces alone keeps them, and so does a deep indent
     const own = (text: string) => (surface === 'desktop' ? text.replaceAll(' ', '\u00a0') : text)
     const mark = own('  ⎿ ')
-    expect(block?.text, surface).toBe(`Bash: step p0\n${mark}${own('  ')}primed\n${own('      ')}twice\n       \n${own('    ')}thrice\nBash: step p1\n${mark}no brush`)
+    expect(block?.text, surface).toBe(`Bash: step p0\n${mark}${own('  ')}primed\n${own('      ')}twice\n       \n${own('    ')}thrice\n${' '.repeat(44)}far\nBash: step p1\n${mark}no brush`)
     expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'error').map(t => t.text)).toEqual([' · 1 error', `\n${mark}no brush`])
     // In a row the desktop lets a long word of the error run out of the box
     const around = ((await ui.findAll({ type: 'Box' })) as Node[]).filter(b => holds(b, c => c.props?.mono === true))
