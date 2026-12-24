@@ -796,6 +796,17 @@ test('chat: the calls between two messages are one line, which opens and shuts b
   }
 })
 
+test('chat: on the desktop a script keeps its own spaces, so that it runs when copied', async ($, on) => {
+  const code = 'if (isDry) {\n  paint()\n}'
+  const { clock } = world(on, [run], `${asked('Paint the shed.')}${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's0', name: 'REPL', input: { code } }] } })}\n${line('Primed.')}`)
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-s0' })
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe(code)
+  await ui.unmount()
+})
+
 test('chat: a long message shows three lines until it is opened; the brief says whose it is', async ($, on) => {
   const from = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' }, timestamp: '2026-12-19T10:00:00.000Z' }
   const peer = (uuid: string, text: string) => `${JSON.stringify({ type: 'user', uuid, ...from, message: { content: `Another Claude session sent a message:\n<cross-session-message from="x" from-name="Garden plans">\n${text}\n</cross-session-message>` } })}\n`
