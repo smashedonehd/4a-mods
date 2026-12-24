@@ -1312,7 +1312,7 @@ test('a gone generated plan: a continuation list writes a new one', async () => 
 
 // ---- plans written from the task list
 
-const { djb2, slugOf, planRowSvg } = await import('../hooks/register.mjs?helpers')
+const { djb2, slugOf, planRowSvg, planView, briefTask } = await import('../hooks/register.mjs?helpers')
 const GEN = `${HOME}/.claude/mods-data/plan-keeper/plans/app-${djb2('d:/work/app')}`
 const UP = 'mcp__ccd_turn__update_plan'
 const items = (...texts) => texts.map((content, k) => ({ content, status: k ? 'pending' : 'in_progress' }))
@@ -1523,20 +1523,20 @@ test('a fresh chat\'s first task does not grow a plan picked from an earlier cha
   assert.match(disk.text(old), /- \[ \] Old C\n- \[ \] Old D\n- \[ \] Old E\n$/)
 })
 
-test('a continuation deletes the open steps the list it replaces left out; done ones stay', async () => {
+test('a continuation marks the open steps of the list it replaces that it left out; done ones stay as they are', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })
   await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, ...items('Build it with a proxy', 'Ship')] })
   const path = genPath(disk)
-  // Reworded and dropped: the old open items leave the plan
+  // Reworded and dropped: the old open items stay, marked
   await s.call(UP, { items: [{ content: 'Look around', status: 'completed' }, ...items('Build it with a script', 'Check it')], scope: 'continuation' })
-  assert.match(disk.text(path), /\n\n- \[x\] Look around\n- \[ \] Build it with a script\n- \[ \] Check it\n$/)
-  assert.match(flat(await s.band()), /1\/3/)
+  assert.match(disk.text(path), /\n\n- \[x\] Look around\n- \[ \] \(left out of a newer task list\) Build it with a proxy\n- \[ \] \(left out of a newer task list\) Ship\n- \[ \] Build it with a script\n- \[ \] Check it\n$/)
+  assert.match(flat(await s.band()), /1\/5 tasks \(2 left out\)/)
   // Done in the old list: stays ticked though the new list leaves it out
   await s.call(UP, { advance: true })
   await s.call(UP, { items: items('Check it', 'Report'), scope: 'continuation' })
-  assert.match(disk.text(path), /- \[x\] Look around\n- \[x\] Build it with a script\n- \[ \] Check it\n- \[ \] Report\n$/)
-  // The same list again drops and adds nothing: no write
+  assert.match(disk.text(path), /- \[x\] Look around\n.* Build it with a proxy\n.* Ship\n- \[x\] Build it with a script\n- \[ \] Check it\n- \[ \] Report\n$/)
+  // The same list again marks and adds nothing: no write
   const before = disk.writes.length
   await s.call(UP, { items: items('Check it', 'Report'), scope: 'continuation' })
   assert.equal(disk.writes.length, before)
@@ -1555,17 +1555,18 @@ test('a continuation keeps an item ticked by hand though its open step is left o
   const path = genPath(disk)
   await disk.fs.write(path, disk.text(path).replace('- [ ] Beta', '- [x] Beta'))
   await s.call(UP, { items: items('Alpha', 'Delta'), scope: 'continuation' })
-  assert.match(disk.text(path), /- \[ \] Alpha\n- \[x\] Beta\n- \[ \] Delta\n$/)
+  assert.match(disk.text(path), /- \[ \] Alpha\n- \[x\] Beta\n- \[ \] \(left out of a newer task list\) Gamma\n- \[ \] Delta\n$/)
+  assert.deepEqual(s.state.get('removed')[0].items, ['Gamma'])
 })
 
-test('a continuation keeps the line endings of a CRLF plan when it deletes an item', async () => {
+test('a continuation keeps the line endings of a CRLF plan when it marks an item', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })
   await s.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
   const path = genPath(disk)
   await disk.fs.write(path, disk.text(path).replace(/\n/g, '\r\n'))
   await s.call(UP, { items: items('Alpha', 'Gamma'), scope: 'continuation' })
-  assert.match(disk.text(path), /- \[ \] Alpha\r\n- \[ \] Gamma\r\n$/)
+  assert.match(disk.text(path), /- \[ \] Alpha\r\n- \[ \] \(left out of a newer task list\) Beta\r\n- \[ \] Gamma\r\n$/)
 })
 
 test('a step listed twice is written once; a name taken in the same minute gets a number; a failed write toasts', async () => {
@@ -1885,7 +1886,7 @@ test('a list added to a plan changes neither title, Goal line nor name; an older
   await p.s.prompt('Now also write the documentation for the importer')
   await p.s.call(UP, { intro: 'Docs', items: items('Read the code', 'Write the docs'), scope: 'continuation' })
   assert.deepEqual(p.s.state.get('plan'), { path: p.path, why: 'generated' })
-  assert.match(p.disk.text(p.path), /\n# Importer\n\nGoal: Make the importer survive a broken row\n\n- \[ \] Read the code\n- \[ \] Write the docs\n$/)
+  assert.match(p.disk.text(p.path), /\n# Importer\n\nGoal: Make the importer survive a broken row\n\n- \[ \] Read the code\n- \[ \] \(left out of a newer task list\) Write the fix\n- \[ \] \(left out of a newer task list\) Run the tests\n- \[ \] Write the docs\n$/)
   assert.equal(p.disk.writes.filter((w) => w !== p.path).length, 0)
 
   const old = GEN + '/2026-10-30-1000-read-the-code-s1.md'
@@ -1899,10 +1900,10 @@ test('a list added to a plan changes neither title, Goal line nor name; an older
   assert.match(flat(await s.band()), /▣ Read the code/)
 })
 
-// ---- removals
+// ---- steps left out: what is told, and undo (kept in state as `removed`)
 
 const THREE = () => items('Alpha', 'Beta', 'Verify the fix')
-// A list at 2 of 3 whose next list drops "Verify the fix": 2 of 2
+// A list at 2 of 3 whose next list leaves out "Verify the fix", all it has completed
 async function dropped(opts) {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1', ...opts })
@@ -1916,10 +1917,10 @@ async function dropped(opts) {
 }
 const BACK = /- \[x\] Alpha\n- \[x\] Beta\n- \[ \] Verify the fix\n$/
 
-test('a removal leaves the file clean, is toasted with the undo, and is kept in state with the transcript', async () => {
+test('a step left out is marked in the file, is toasted with the undo, and is kept in state with the transcript', async () => {
   const { disk, s, path } = await dropped()
-  assert.match(disk.text(path), /\n# Fix it\n\n- \[x\] Alpha\n- \[x\] Beta\n$/)
-  assert.match(s.toasts.at(-1), /removed "Verify the fix" from .*\/plan-keeper undo/)
+  assert.match(disk.text(path), /\n# Fix it\n\n- \[x\] Alpha\n- \[x\] Beta\n- \[ \] \(left out of a newer task list\) Verify the fix\n$/)
+  assert.match(s.toasts.at(-1), /marked "Verify the fix" in .*\/plan-keeper undo/)
   assert.deepEqual(s.state.get('removed'), [{ path, items: ['Verify the fix'], said: false }])
   assert.deepEqual(s.sets.findLast((x) => x.key === 'removed').opts, { lasts: 'transcript' })
   // /clear empties what lasts with the transcript: it goes in again, said or not
@@ -1931,7 +1932,7 @@ test('a removal leaves the file clean, is toasted with the undo, and is kept in 
   assert.equal(s.state.get('removed').length, 1)
 })
 
-test('/plan-keeper undo puts the last removal back as open items and forgets it', async () => {
+test('/plan-keeper undo makes what the last list left out ordinary open items again and forgets it', async () => {
   const { disk, s, path } = await dropped()
   assert.match(s.commands[0].description, /\bundo\b/)
   assert.match(s.commands[0].argumentHint, /\bundo\b/)
@@ -1939,10 +1940,10 @@ test('/plan-keeper undo puts the last removal back as open items and forgets it'
   assert.match(disk.text(path), BACK)
   assert.deepEqual(s.state.get('removed'), [])
   assert.match(flat(await s.band()), /2\/3/)
-  assert.match(await s.cmd('undo'), /no removal to undo/)
+  assert.match(await s.cmd('undo'), /nothing to undo/)
   assert.match(disk.text(path), BACK)
 
-  // Two removals: the later one comes back first
+  // Left out twice: the later one loses its mark first
   const d = makeFs({})
   const t = await boot(d, { sid: 's1' })
   await t.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
@@ -1950,7 +1951,7 @@ test('/plan-keeper undo puts the last removal back as open items and forgets it'
   await t.call(UP, { items: items('Alpha', 'Beta'), scope: 'continuation' })
   await t.call(UP, { items: items('Alpha'), scope: 'continuation' })
   await t.cmd('undo')
-  assert.match(d.text(p), /- \[ \] Alpha\n- \[ \] Beta\n$/)
+  assert.match(d.text(p), /- \[ \] Alpha\n- \[ \] Beta\n- \[ \] \(left out of a newer task list\) Gamma\n$/)
   await t.cmd('undo')
   assert.match(d.text(p), /- \[ \] Alpha\n- \[ \] Beta\n- \[ \] Gamma\n$/)
 })
@@ -1997,10 +1998,10 @@ test('undo says it cannot when the plan file is gone', async () => {
   assert.deepEqual(s.state.get('removed'), [])
 })
 
-test('the next closing note names a removal once, with nothing open', async () => {
+test('the next note names a step left out once', async () => {
   const { s, path } = await dropped()
   const note = await s.batch()
-  assert.match(note, /removed from the plan/)
+  assert.match(note, /left these open items out/)
   assert.ok(note.includes(path + ': "Verify the fix"'))
   assert.match(note, /\/plan-keeper undo/)
   assert.equal(s.state.get('removed')[0].said, true)
@@ -2015,8 +2016,8 @@ test('a clear at once after a removal: the start note names it, and no closing n
   assert.ok(note.includes(path + ': "Verify the fix"'))
   assert.match(note, /\/plan-keeper undo/)
   await s.call('TodoWrite', { todos: [{ content: 'Alpha', status: 'completed' }] })
-  assert.equal(await s.batch(), undefined)
-  assert.equal(await s.start('clear'), undefined)
+  assert.doesNotMatch(await s.batch(), /left these open items out/)
+  assert.doesNotMatch(await s.start('clear'), /left these open items out/)
 })
 
 test('a removal the closing note told is told again to the chat after a clear, once', async () => {
@@ -2025,19 +2026,19 @@ test('a removal the closing note told is told again to the chat after a clear, o
   const note = await s.start('clear')
   assert.ok(note.includes(path + ': "Verify the fix"'))
   assert.match(note, /\/plan-keeper undo/)
-  assert.equal(await s.start('clear'), undefined)
+  assert.doesNotMatch(await s.start('clear'), /left these open items out/)
 
   // Undone after the closing note: the fresh chat hears nothing of it
   const u = await dropped()
   await u.s.batch()
   await u.s.cmd('undo')
-  assert.doesNotMatch((await u.s.start('clear')) || '', /removed from the plan/)
+  assert.doesNotMatch((await u.s.start('clear')) || '', /left these open items out/)
 })
 
 test('a later startup does not repeat a removal the closing note told', async () => {
   const { s } = await dropped()
   await s.batch()
-  assert.doesNotMatch((await s.start()) || '', /removed from the plan/)
+  assert.doesNotMatch((await s.start()) || '', /left these open items out/)
 })
 
 test('a reload keeps the removals', async () => {
@@ -2058,7 +2059,7 @@ test('a stored removal that cannot be used is dropped, and breaks no note or und
       await s.cmd(file)
       await s.call('TodoWrite', { todos: [{ content: 'Other', status: 'completed' }] })
       assert.match((await s.batch()) || '', /- \[ \] Ship/, how + ' ' + JSON.stringify(bad))
-      assert.match(await s.cmd('undo'), /no removal to undo/)
+      assert.match(await s.cmd('undo'), /nothing to undo/)
     }
   }
 })
@@ -2094,22 +2095,22 @@ test('a removal rides along with the open items of both notes', async () => {
 test('an undone removal is never said', async () => {
   const { s } = await dropped()
   assert.match(await s.cmd('undo'), /back as open/)
-  assert.doesNotMatch((await s.batch()) || '', /removed from the plan/)
-  assert.doesNotMatch((await s.start('clear')) || '', /removed from the plan/)
+  assert.doesNotMatch((await s.batch()) || '', /left these open items out/)
+  assert.doesNotMatch((await s.start('clear')) || '', /left these open items out/)
 })
 
-test('a removal outlives the finished plan being let go, and undo takes the plan up again', async () => {
+test('a step left out outlives the plan being let go for a new task, and undo takes the plan up again', async () => {
   const { disk, s, path } = await dropped()
-  await s.prompt('and now something quite different, please')
+  await s.call(UP, { items: items('Another job'), scope: 'new_task' })
   assert.equal(s.state.get('plan'), null)
   assert.match(await s.start('clear'), /"Verify the fix"/)
   await s.cmd('undo')
   assert.match(disk.text(path), BACK)
   assert.deepEqual(s.state.get('plan'), { path, why: 'generated' })
 
-  // With no plan left, the closing note still tells it
+  // With no plan left, the next note still tells it
   const c = await dropped()
-  await c.s.prompt('and now something quite different, please')
+  await c.s.call(UP, { items: items('Another job'), scope: 'new_task' })
   assert.match(await c.s.batch(), /"Verify the fix"/)
 
   // Tracking stopped by hand stays stopped
@@ -2136,7 +2137,7 @@ test('removals come back with a resume and go with a switch to another chat', as
   assert.equal(s.state.get('removed').length, 1)
   await s.start('resume') // a switch inside it
   assert.deepEqual(s.state.get('removed'), [])
-  assert.match(await s.cmd('undo'), /no removal/)
+  assert.match(await s.cmd('undo'), /nothing to undo/)
 })
 
 test('an item the plan holds again is not told as removed, to this chat or the one after a clear', async () => {
@@ -2147,15 +2148,15 @@ test('an item the plan holds again is not told as removed, to this chat or the o
   await a.s.call(UP, { done: [1] })
   await a.s.call('mcp__ccd_turn__wrap_up', { recap: 'r' })
   assert.match(a.disk.text(a.path), /- \[x\] Verify the fix/)
-  assert.doesNotMatch((await a.s.batch()) || '', /removed from the plan/)
+  assert.doesNotMatch((await a.s.batch()) || '', /left these open items out/)
   assert.equal(a.s.state.get('removed')[0].said, true)
-  assert.doesNotMatch((await a.s.start('clear')) || '', /removed from the plan/)
+  assert.doesNotMatch((await a.s.start('clear')) || '', /left these open items out/)
 
   // Told, then back and open
   const b = await dropped()
   assert.match(await b.s.batch(), /"Verify the fix"/)
   await relist(b.s)
-  assert.doesNotMatch((await b.s.start('clear')) || '', /removed from the plan/)
+  assert.doesNotMatch((await b.s.start('clear')) || '', /left these open items out/)
   assert.equal(b.s.state.get('removed')[0].cleared, true)
 
   // Of one removal only what is still gone is named
@@ -2192,12 +2193,276 @@ test('the record is held against its own plan, not the active one', async () => 
   await s.call(UP, { items: items('Verify the fix'), scope: 'continuation' })
   await s.call(UP, { items: items('One', 'Two', 'Three'), scope: 'new_task' })
   assert.notEqual(s.state.get('plan').path, path)
-  assert.doesNotMatch((await s.start('clear')) || '', /removed from the plan/)
+  assert.doesNotMatch((await s.start('clear')) || '', /left these open items out/)
 })
 test('a removal whose plan cannot be read is told', async () => {
   const { s, disk } = await dropped()
   disk.fs.read = async () => { throw new Error('gone') }
   assert.match((await s.batch()) || '', /"Verify the fix"/)
+})
+
+// ---- steps a newer list left out stay in the plan, marked
+
+const MARK = '(left out of a newer task list) '
+const cont = (...list) => ({ items: list, scope: 'continuation' })
+// A plan of Alpha, Beta and Gamma, then a list of Alpha alone
+async function shortened(opts) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1', ...opts })
+  await s.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  const path = genPath(disk)
+  await s.call(UP, cont({ content: 'Alpha', status: 'pending' }))
+  return { disk, s, path }
+}
+
+test('a list replaced twice: each step left out keeps one mark, and one that comes back is an ordinary open item again', async () => {
+  const { disk, s, path } = await shortened()
+  assert.match(disk.text(path), /- \[ \] Alpha\n- \[ \] \(left out of a newer task list\) Beta\n- \[ \] \(left out of a newer task list\) Gamma\n$/)
+  await s.call(UP, cont(...items('Delta')))
+  const all = ['Alpha', 'Beta', 'Gamma'].map((x) => `- [ ] ${MARK}${x}\n`).join('')
+  assert.ok(disk.text(path).endsWith(all + '- [ ] Delta\n'), disk.text(path))
+  // Back under the same words, case and the mark itself aside; nothing else is new, and the file is written
+  await s.call(UP, cont(...items('Delta', 'beta', MARK + 'Gamma')))
+  assert.ok(disk.text(path).endsWith(`- [ ] ${MARK}Alpha\n- [ ] Beta\n- [ ] Gamma\n- [ ] Delta\n`), disk.text(path))
+  // The same list again: no write
+  const n = disk.writes.length
+  await s.call(UP, cont(...items('Delta', 'beta', 'Gamma')))
+  assert.equal(disk.writes.length, n)
+})
+
+test('a step left out twice gets one mark, and a mark copied into a list makes no marked item', async () => {
+  const { disk, s, path } = await shortened()
+  await s.call('TodoWrite', { todos: [{ content: 'Beta', status: 'pending' }] })
+  await s.call(UP, cont({ content: 'Alpha', status: 'pending' }))
+  assert.equal(disk.text(path).split(MARK).length, 3)
+  await s.call(UP, cont(...items('Alpha', MARK + 'Delta')))
+  assert.match(disk.text(path), /- \[ \] Delta\n$/)
+  await s.call(UP, { items: items('One', 'Two', MARK + 'Three'), scope: 'new_task' })
+  assert.match(disk.text(s.state.get('plan').path), /- \[ \] One\n- \[ \] Two\n- \[ \] Three\n$/)
+})
+
+test('a step left out that is done after all is ticked and loses its mark', async () => {
+  for (const back of [true, false]) {
+    const { disk, s, path } = await shortened()
+    if (back) await s.call(UP, cont({ content: 'Beta', status: 'completed' }, ...items('Alpha')))
+    else await s.call('TodoWrite', { todos: [{ content: 'Beta', status: 'completed' }] })
+    await s.turnEnd()
+    assert.match(disk.text(path), /- \[x\] Beta\n/)
+    assert.equal(disk.text(path).split('Beta').length, 2)
+  }
+})
+
+test('a mark that stays on an item ticked by hand is not held against it', async () => {
+  const { disk, s, path } = await shortened()
+  await disk.fs.write(path, disk.text(path).replaceAll('- [ ] ' + MARK, '- [x] ' + MARK))
+  const n = disk.writes.length
+  await s.call(UP, cont(...items('Alpha', 'Beta')))
+  assert.equal(disk.writes.length, n, 'not doubled')
+  assert.doesNotMatch(await s.start('clear'), /left out/)
+  assert.equal(planView(disk.text(path)).open, 1)
+})
+
+test('a mark outlives a /clear and a restart: the counts name it, and the step comes back undoubled', async () => {
+  const { disk, s, path } = await shortened()
+  let note = await s.start('clear')
+  assert.match(note, /3 of 3 checkbox items are open, 2 of them left out of a newer task list:\n- \[ \] Alpha\n- \[ \] \(left out of a newer task list\) Beta\n/)
+  // The first list after the clear is short too: nothing is lost by it
+  await s.call(UP, { items: items('Alpha', 'Delta'), scope: 'first_task' })
+  assert.equal(disk.text(path).split(MARK).length, 3)
+
+  // A new process with nothing of the old state but the file
+  const t = await boot(disk, { sid: 's2' })
+  assert.match(await t.cmd(path), /: 4 of 4 items open, 2 of them left out of a newer task list\.$/)
+  note = await t.start('clear')
+  assert.match(note, /4 of 4 checkbox items are open, 2 of them left out of a newer task list:/)
+  assert.match(t.toasts.at(-1), /4 open items in .*, 2 of them left out of a newer task list, listed for Claude/)
+  await t.call(UP, cont(...items('Beta', 'Alpha')))
+  assert.match(disk.text(path), /- \[ \] Beta\n- \[ \] \(left out of a newer task list\) Gamma\n- \[ \] Delta\n$/)
+})
+
+test('all other items done: the plan is not complete, stays active, and band, pane and note say what was left out', async () => {
+  const { disk, s, path } = await dropped()
+  assert.match(disk.text(path), /- \[x\] Alpha\n- \[x\] Beta\n- \[ \] \(left out of a newer task list\) Verify the fix\n$/)
+  const band = flat(await s.band())
+  assert.match(band, /2\/3 tasks \(1 left out\)/)
+  assert.match(band, /task list done, 1 open \(1 left out\)/)
+  assert.doesNotMatch(band, /complete/)
+  const pane = flat(await s.pane())
+  assert.match(pane, /Plan Keeper {2}2\/3 \(1 left out\)/)
+  assert.match(pane, /○ \(left out of a newer task list\) Verify the fix/)
+  const svg = svgOf(await desk(s))
+  assert.match(svg.source, />1 open \(1 left out\)</)
+  assert.match(svg.alt, /2 of 3 tasks done \(1 left out\)/)
+  const note = await s.batch()
+  assert.match(note, /the task list is complete, the plan is not.*1 of 3 checkbox items open, 1 of them left out of a newer task list:/)
+  await s.prompt('and now something quite different, please')
+  assert.equal(s.state.get('plan').path, path)
+})
+
+test('Claude hears of a step left out with the very list that left it out', async () => {
+  const { s, path } = await shortened()
+  const note = await s.batch()
+  assert.match(note, /^Plan Keeper: a newer task list left these open items out\. They stay open in the plan/)
+  assert.ok(note.includes(path + ': "Beta", "Gamma"'))
+  assert.match(note, /If its work is done, tick it/)
+  assert.equal(await s.batch(), undefined)
+})
+
+test('with many items open the count names the few left out; the next item is one that was not', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => 'Step ' + (i + 1))
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { items: items(...names) })
+  await s.call(UP, cont(...items(...names.slice(1))))
+  assert.match(flat(await s.band()), /next: Step 2/)
+  assert.match(await s.start('clear'), /10 of 10 checkbox items are open, 1 of them left out of a newer task list \("Step 1"\):/)
+  assert.match(await denied(s), /10 of 10 checkbox items open, 1 of them left out of a newer task list \("Step 1"\):/)
+  // Offered under "switch plan"
+  const t = await boot(disk, { sid: 's2' })
+  await t.start()
+  await button(await t.pane(), 'switch').props.onPress()
+  assert.match(button(await t.pane(), 'c0').props.label, /\(10 open, 1 left out\)$/)
+})
+
+test('a plan the user wrote gets no mark and loses nothing', async () => {
+  const mine = CWD + '/docs/plans/mine.md'
+  const text = '# Mine\n\n- [ ] Alpha\n- [ ] Beta\n- [ ] Gamma\n'
+  const disk = makeFs({ [mine]: text })
+  const s = await boot(disk, { sid: 's1' })
+  await s.cmd(mine)
+  await s.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  await s.call(UP, cont(...items('Alpha')))
+  assert.equal(disk.text(mine), text)
+  assert.deepEqual(disk.writes, [])
+  assert.doesNotMatch(await s.start('clear'), /left out/)
+})
+
+test('undo with the plan line deleted by hand puts the item back; an item ticked meanwhile stays ticked', async () => {
+  const { disk, s, path } = await shortened()
+  await disk.fs.write(path, disk.text(path).replace(`- [ ] ${MARK}Beta\n`, '').replace('- [ ] ' + MARK, '- [x] '))
+  assert.match(await s.cmd('undo'), /put "Beta" back as open/)
+  assert.match(disk.text(path), /- \[ \] Alpha\n- \[x\] Gamma\n- \[ \] Beta\n$/)
+})
+
+// ---- the goal of a chat that a brief started
+
+const BRIEF_NOTE = /\n\nGoal: \[from the brief that started this chat, not the user's own words\] (.*)\n\n- \[ \]/
+const SENT = 'Make the importer survive a broken row'
+const FRAMED = [
+  'Task (from the session that started this one):',
+  'Background (from the session that started this one):',
+  'The importer reads one file a day.',
+  '',
+  'Task:',
+  'Think, write progress updates and answer in English.',
+  '',
+  SENT + '.',
+  'It dies on line 7.',
+  '',
+  "Shared notes folder for this group of sessions (outside the repo; read siblings' notes there): C:\\notes\\s1",
+].join('\n')
+const PEERED = `Another Claude session sent a message:\n<cross-session-message from="uds:x" from-session="local_1" from-name="parent">\n${SENT}.\n</cross-session-message>\n\nThis came from another Claude session.`
+// The text of the plan the first list gets in a chat that these prompts went to, [text, origin] each
+async function briefed(...prompts) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.start()
+  for (const [text, origin, more] of prompts) await s.fire('prompt.submit', { text, origin: { kind: origin }, ...more }, { text })
+  await s.call(UP, { items: STEPS() })
+  const text = disk.text(genPath(disk))
+  return { s, disk, text, title: text.match(/^# (.*)$/m)[1], goal: text.match(BRIEF_NOTE)?.[1] }
+}
+
+test('the first prompt another session or a terminal start sent gives goal and title, marked as a brief, its frame off', async () => {
+  for (const [text, kind, more] of [
+    [SENT + '.', 'sdk'],
+    [REMINDER + '\n' + FRAMED, 'sdk'],
+    [FRAMED, 'unclassified'],
+    ['Task (from the session that started this one):\n' + SENT + '.', 'sdk'],
+    [PEERED, 'peer', { isMeta: true }],
+    [PEERED, 'peer-send-message'],
+    [SENT + '.\n\nGoal: no change in what it writes.', 'coordinator'],
+    ['Think and answer in English.\n\nGoal: ' + SENT + '.', 'sdk'],
+    ['First read the notes.\n\nTask: ' + SENT + '.\nSteps:\n1. x', 'sdk'],
+    ['Background (from the session that started this one):\nx\n\nTask:\nAnswer in English.\n\n## Goal\n\n' + SENT + '.', 'sdk'],
+  ]) {
+    const b = await briefed([text, kind, more])
+    assert.equal(b.title, 'Brief: ' + SENT + '.', text)
+    assert.ok(b.goal?.startsWith(SENT + '.'), b.text)
+    assert.doesNotMatch(b.text, /Shared notes|Background|cross-session|system-reminder|progress updates/)
+  }
+  // The list's intro still names the plan
+  const s = await boot(makeFs({}), { sid: 's1' })
+  await s.start()
+  await s.prompt(SENT, 'sdk')
+  await s.call(UP, { intro: 'Harden the importer', items: items('One') })
+  assert.match(flat(await s.band()), /Harden the importer/)
+})
+
+test('a brief that is only a word on the language, or names a task in its own words, is kept whole', async () => {
+  assert.equal((await briefed(['Answer in English.', 'sdk'])).title, 'Brief: Answer in English.')
+  assert.equal((await briefed(['Write the README in English. Then ship it.', 'sdk'])).title, 'Brief: Write the README in English. Then ship it.')
+  assert.equal((await briefed(['# ' + SENT, 'sdk'])).title, 'Brief: ' + SENT)
+  assert.equal((await briefed(['Think about the lighting in Blender. Then fix it.', 'sdk'])).title, 'Brief: Think about the lighting in Blender. Then fix it.')
+  assert.equal((await briefed(['/review the importer and the exporter', 'sdk'])).title, 'Task list')
+  // The frame is off a message too long to be read to its end
+  assert.ok(briefTask(PEERED.replace(SENT, SENT + '. ' + 'x '.repeat(20000))).startsWith(SENT))
+  // A long text of broken tags takes no time worth naming
+  const at = Date.now()
+  assert.ok(briefTask('<cross-session-message '.repeat(40000)))
+  assert.ok(Date.now() - at < 2000)
+})
+
+test('a message from another session later in a chat is never the goal, with or without one', async () => {
+  const own = 'Rewrite the exporter so that it streams its rows'
+  const first = await briefed([own, 'composer'], [PEERED, 'peer', { isMeta: true }])
+  assert.equal(first.title, own)
+  assert.doesNotMatch(first.text, /from the brief/)
+  for (const [text, kind] of [['/compact', 'composer'], ['', 'composer'], ['Nightly run', 'scheduled-trigger'], ['Handoff.', 'plugin']]) {
+    assert.equal((await briefed([text, kind], [PEERED, 'peer', { isMeta: true }], [SENT, 'sdk'])).title, 'Task list', kind)
+  }
+  // A second brief does not replace the first
+  assert.equal((await briefed([SENT, 'sdk'], [PEERED.replace(SENT, own), 'peer', { isMeta: true }])).title, 'Brief: ' + SENT)
+  // An engine notice before the first prompt is no prompt, and no brief
+  assert.equal((await briefed(['Idle', 'unclassified', { isMeta: true }], [SENT, 'sdk'])).title, 'Brief: ' + SENT)
+  // A prompt that comes ahead of the start event was the first one all the same
+  const early = await boot(makeFs({}), { sid: 's1' })
+  await early.prompt(own)
+  await early.start()
+  await early.prompt(PEERED, 'peer')
+  assert.equal(early.state.get('goal').text, own)
+  // A chat cleared or resumed was not started by the message
+  for (const source of ['clear', 'resume']) {
+    const disk = makeFs({})
+    const s = await boot(disk, { sid: 's1' })
+    await s.start()
+    await s.start(source)
+    await s.prompt(PEERED, 'peer')
+    await s.call(UP, { items: STEPS() })
+    assert.match(disk.text(genPath(disk)), /\n# Task list\n/, source)
+  }
+})
+
+test("the person's own prompt replaces a brief, a short reply does not; a reload and a /clear keep it marked", async () => {
+  const own = 'Rewrite the exporter so that it streams its rows'
+  const typed = await briefed([SENT, 'sdk'], [own, 'composer'])
+  assert.equal(typed.title, own)
+  assert.match(typed.text, new RegExp('\\nGoal: ' + own + '\\n'))
+  assert.equal((await briefed([SENT, 'sdk'], ['ok, do it', 'composer'])).title, 'Brief: ' + SENT)
+
+  const state = new Map()
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1', state })
+  await s.start()
+  const reloaded = await boot(disk, { sid: 's1', state }) // before the first prompt
+  await reloaded.prompt(SENT, 'sdk')
+  state.clear()
+  await reloaded.start('clear')
+  const again = await boot(disk, { sid: 's1', state })
+  await again.promptFrom('Handoff.', { kind: 'plugin', name: 'cache-keeper' })
+  await again.prompt(PEERED.replace(SENT, own), 'peer')
+  await again.call(UP, { items: STEPS() })
+  assert.equal(disk.text(genPath(disk)).match(BRIEF_NOTE)?.[1], SENT)
 })
 
 // ---- a step that names no single item
@@ -2521,6 +2786,30 @@ test('no denial: a step in progress, a subagent, tracking off, no plan, a plan w
   assert.equal(await denied(f.s), undefined, 'unreadable')
 })
 
+test('the reminder goes by the live task list: a step just finished is not named, and the file stays unticked', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  const path = genPath(disk)
+  await s.call(UP, { done: [1] })
+  const before = disk.text(path)
+  assert.match(await denied(s), /2 of 3 checkbox items open:\n- \[ \] Beta\n- \[ \] Gamma\n/)
+  assert.equal(disk.text(path), before)
+  assert.equal(await denied(s), undefined)
+  // Every step finished: no denial, and the reminder is not spent
+  await s.call(UP, { done: [2, 3] })
+  assert.equal(await denied(s), undefined)
+  await disk.fs.write(path, disk.text(path) + '- [ ] Delta\n')
+  assert.match(await denied(s), /1 of 4 checkbox items open:\n- \[ \] Delta\n/)
+  // An item unticked by hand is open whatever the list says
+  await s.turnEnd()
+  await disk.fs.write(path, disk.text(path).replace('- [x] Alpha', '- [ ] Alpha'))
+  await s.call(UP, { start: 1 })
+  await s.call(UP, { done: [1] })
+  assert.equal(await denied(s), undefined, 'the retry')
+  assert.match(await denied(s), /2 of 4 checkbox items open:\n- \[ \] Alpha\n- \[ \] Delta\n/)
+})
+
 test('a plan put back while tracking is stopped is neither reminded of nor drawn', async () => {
   const s = await boot(small())
   await s.cmd('off')
@@ -2828,7 +3117,7 @@ test('a replan of the same work brings no second start note, a new task does', a
   await s.prompt('Please also cover the empty file, I forgot to say that before')
   for (const scope of ['continuation', undefined, 'first_task']) {
     await s.call(UP, { items: [...FOUR(), { content: 'More for ' + scope, status: 'pending' }], ...(scope && { scope }) })
-    assert.deepEqual(await kinds(s), [], String(scope))
+    assert.ok(!(await kinds(s)).includes('start'), String(scope))
   }
   await s.call(UP, { items: items('One', 'Two', 'Three', 'Four'), scope: 'new_task' })
   assert.deepEqual(await kinds(s), ['start'])
