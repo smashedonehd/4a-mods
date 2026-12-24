@@ -3,6 +3,8 @@ import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
 import { join, read1, register } from './register'
 
+declare function setTimeout(handler: () => void, ms: number): number
+
 const ROOT = '/plugins/context-mode/2.2.24'
 const OWN = ['node', `${ROOT}/hook.mjs`, '--agent', 'claude-code']
 const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/hook.mjs" --agent claude-code'
@@ -90,44 +92,56 @@ test("join: notes add up, and the other side's rewrite wins", () => {
   expect(join({}, { updatedInput: { a: 2 }, updatedToolOutput: 'mine', block: 'mine' })).toEqual({ updatedInput: { a: 2 }, updatedToolOutput: 'mine', block: 'mine' })
 })
 
-// The engine beneath, with context-mode's hooks already taken out: `helper` answers a question put to the held process.
-// The 5 s limit is not tested here: it is counted on Date.now, which a test can neither move nor replace.
-function world(on: On, helper: ((body: any) => object) | Error) {
-  const w = { clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], own: said(2, '', 'own command says no'), tools: 0 }
-  const lines: string[] = []
+const TAKEN = { shape: 'taken-1', value: { root: ROOT, rules: [{ event: 'PreToolUse', matcher: '^(Bash|Read)$' }, { event: 'PostToolUse' }, { event: 'PostToolUseFailure' }] } }
+// The engine beneath, with context-mode's hooks already taken out: `helper` answers a question put to the held process,
+// or says with `w.say` what the reader gets instead: pieces of an answer, the end of the process, an error.
+function world(on: On, helper: ((body: any) => object | void) | Error) {
+  const pieces: (object | Error)[] = []
   let wake = () => {}
-  const TAKEN = { shape: 'taken-1', value: { root: ROOT, rules: [{ event: 'PreToolUse', matcher: '^(Bash|Read)$' }, { event: 'PostToolUse' }] } }
-  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? TAKEN : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
+  const w = {
+    clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], own: said(2, '', 'own command says no'), tools: 0,
+    state: TAKEN as unknown, closed: 0, starting: undefined as Promise<void> | undefined,
+    say(piece: object | Error) { pieces.push(piece); wake() },
+  }
+  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w.state : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
+  on('state.set', (_$, e) => { w.state = e.value; return { value: { isSet: true, version: 2 } } as never })
   on('ui.log', () => ({ value: undefined }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
   on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }) as never)
   on('process.hookEnv', () => ({ value: {} }))
-  on('process.open', (_$, e) => {
+  on('process.open', async (_$, e) => {
     if (helper instanceof Error) throw helper
     w.opened.push([...e.argv])
+    await w.starting
     return { value: {} }
   })
   on('process.send', (_$, e) => {
     const { id, body, session } = JSON.parse(e.text)
-    lines.push(JSON.stringify({ id, ...(helper as (body: any) => object)({ ...JSON.parse(body), session }) }) + '\n')
-    wake()
+    const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id })
+    if (answer) w.say({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
     return { value: undefined }
   })
   on('process.read', async () => {
-    while (lines.length === 0) await new Promise<void>(ok => { wake = ok })
-    return { value: { stream: 'stdout', text: lines.shift() } } as never
+    while (pieces.length === 0) await new Promise<void>(ok => { wake = ok })
+    const piece = pieces.shift()
+    if (piece instanceof Error) throw piece
+    return { value: piece } as never
   })
+  on('process.close', () => { w.closed++; return { value: undefined } })
   on('process.run', (_$, e) => {
     w.ran.push([...e.argv])
+    w.given.push(JSON.parse(e.init?.stdin ?? 'null'))
     return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('tool.call', () => { w.tools++; return { result: {}, text: 'ran' } as never })
   on('classic.PreToolUse', () => ({}))
   on('classic.PostToolUse', () => ({ additionalContext: ['theirs'] }))
+  on('classic.PostToolUseFailure', () => ({ additionalContext: ['theirs'] }))
+  on('classic.SessionStart', () => ({}))
   return w
 }
-const bash = ($: Engine) => $.tool.call({ tool: 'Bash', command: 'ls' }) as Promise<{ isError?: true; text?: string }>
+const bash = ($: Engine, command = 'ls') => $.tool.call({ tool: 'Bash', command }) as Promise<{ isError?: true; text?: string }>
 
 test('the helper of this mod is asked, and its verdict counts', async ($, on) => {
   const asked: any[] = []
@@ -141,7 +155,7 @@ test('the helper of this mod is asked, and its verdict counts', async ($, on) =>
   expect(await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: 'long', tool_use_id: 't1' })).toEqual({ updatedToolOutput: 'short', additionalContext: ['mine', 'theirs'] })
   expect(asked.map(b => [b.hook_event_name, b.tool_name, b.tool_input, b.session])).toEqual([['PreToolUse', 'Bash', { command: 'ls' }, 's1'], ['PostToolUse', 'Bash', { command: 'ls' }, expect.any(String)]])
   expect(w.opened.length, 'one helper for both').toBe(1)
-  expect(w.opened[0]?.[1]).toMatch(/[\\/]hook-lane\/helper\/ctxhost\.mjs$/)
+  expect(w.opened[0]?.[1]).toMatch(/\/helper\/ctxhost\.mjs$/)
   expect(w.opened[0]?.[2]).toBe(`${ROOT}/hook.mjs`)
   expect(w.ran, 'the own command').toEqual([])
   expect(w.tools).toBe(0)
@@ -167,4 +181,58 @@ test("the plugin's own command is asked when the helper cannot start", async ($,
   const w = world(on, new Error('spawn failed'))
   expect((await bash($)).text).toContain('own command says no')
   expect(w.ran).toEqual([OWN])
+  expect(w.given.map(b => [b.hook_event_name, b.tool_name, b.tool_input]), 'and it gets the question').toEqual([['PreToolUse', 'Bash', { command: 'ls' }]])
+})
+
+test('a call that failed is answered too', async ($, on) => {
+  const w = world(on, body => specific({ additionalContext: `mine on ${body.error}` }))
+  expect(await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_use_id: 't1', error: 'Exit code 1' })).toEqual({ additionalContext: ['mine on Exit code 1', 'theirs'] })
+  expect(w.ran).toEqual([])
+})
+
+test('an answer that comes in two pieces is one answer', async ($, on) => {
+  const w = world(on, ({ id }) => {
+    const text = JSON.stringify({ id, ...said(2, '', 'helper says no') }) + '\n'
+    w.say({ stream: 'stdout', text: text.slice(0, 20) })
+    w.say({ stream: 'stdout', text: text.slice(20) })
+  })
+  expect((await bash($)).text).toContain('helper says no')
+  expect(w.ran).toEqual([])
+})
+
+test("the plugin's own command is asked when the helper ends in the middle, and the next call starts a new one", async ($, on) => {
+  let isEnding = true
+  const w = world(on, () => (isEnding ? w.say({ exit: { code: 1, signal: null } }) : said(0, '')))
+  expect((await bash($)).text).toContain('own command says no')
+  isEnding = false
+  expect((await bash($)).text).toBe('ran')
+  expect([w.opened.length, w.ran.length]).toEqual([2, 1])
+})
+
+test('a helper that cannot be read any more is closed, not left behind', async ($, on) => {
+  const w = world(on, () => w.say(new Error('the call that read it was interrupted')))
+  expect((await bash($)).text).toContain('own command says no')
+  expect(w.closed).toBe(1)
+})
+
+test('a question given up while the helper starts is not put to it as well', { timeoutMs: 20_000 }, async ($, on) => {
+  const asked: string[] = []
+  const w = world(on, body => { asked.push(body.tool_input.command); return said(0, '') })
+  let started = () => {}
+  w.starting = new Promise(ok => { started = ok })
+  const first = bash($, 'first')
+  await new Promise<void>(ok => setTimeout(ok, 5_100)) // the limit is counted on Date.now, which a test can neither move nor replace
+  await w.clock.advance(5_000)
+  expect((await first).text).toContain('own command says no')
+  started()
+  expect((await bash($, 'second')).text).toBe('ran')
+  expect(asked).toEqual(['second'])
+})
+
+test('/clear empties the state of the chat; what was taken out is written there again', async ($, on) => {
+  const w = world(on, () => said(0, ''))
+  await bash($)
+  w.state = undefined
+  await $.classic.SessionStart({ source: 'clear' })
+  expect(w.state).toEqual(TAKEN)
 })
