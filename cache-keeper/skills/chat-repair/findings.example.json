@@ -1,0 +1,111 @@
+{
+  "lang": "en",
+  "title": "Recipe site: where the chat left the plan",
+  "search": "A list of the places where a chat did something other than the user asked, each with the user's words, the evidence and the proposed repair. Also known as an audit of a chat.",
+  "wanted": "A small site for family recipes that looks like the old printed cookbook. It has to work on a phone in the kitchen, and every recipe can be printed on one sheet.",
+  "labels": {
+    "wanted": "What you wanted from this chat",
+    "counts": "Counts",
+    "cases": "Where the chat left the plan",
+    "noCases": "Nothing found: everything you asked for is done.",
+    "userSaid": "You,",
+    "did": "What the chat did instead",
+    "why": "Why it went off",
+    "evidence": "Evidence",
+    "repair": "Proposed repair",
+    "questions": "Only you can answer",
+    "folded": "What was right, and what you changed later",
+    "right": "Done as you asked",
+    "replaced": "Replaced by a later wish",
+    "replacedBy": "Later:",
+    "proposed": "Proposed",
+    "repairing": "Being repaired",
+    "repaired": "Repaired and checked",
+    "needsUser": "Needs your word"
+  },
+  "counts": [
+    {
+      "number": 41,
+      "label": "requests that still hold"
+    },
+    {
+      "number": 34,
+      "label": "done as asked"
+    },
+    {
+      "number": 4,
+      "label": "off the plan"
+    },
+    {
+      "number": 3,
+      "label": "cannot tell"
+    }
+  ],
+  "cases": [
+    {
+      "title": "The recipe page does not look like the cookbook",
+      "words": "Make the recipe page like page 12 of the scan, the ingredients in the left column.",
+      "when": "2026-01-05 10:12",
+      "did": "Built a page with the ingredients above the steps, in one column.",
+      "why": "Reference not opened: the scan was never read before or after the change.",
+      "evidence": [
+        "No call in the transcript opens scans/page-12.png.",
+        "The page today: https://example.com/recipes/plum-cake"
+      ],
+      "repair": "Open the scan and the page next to each other at the same width, move the ingredients to the left column, compare again.",
+      "state": "proposed"
+    },
+    {
+      "title": "Printing gives two sheets",
+      "words": "One recipe, one sheet of paper. Always.",
+      "when": "2026-01-05 14:40",
+      "did": "Said that printing works. The long recipes take two sheets.",
+      "why": "Claimed but not checked: only the shortest recipe was printed.",
+      "evidence": [
+        "Print preview of the three longest recipes: 2, 2 and 3 sheets."
+      ],
+      "repair": "Set the print size by the length of the recipe and check the preview of all 34.",
+      "state": "repairing"
+    },
+    {
+      "title": "The search does not find words without accents",
+      "words": "I type without accents in the kitchen, it has to find it anyway.",
+      "when": "2026-01-06 08:03",
+      "did": "Search compares the exact letters.",
+      "why": "Forgotten after a handoff: the next handoff does not mention it.",
+      "evidence": [
+        "Search for \"creme\" shows nothing, \"crème\" shows two recipes."
+      ],
+      "repair": "Compare both sides without accents.",
+      "state": "repaired"
+    },
+    {
+      "title": "The dark colours are back",
+      "words": "No dark background, my mother cannot read it.",
+      "when": "2026-01-07 19:20",
+      "did": "A later change of the colours brought the dark background back on phones.",
+      "why": "Against a later wish: the change followed an older note.",
+      "evidence": [
+        "Commit 1a2b3c4 of 2026-01-08."
+      ],
+      "repair": "Take the dark background out again, or keep it as a choice.",
+      "state": "needsUser"
+    }
+  ],
+  "questions": [
+    {
+      "question": "Should the dark background go for good, or may a reader switch it on?",
+      "why": "You turned it down on 7 January, but asked for \"something for the evening\" on a call on 9 January. The call is not confirmed."
+    }
+  ],
+  "right": [
+    "All 34 recipes from the book are on the site.",
+    "The address and the title you chose."
+  ],
+  "replaced": [
+    {
+      "words": "Put a photo on every recipe. (2026-01-05 10:30)",
+      "by": "No photos, drawings only. (2026-01-06 09:15)"
+    }
+  ]
+}
