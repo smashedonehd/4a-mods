@@ -300,8 +300,10 @@ const LIST_TOOL = 'mcp__ccd_turn__update_plan' // the desktop app's task list
 const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
 
 // The chat's task list as its calls left it: { open, done }, the texts of its
-// steps, one in progress marked. Reads the calls as Plan Keeper does (applyPlanUpdate
-// and record in plan-keeper/hooks/register.mjs), since the chat may run without it.
+// steps, one in progress marked, and last, the app's last step when only it runs:
+// the app checks that one off at a turn's normal end, which no call tells. Reads the
+// calls as Plan Keeper does (applyPlanUpdate, record and lastRunning in
+// plan-keeper/hooks/register.mjs), since the chat may run without it.
 export function openTasks(messages) {
   let list = []
   const move = (from, to) => {
@@ -310,10 +312,10 @@ export function openTasks(messages) {
     return x
   }
   for (const u of (messages || []).flatMap((m) => (m && m.toolUses) || [])) {
-    if (u.isError) continue
+    if (!u || u.isError) continue
     const e = u.input || {}
     const whole = u.tool === 'TodoWrite' ? e.todos : u.tool === LIST_TOOL ? e.items : null
-    if (Array.isArray(whole)) list = whole.map((x) => ({ text: String((x && x.content) || ''), status: String((x && x.status) || 'pending') }))
+    if (Array.isArray(whole)) list = whole.map((x) => ({ text: String((x && x.content) || ''), status: String((x && x.status) || 'pending'), app: u.tool === LIST_TOOL }))
     if (u.tool === LIST_TOOL) {
       for (const n of [].concat(e.done || [])) if (list[n - 1]) list[n - 1].status = 'completed'
       if (e.advance) {
@@ -324,7 +326,7 @@ export function openTasks(messages) {
       if (list[e.start - 1]) list[e.start - 1].status = 'in_progress'
     } else if (u.tool === WRAP_TOOL) {
       // The app checks the running step off, unless the turn stops on a question
-      if (!e.blocked && !e.ask) move('in_progress', 'completed')
+      if (!e.blocked && !e.ask) while (move('in_progress', 'completed'));
     } else if (u.tool === 'TaskCreate') {
       const id = (u.result && u.result.task && u.result.task.id) || (/#(\w+)/.exec(u.text || '') || [])[1]
       list.push({ id: String(id || ''), text: String(e.subject || ''), status: 'pending' })
@@ -335,8 +337,10 @@ export function openTasks(messages) {
       if (e.status) x.status = e.status
     }
   }
-  const texts = (test) => list.filter((t) => t.text && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
-  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed') }
+  const running = list.filter((t) => t.status === 'in_progress')
+  const last = running.length === 1 && running[0].app && !list.slice(list.indexOf(running[0])).some((t) => t.status === 'pending') ? running[0] : null
+  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(last.text, 300) : '' }
 }
 
 // Anything shaped like a secret, cut out: { text, count }
@@ -500,13 +504,17 @@ export function openItems(rows) {
 
 // Where a chat started, from userRows() and the messages: { handoff } the section
 // of the handoff it started from, { brief } its first prompt when another session or
-// a schedule sent it, {} when the user typed it or it is not known
+// a schedule sent it, {} when the user typed it or it is not known: past MESSAGES_MAX
+// the first message given is not the chat's first
+const MESSAGES_MAX = 4096 // the most $.session.messages() gives
+const CLEARED = /^<(?:local-command|command-(?:name|message)>\/?clear<)/
 const BRIEF = /^(?:(?:Background|Task) \(from the session that started this one\)|Another Claude session sent|<(?:cross-session|scheduled-task)\b)/
 function chatStart(rows, messages) {
   const sent = rows.map((r) => bareText(r.text)).find(isHandoff)
   const handoff = sent ? sectionOf(sent, 'Where it started').trim() : ''
   if (sent) return { handoff }
-  const first = messageRows(messages).map((r) => bareText(r.text).trim()).find((t) => t && !/^<(?:command-|local-command)/.test(t)) || ''
+  if ((messages || []).length >= MESSAGES_MAX) return {}
+  const first = (messageRows(messages).map((r) => bareText(r.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
   if (!BRIEF.test(first)) return {}
   return { brief: first.length > WORDS_MAX ? first.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
 }
@@ -645,16 +653,20 @@ ${forkPrompt(g)}`
 
 // The draft's open list: what code can know, each part under where it comes from.
 // The lead lines are no list items, so openItems() does not read them as open work.
+const TASKS_MAX = 40
 function draftOpen(g, hasWords) {
   const plan = g.facts.plan
   const tasks = openTasks(g.rawMessages)
   // A step as planFacts() writes it
   const rowOf = (t) => '- [ ] ' + clip(t.replace(/ \(in progress\)$/, ''), 120)
   const done = tasks.done.map(rowOf)
-  const fresh = tasks.open.filter((t) => !(plan && plan.rows.includes(rowOf(t))))
+  const isPlanned = (t) => !!plan && plan.rows.includes(rowOf(t))
+  const fresh = tasks.open.filter((t) => !isPlanned(t))
+  const more = fresh.splice(TASKS_MAX).length
   const parts = [
     plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r) => r + (done.includes(r) ? " (done in this chat's task list)" : ''))],
-    fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t)],
+    fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t), ...(more ? [`- and ${more} more`] : [])],
+    tasks.last && !isPlanned(tasks.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, so it may be done:", '- ' + tasks.last],
     g.openItems && g.openItems.length && ['Open when this chat started, says the handoff before it. Not checked since, some may be done:', ...g.openItems.map((t) => '- ' + t)],
   ].filter(Boolean)
   return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')
@@ -770,6 +782,7 @@ export function parseTranscript(jsonl) {
         toolUses.push(u)
       } else if (b.type === 'tool_result' && byId.has(b.tool_use_id)) {
         const c = b.content
+        if (b.is_error) byId.get(b.tool_use_id).isError = true
         byId.get(b.tool_use_id).text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && x.text) || '').join('\n') : ''
       }
     }

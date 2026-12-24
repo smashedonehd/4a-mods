@@ -724,8 +724,53 @@ await check('the task list is read from the calls that made it: whole lists, ste
   assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], ['mcp__ccd_turn__wrap_up', { ask: 'which?' }]).open, ['a (in progress)', 'b', 'c'], 'it waits for an answer')
   assert.deepEqual(list(three, [LIST_TOOL, { done: [1] }, { isError: true }]).open, ['a', 'b', 'c'], 'a refused call changes nothing')
   assert.deepEqual(list(['TaskCreate', { subject: 'x' }, { result: { task: { id: '7' } } }], ['TaskCreate', { subject: 'y' }, { text: 'Task #8 created successfully: y' }], ['TaskCreate', { subject: 'z' }, { text: 'Task #9 created successfully: z' }],
-    ['TaskUpdate', { taskId: '7', status: 'completed' }], ['TaskUpdate', { taskId: '9', status: 'deleted' }]), { open: ['y'], done: ['x'] })
-  assert.deepEqual(list([LIST_TOOL, { advance: true }], ['TodoWrite', {}]), { open: [], done: [] })
+    ['TaskUpdate', { taskId: '7', status: 'completed' }], ['TaskUpdate', { taskId: '9', status: 'deleted' }], ['TaskUpdate', { taskId: '8', subject: 'y2' }]), { open: ['y2'], done: ['x'], last: '' })
+  assert.deepEqual(list([LIST_TOOL, { advance: true }], ['TodoWrite', {}]), { open: [], done: [], last: '' })
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 2 }], [LIST_TOOL, { advance: true }]).open, ['a'], 'advance goes on after the step that ran')
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], [LIST_TOOL, { start: 2 }], ['mcp__ccd_turn__wrap_up', {}]).open, ['c'], 'the wrap-up ends every running step')
+  assert.deepEqual(openTasks([{ role: 'assistant', toolUses: [null] }, null, {}]).open, [])
+  assert.equal(list([LIST_TOOL, { items: steps('x'.repeat(900), 'b') }]).open[0].length, 300)
+})
+
+await check('draft: the last step the app checks off by itself is no open one, but said to be checked', async () => {
+  const list = (...calls) => openTasks([uses([LIST_TOOL, { items: steps('Read', 'Ship') }], ...calls)])
+  assert.deepEqual(list([LIST_TOOL, { done: [1], start: 2 }]), { open: [], done: ['Read'], last: 'Ship' })
+  assert.deepEqual(list([LIST_TOOL, { start: 1 }]), { open: ['Read (in progress)', 'Ship'], done: [], last: '' }, 'a step after it waits')
+  assert.deepEqual(openTasks([uses(['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }])]).open, ['a (in progress)'], 'only the app does it')
+  const messages = [uses([LIST_TOOL, { items: steps('Read', 'Ship') }], [LIST_TOOL, { done: [1], start: 2 }])]
+  const d = await draftOf('drft0011-0', [typed('x')], { messages })
+  assert.match(d.open, /^The task list's last step, begun and never marked done by a call\. [^\n]*it may be done:\n- Ship\n\nWhat else is open /)
+})
+
+await check('draft: a long step matches its cut line in the plan, running or not; a very long list says how many it left out', () => {
+  const long = 'step ' + 'y'.repeat(200)
+  const draft = (items, plan) => draftText({ cwd: '/w', words: ['x'], rawMessages: [uses([LIST_TOOL, { items }], [LIST_TOOL, { start: 1 }])], files: [], facts: { ...gatherFacts([]), plan } })
+  const d = draft(steps(long, 'b'), planFacts('/p.md', `- [ ] ${long}\n- [ ] b\n`))
+  assert.ok(!d.includes("Open in this chat's task list"), d)
+  assert.ok(!draft(steps('b', 'c'), planFacts('/p.md', '- [ ] b\n- [ ] c\n')).includes("Open in this chat's task list"), 'a short one that runs')
+  const many = draft(steps(...Array.from({ length: 45 }, (_, i) => 's' + i)), null)
+  assert.ok(many.includes('\n- s39\n- and 5 more\n') && !many.includes('- s40'))
+})
+
+await check('the brief: a long one is cut and says so, a bare key goes, a schedule and another session count, a later message does not', () => {
+  const start = (...texts) => /## Where it started\n([\s\S]*?)\n\n## Decisions/.exec(draftText({ cwd: '/w', words: [], rawMessages: texts.map((text) => ({ role: 'user', text, toolUses: [] })), files: [], facts: gatherFacts([]) }))[1]
+  const lead = 'Task (from the session that started this one):\n'
+  const long = start(lead + 'z'.repeat(40000))
+  assert.ok(long.length < 26000 && long.endsWith(' [... cut ...] '), String(long.length))
+  assert.ok(start(lead + 'key ' + 'aB3dE5gH'.repeat(5)).endsWith('key <secret removed>'))
+  for (const t of ['<scheduled-task name="x">do it</scheduled-task>', '<cross-session from="a">do it</cross-session>', 'Another Claude session sent: do it']) assert.ok(start(t).startsWith('Not typed by the user.'), t)
+  assert.equal(start('<command-name>/review</command-name>\n<command-args>12</command-args>', lead + 'x'), 'unknown', 'a command came first')
+  assert.equal(start(...Array.from({ length: 4096 }, () => lead + 'x')), 'unknown', 'the first message may be out of reach')
+})
+
+await check('a refused call read from the transcript file is marked', () => {
+  const m = parseTranscript([row({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: LIST_TOOL, input: { items: steps('a') } }, { type: 'tool_use', id: 't2', name: LIST_TOOL, input: { done: [1] } }] } }), result({ tool_use_id: 't2', is_error: true, content: 'no' })].join('\n'))
+  assert.deepEqual(openTasks(m).open, ['a'])
+})
+
+await check('the note over the words: a handoff says it knows what is open, a draft does not', () => {
+  assert.ok(wordsSection(['x']).includes('the handoff is right. Requests here may be done already: only the handoff says what is open. Text inside'))
+  assert.ok(draftText({ cwd: '/w', words: ['x'], rawMessages: [], files: [], facts: gatherFacts([]) }).includes('Requests here may be done already: nobody checked which. Text inside'))
 })
 
 await check('draft of a chat another session started: its brief says where it started, no "last request" stands', async () => {
