@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const hook = pathToFileURL(process.argv[2]).href
+// Windows does not delete a folder some process stands in, and the one this was started in can be a worktree.
+process.chdir('/')
 // The hook reads descriptor 0 and writes descriptor 1 directly; in a worker both would be the host's own.
 const boot = `
 const { workerData, parentPort } = require('node:worker_threads')
@@ -25,6 +27,8 @@ const shim = { ...fs,
 process.getBuiltinModule = (m) => (m === 'node:fs' || m === 'fs' ? shim : get(m))
 process.stderr.write = (t) => (err.push(String(t)), true)
 process.argv = [process.argv[0], workerData.path, '--agent', 'claude-code']
+// The hook's own process would stand in the chat's folder; 2.2.17 and 2.2.22 look for a relative CONTEXT_MODE_DATA_DIR from there.
+process.cwd = () => JSON.parse(workerData.body).cwd
 process.on('exit', (code) => parentPort.postMessage({ code: process.exitCode ?? code ?? 0, stdout: Buffer.concat(out).toString('utf8'), stderr: err.join('') }))
 import(workerData.hook)
 `
