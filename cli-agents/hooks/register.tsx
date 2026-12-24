@@ -78,6 +78,8 @@ const QUIET: Record<Subject, string> = { cabin: '#2f3d2a', van: '#40372a', sheet
 const MINE = '#5b3fc4'
 // The made steps and the dots of a worker at work
 const GLOW: Record<Subject, string> = { cabin: '#22d36e', van: '#ff8a1c', sheet: '#2b86ff', terminal: '#ff4fa8' }
+// The frame of a chosen icon: over 3:1 on a white and on a dark pane and beside every TINT
+const CHOSEN = GLOW.sheet
 // Grounds for texts that follow the theme, as Markdown's always do: seen on a light and a dark pane.
 // A border is drawn over the ground, so theirs is clear.
 const NEUTRAL = '#8080801f'
@@ -508,7 +510,7 @@ export const register: Register = on => {
       const to = { ...look, ...part }
       return (
         <Button key={key} plain label={isNow ? `✓ ${name}` : name} onPress={() => pickLook($, shown.project, part)}>
-          <Box {...ground(to)} flexDirection="column" alignItems="center" borderColor={isNow ? INK : TINT[to.subject]}>
+          <Box {...ground(to)} flexDirection="column" alignItems="center" borderColor={isNow ? CHOSEN : TINT[to.subject]}>
             {Svg && <Svg source={iconSvg({ ...to, state: 'run', from: 0.6, to: 0.6 })} alt="" width={56} height={56} />}
             <Text {...soft} weight={isNow ? 'semibold' : 'regular'}>
               {isNow ? `✓ ${name}` : name}
@@ -597,10 +599,13 @@ export const register: Register = on => {
           {errors > 0 && <Text color="error"> · {s.errors(errors)}</Text>}
         </Button>,
         isUnfolded && (
-          <Box {...bubble(NEUTRAL, CLEAR)}>
+          // In a row a long word of an error, a Text in the Text, would run out of the box on the desktop
+          <Box {...bubble(NEUTRAL, CLEAR)} flexDirection="column">
             <Text mono size="footnote" wrap="wrap">
               {lines.map((l, i) => {
-                const line = `${i ? '\n' : ''}${l.text}`
+                // The desktop would also wrap a long word below the ordinary spaces before it and leave their row empty.
+                // A line of spaces alone, or a word after more than a narrow pane's row of them, would wrap into more rows. A script keeps its own: copied with other spaces, it may not run
+                const line = `${i ? '\n' : ''}${Svg && l.text.startsWith('  ⎿ ') ? l.text.replace(/^ {1,36}(⎿ +)?(?=\S)/gm, indent => indent.replaceAll(' ', '\u00a0')) : l.text}`
                 return l.isError ? <Text color="error">{line}</Text> : line
               })}
             </Text>

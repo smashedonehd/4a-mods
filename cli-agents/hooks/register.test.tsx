@@ -124,6 +124,9 @@ const write = async (ui: Drawing, clock: { advance: (ms: number) => Promise<void
   await clock.advance(0)
 }
 
+type Node = { type?: string; props?: Record<string, unknown>; children?: Node[] }
+const holds = (n: Node, what: (c: Node) => boolean) => (n.children ?? []).some(what)
+
 // Opens the pane and presses the worker's card, as the person does
 const openWorker = async ($: Engine): Promise<void> => {
   await $.command.run({ command: 'cli-agents', args: '' } as never)
@@ -474,6 +477,17 @@ test('pane: the heading counts the workers by state; running first, then quiet, 
   expect((await ui.findAll({ type: 'Text' }))[0]?.text).toMatch(/^1 (má hotovo|done)$/)
 })
 
+// WCAG's contrast of two #rrggbb colours
+const contrast = (a: string, b: string): number => {
+  const [low, high] = [a, b]
+    .map(color => {
+      const [red, green, blue] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * red! + 0.7152 * green! + 0.0722 * blue! + 0.05
+    })
+    .sort((x, y) => x - y)
+  return high! / low!
+}
+
 test('swap: a pick changes every worker of the project at once, and a new session still has it', async ($, on) => {
   const { clock, state, calls, others, store } = world(on, [cli('bus'), cli('twin'), cli(W)], begun('/work/acorn-shop'), undefined, { 'look/night-bus': { style: 'neon', subject: 'van' } })
   others.set('twin', begun('C:\\work\\acorn-shop\\.claude\\worktrees\\new-door'))
@@ -514,6 +528,20 @@ test('swap: a pick changes every worker of the project at once, and a new sessio
   await $.command.run({ command: 'cli-agents', args: '' } as never)
   const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await icons(again)).toEqual({ ...list, 'w-bus': iconSvg({ style: 'orbs', subject: 'terminal', ...share }) })
+})
+
+test('swap: the frame of the chosen icons is seen on a light and a dark pane and beside every ground', async ($, on) => {
+  const { clock } = world(on, [cli(W)], begun('/work/acorn-shop'))
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'swap' })
+  await ui.redraw()
+  const choices = ((await ui.findAll({ type: 'Box' })) as Node[]).filter(b => holds(b, c => c.type === 'Svg' && c.props?.width === 56)).map(b => [String(b.props?.borderColor), String(b.props?.backgroundColor)] as const)
+  const frames = choices.filter(([edge, ground]) => edge !== ground).map(([edge]) => edge)
+  expect([choices.length, frames.length]).toEqual([STYLE_IDS.length + SUBJECTS.length, 2])
+  // The desktop's two panes; the subjects to pick from have all the grounds
+  const beside = ['#ffffff', '#1f1f1f', ...choices.map(([, ground]) => ground)]
+  for (const frame of frames) for (const c of beside) expect(contrast(frame, c), `${frame} on ${c}`).toBeGreaterThan(3)
 })
 
 test('swap: two picks pressed at once are both kept', async ($, on) => {
@@ -734,7 +762,7 @@ const openChat = async ($: Engine, clock: { advance: (ms: number) => Promise<voi
 }
 
 test('chat: the calls between two messages are one line, which opens and shuts by its first call', async ($, on) => {
-  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: '\x1b[32mprimed\x1b[0m' }, { text: 'no brush', isError: true }]) + line('Primed.'))
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: `\x1b[32m  primed\x1b[0m\n  twice\n   \nthrice\n${' '.repeat(40)}far` }, { text: 'no brush', isError: true }]) + line('Primed.'))
   await openChat($, clock)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -748,8 +776,14 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     await ui.redraw()
     expect((await fold()).text, 'still open as the chat grows').toBe('▾ 2 commands · 1 error')
     const block = (await ui.findAll({ type: 'Text' })).find(t => t.props.mono)
-    expect(block?.text).toBe('Bash: step p0\n  ⎿ primed\nBash: step p1\n  ⎿ no brush')
-    expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'error').map(t => t.text)).toEqual([' · 1 error', '\n  ⎿ no brush'])
+    // The desktop would put a long word below ordinary spaces and leave their row empty; a line of spaces alone keeps them, and so does a deep indent
+    const own = (text: string) => (surface === 'desktop' ? text.replaceAll(' ', '\u00a0') : text)
+    const mark = own('  ⎿ ')
+    expect(block?.text, surface).toBe(`Bash: step p0\n${mark}${own('  ')}primed\n${own('      ')}twice\n       \n${own('    ')}thrice\n${' '.repeat(44)}far\nBash: step p1\n${mark}no brush`)
+    expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'error').map(t => t.text)).toEqual([' · 1 error', `\n${mark}no brush`])
+    // In a row the desktop lets a long word of the error run out of the box
+    const around = ((await ui.findAll({ type: 'Box' })) as Node[]).filter(b => holds(b, c => c.props?.mono === true))
+    expect(around.map(b => b.props?.flexDirection)).toEqual(['column'])
     await ui.press({ key: 'fold-p0' })
     await ui.redraw()
     expect(await ui.find({ text: /primed/ })).toBeUndefined()
@@ -761,6 +795,17 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     expect((await fold()).text).toBe('▸ 2 commands · 1 error')
     await ui.unmount()
   }
+})
+
+test('chat: on the desktop scripts and commands keep their own spaces, so that they run when copied', async ($, on) => {
+  const code = 'if (isDry) {\n  paint()\n}'
+  const { clock } = world(on, [run], `${asked('Paint the shed.')}${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's0', name: 'REPL', input: { code } }, { type: 'tool_use', id: 's1', name: 'Bash', input: { command: code } }] } })}\n${line('Primed.')}`)
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-s0' })
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe(`${code}\nBash: ${code}`)
+  await ui.unmount()
 })
 
 test('chat: a long message shows three lines until it is opened; the brief says whose it is', async ($, on) => {
@@ -875,8 +920,6 @@ test('chat: rows an older version kept draw, and a narrow pane has no icon colum
 test('chat: a one-line answer narrows with the pane, the small icon stands at its top, the button beside the title keeps its line', async ($, on) => {
   const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + line('Two.\nLines.') + line('Fixed `/work/acorn-shop/src/shed/walls/paint.test.ts`.'))
   await openChat($, clock)
-  type Node = { type?: string; props?: Record<string, unknown>; children?: Node[] }
-  const holds = (n: Node, what: (c: Node) => boolean) => (n.children ?? []).some(what)
   const isAnswer = (n: Node) => holds(n, c => c.type === 'Markdown')
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -992,7 +1035,7 @@ test('chat: long results of a folded line take nothing from one that is opened',
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'fold-old0' })
   await ui.redraw()
-  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe('Bash: step old0\n  ⎿ first\n    second')
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe('Bash: step old0\n\u00a0\u00a0⎿\u00a0first\n\u00a0\u00a0\u00a0\u00a0second')
 })
 
 test('chat: the lines of a script take nothing from what is kept for the indents of results', async ($, on) => {
