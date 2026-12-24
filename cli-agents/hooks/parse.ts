@@ -144,12 +144,19 @@ const resultText = (content: unknown): string =>
 // Poll's result or in an entry of its own, and what it prints once it has ended in more of them
 const OUTPUT = /<event nonce="[^"]*" kind="repl-eval"[^>]* eval="(\d+)"[^>]*>([\s\S]*?)<\/event>/g
 // The app escapes what the script gave, so every tag left in it is the app's own
-const outputOf = (marked: string): string =>
+const unmarked = (marked: string): string =>
   marked.replace(/<tools-used-before-summary>[^<]*<\/[^>]*>|<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
+// Shortened as any result. An error comes after all the script printed, so half the room is kept for it
+const outputOf = (marked: string): string => {
+  const [printed = '', error = ''] = marked.split(/(?=<error>)/).map(unmarked)
+  if (!printed || !error) return clip(printed || error, RESULT_MAX)
+  const end = clip(error, Math.max(RESULT_MAX / 2, RESULT_MAX - printed.length - 3))
+  return `${clip(printed, RESULT_MAX - end.length - 1)}\n${end}`
+}
 const outputRows = (text: string, at: string | undefined, evals: Map<string, string>): Row[] =>
   [...text.matchAll(OUTPUT)].flatMap(([event, n = '', marked = '']) => {
     const output = outputOf(marked)
-    return output ? [{ kind: 'result', id: evals.get(n), at, text: clip(output, RESULT_MAX), isError: /^[^>]* status="lost"|<error>/.test(event) }] : []
+    return output ? [{ kind: 'result', id: evals.get(n), at, text: output, isError: /^[^>]* status="lost"|<error>/.test(event) }] : []
   })
 
 // `skip` holds the ids of tool calls whose results stay out (NOISE), `evals` the call of each script's
@@ -182,10 +189,10 @@ export const parseEntry = (entry: Entry, skip: Set<string>, evals = new Map<stri
       const id = b.tool_use_id ?? ''
       const raw = resultText(b.content).trim()
       const [, number] = /^\(dispatched #(\d+)\)$/.exec(raw) ?? []
-      const text = raw.startsWith('<repl-output') ? outputOf(raw) : raw
+      const text = raw.startsWith('<repl-output') ? outputOf(raw) : clip(raw, RESULT_MAX)
       if (number) evals.set(number, id)
       else if (skip.has(id)) rows.push(...outputRows(raw, entry.timestamp, evals))
-      else if (text) rows.push({ kind: 'result', id: b.tool_use_id, at: entry.timestamp, text: clip(text, RESULT_MAX), isError: b.is_error === true })
+      else if (text) rows.push({ kind: 'result', id: b.tool_use_id, at: entry.timestamp, text, isError: b.is_error === true })
     }
   }
   // Nothing but pictures: a prompt without a text

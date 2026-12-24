@@ -30,6 +30,9 @@ test('chat: what a script prints once it has ended is added to its result', () =
   expect(shape(rows)).toEqual(['brief:Paint the shed.', 'c1(Bash: c1>out c1\nmore)', 'a*', 'c2(Bash: c2>-)'])
   const [, work] = chatOf(rows)
   expect(work?.kind === 'work' && work.calls[0]?.result?.isError).toBe(true)
+  // It stays an error whichever of them was one
+  const [, first] = chatOf([brief, call('c1'), result('c1', true), result('c1')])
+  expect(first?.kind === 'work' && first.calls[0]?.result?.isError).toBe(true)
   // The rows are drawn again and again, so they stay as they are
   expect(rows[2]?.text).toBe('out c1')
 })

@@ -87,6 +87,20 @@ test('parse: a script that failed shows its error once, and one that never ended
   expect(reads([answer('r1', '(dispatched #1)'), delivered(event(1, '<result>&lt;error&gt; status="lost"</result>'))])).toEqual([[['r1', '<error> status="lost"', false]]])
 })
 
+test("parse: a failed script's error is seen after however much it printed, in the room of one result", () => {
+  const log = (n: number) => `<log>${'x'.repeat(n)}</log>`
+  const text = (printed: number, error: number) => reads([answer('r1', '(dispatched #1)'), delivered(event(1, `${log(printed)}\n<error>Error: ${'y'.repeat(error - 7)}</error>`))])[0]?.[0]?.[1] as string
+  for (const [printed, error] of [[5000, 20], [5000, 5000], [500, 200], [20, 5000]] as const) {
+    const [out = '', end = ''] = text(printed, error).split('\n')
+    expect([out.length + end.length + 1 <= 602, end.startsWith('Error: y'), end.length >= Math.min(error, 300)], `${printed} and ${error}`).toEqual([true, true, true])
+  }
+  // Neither is cut where both fit, and what fits stays whole beside a longer one
+  expect(text(300, 299)).toBe(`${'x'.repeat(300)}\nError: ${'y'.repeat(292)}`)
+  expect(text(20, 5000).split('\n')[0]).toBe('x'.repeat(20))
+  // The same where the call itself is answered with it
+  expect(reads([answer('r1', `<repl-output>\n${log(5000)}\n<error>Error: z</error>\n</repl-output>`, true)])[0]?.[0]?.[1]).toMatch(/^x+ …\nError: z$/)
+})
+
 test('parse: a resumed session counts its scripts anew, and an event quoted elsewhere is none', () => {
   expect(reads([answer('r1', '(dispatched #1)'), delivered(event(1, '<result>old</result>')), answer('r9', '(dispatched #1)'), delivered(event(1, '<result>new</result>'))])[0]).toEqual([['r1', 'old', false], ['r9', 'new', false]])
   expect(reads([answer('b1', event(1, '<result>x</result>'))])[0]?.length, 'the output of a command that has one in it').toBe(1)
