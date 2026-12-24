@@ -1,17 +1,31 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { IconState, Look, PlanStep, Row, Subject, Worker, WorkerStatus } from '../types'
-import { iconSvg, STYLE_IDS, SUBJECTS } from './icons'
-import { clip, cwdOf, parseChunk, projectOf } from './parse'
+import { chatOf, isLongerThan, timeOf } from './chat'
+import type { Item } from './chat'
+import { CALM, iconSvg, STYLE_IDS, SUBJECTS } from './icons'
+import { clip, cwdOf, parseChunk, projectOf, TEXT_MAX } from './parse'
 import { langOf, WORDS } from './words'
 
 const PANE = 'cli-agents'
 // The engine draws the first 100,000 characters of a pane's texts; the brief and the newest
 // rows are kept within this, which also stays under the state limit even fully JSON-escaped.
 const DRAW_MAX = 80_000
-// And at most this many rows: a row is up to 3 nodes, a pane at most 20,000.
+// What the opened folds may add to that together: an indent of 4 before each further line of a result
+const INDENTS_MAX = 12_000
+// And at most this many rows
 const ROWS_MAX = 2_000
+// The desktop app does not draw a tree that is too large and keeps the old drawing. Its code names
+// 262,144 characters; what it counts was not tried in the running app, so here everything counts:
+// the JSON of the whole tree, svgs too (an icon has 6,000 to 16,500), with room for the engine's own.
+const TREE_MAX = 230_000
+// So only this many answers have the icon, the newest ones: with one at each, a long chat did not fit
+const FACES = 4
+// How many messages and pieces of work are drawn at first, and more with each press for older ones
+const PAGE = 40
+// How many messages sent from the pane are kept, to know them in the transcripts
+const MINE_MAX = 50
 // The most one tick reads of a transcript; a larger backlog comes over the next ticks.
 // its base64 answer is exactly 4 MiB, the most fs.read answers
 const READ_MAX = 3 << 20
@@ -25,6 +39,9 @@ const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
 const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
 const plan = atom({ plugin: 'cli-agents', key: 'plan' } as const, [])
 const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
+const mine = atom({ plugin: 'cli-agents', key: 'mine' } as const, [])
+const opened = atom({ plugin: 'cli-agents', key: 'opened' } as const, [])
+const pages = atom({ plugin: 'cli-agents', key: 'pages' } as const, 1)
 const looks = atom({ plugin: 'cli-agents', key: 'looks' } as const, {})
 const isPicking = atom({ plugin: 'cli-agents', key: 'isPicking' } as const, false)
 // savvy-progress lists the CLI workers and says which one the person asked for
@@ -32,7 +49,8 @@ const savvyAgents = { plugin: 'savvy-progress', key: 'agents' } as const
 const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 
 // The follower of the shown worker's transcript file; it starts over on a reload or another pick.
-type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean }
+// `isWhole` once it was read to its end; `since` is the first message the pane draws of it, the brief aside.
+type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean; isWhole?: boolean; since?: string }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
 // Each worker's project, once its transcript told it; '' when its start names no folder
@@ -52,6 +70,23 @@ const TINT: Record<Subject, string> = { cabin: '#1f2a1c', van: '#2c2517', sheet:
 const INK = '#f4f5f7'
 const SOFT = '#d5d8df'
 const DIM = '#a4a8b3'
+// The bubble of what other chats sent, a shade above the card's ground, and of what the person did
+const QUIET: Record<Subject, string> = { cabin: '#2f3d2a', van: '#40372a', sheet: '#28394a', terminal: '#3f2e3c' }
+const MINE = '#5b3fc4'
+// The made steps and the dots of a worker at work
+const GLOW: Record<Subject, string> = { cabin: '#22d36e', van: '#ff8a1c', sheet: '#2b86ff', terminal: '#ff4fa8' }
+// Grounds for texts that follow the theme, as Markdown's always do: seen on a light and a dark pane.
+// A border is drawn over the ground, so theirs is clear.
+const NEUTRAL = '#8080801f'
+const CLEAR = '#80808000'
+// What is pressed or not made yet, on a dark card
+const FAINT = '#ffffff26'
+// More steps than this share the pieces of the bar
+const PIECES = 24
+const dotsSvg = (color: string): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 12"><style>circle{fill:${color};animation:dot 1.2s infinite}.b{animation-delay:.18s}.c{animation-delay:.36s}@keyframes dot{40%{opacity:.25;transform:translateY(-3px)}}${CALM}</style><circle cx="5" cy="7" r="3.5"/><circle class="b" cx="18" cy="7" r="3.5"/><circle class="c" cx="31" cy="7" r="3.5"/></svg>`
+// `claude-opus-5-5` as people say it; any other name as it is
+const modelName = (id: string): string => id.replace(/^claude-([a-z])([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/, (_, a: string, b: string, n: string, m?: string) => `${a.toUpperCase()}${b} ${n}${m ? `.${m}` : ''}`)
 
 const words = async ($: EngineInterface) => {
   const { language } = ((await $.settings.read().catch(() => undefined)) ?? {}) as Record<string, unknown>
@@ -65,7 +100,10 @@ const words = async ($: EngineInterface) => {
 }
 
 const stateOf = (w: Worker): IconState => (w.status === 'failed' ? 'fail' : w.status === 'done' ? 'done' : w.isQuiet ? 'quiet' : 'run')
-const shareOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' ? 1 : w.stepTotal ? Math.min(1, Math.max(0, w.stepDone / w.stepTotal)) : 0.5)
+// A worker reads as done after each turn, also one that only paused. It leaves its last step for the
+// app to check off, so that one alone is taken as made; the rest stands as it was reported.
+const madeOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' && w.stepDone >= w.stepTotal - 1 ? w.stepTotal : w.stepDone)
+const shareOf = (w: Omit<Worker, 'from'>): number => (w.stepTotal ? Math.min(1, Math.max(0, madeOf(w) / w.stepTotal)) : w.status === 'done' ? 1 : 0.5)
 
 // The icons the person picked, one key a project, so two chats never write over each other's
 const LOOK_KEY = 'look/'
@@ -158,7 +196,7 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
       const w = {
         id,
         title: clip(a.description || 'CLI worker', 120),
-        model: a.model,
+        model: clip(a.model, 120),
         status: a.status,
         isQuiet: a.status === 'running' && a.unresponsive === true,
         project: projects.get(id) ?? was?.project ?? '',
@@ -174,8 +212,8 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
     .sort((a, b) => RANK[stateOf(a)] - RANK[stateOf(b)])
 }
 
-// Reads what the shown worker's file gained since the last tick.
-const pull = async ($: EngineInterface, id: string): Promise<void> => {
+// Reads what the shown worker's file gained since the last tick; answers whether that was all of it.
+const pull = async ($: EngineInterface, id: string): Promise<boolean> => {
   if (follow?.id !== id) {
     follow = { id, offset: 0, rest: '', skip: new Set(), rows: [], plan: [] }
     await update($, rows, () => [])
@@ -183,21 +221,22 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   }
   const f = follow
   const path = await findPath($, id)
-  if (!path) return
+  if (!path) return false
   const { size } = await $.fs.stat(path)
   if (size < f.offset) {
     follow = undefined
     return pull($, id)
   }
-  if (size === f.offset) return
+  if (size === f.offset) return true
   const length = Math.min(READ_MAX, size - f.offset)
+  const isAll = length < READ_MAX
   const { base64 } = await $.fs.read(path, { as: 'bytes', offset: f.offset, length })
   const bytes = Uint8Array.fromBase64(base64)
   // Bytes are cut, not text, so the offset is exact whatever the file holds: whole
   // lines only, and a line over READ_MAX in pieces cut before a split character.
   let cut = bytes.lastIndexOf(10) + 1
   if (!cut) {
-    if (length < READ_MAX) return
+    if (isAll) return true
     cut = charStart(bytes)
   }
   f.offset += cut
@@ -206,7 +245,8 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   f.rest = parsed.rest
   f.plan = parsed.plan
   if (JSON.stringify(f.plan) !== JSON.stringify(await read($, plan))) await update($, plan, () => f.plan)
-  if (!parsed.rows.length) return
+  if (!parsed.rows.length) return isAll
+  const isFirst = !f.rows.length
   const all = [...f.rows, ...parsed.rows]
   // The brief stays in front. parse.ts has cut it to 4,000 characters, so its place is set aside whole
   const brief = all.find(r => r.kind === 'prompt')
@@ -220,6 +260,8 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
     if (i > all.indexOf(brief) + 1) f.isCut = true
   }
   await update($, rows, () => f.rows)
+  if (isFirst) scrollTo($, 'end')
+  return isAll
 }
 
 // Where a chunk ends on a whole character: before a UTF-8 sequence the chunk cut short.
@@ -231,10 +273,17 @@ const charStart = (bytes: Uint8Array): number => {
   return k > 0 && bytes.length - k < need ? k : bytes.length
 }
 
+// At the end the pane keeps up with a growing chat until the person scrolls. So it is sent there
+// when a chat opens and when they write, never for new messages.
+const scrollTo = ($: EngineInterface, to: 'start' | 'end'): void =>
+  void $.ui.scroll({ in: PANE, to }).catch(err => $.ui.log(`cli-agents: scroll to ${to}: ${String(err)}`, { to: 'debug' }))
 const select = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
   await update($, sent, () => '')
   await update($, isPicking, () => false)
+  await update($, opened, () => [])
+  await update($, pages, () => 1)
+  scrollTo($, id ? 'end' : 'start')
 }
 const syncWorkers = async ($: EngineInterface): Promise<Worker[]> => {
   const old = await read($, workers)
@@ -251,6 +300,7 @@ const openPane = async ($: EngineInterface) => {
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await select($, id)
   await openPane($)
+  scrollTo($, 'end')
 }
 
 export const register: Register = on => {
@@ -272,7 +322,11 @@ export const register: Register = on => {
         }
         if (!(await $.ui.panes()).some(p => p.id === PANE)) return
         const [list, sel] = await Promise.all([syncWorkers($), read($, selected)])
-        if (list.some(w => w.id === sel)) await pull($, sel)
+        if (list.some(w => w.id === sel) && (await pull($, sel)) && follow && !follow.isWhole) {
+          follow.isWhole = true
+          // Written only to draw the pane again, which a transcript with no messages yet does not
+          await update($, rows, kept => [...kept])
+        }
         for (const w of list) if (!w.project) await findProject($, w.id)
         if (list.some(w => !w.project && projects.get(w.id))) await syncWorkers($)
       })()
@@ -302,7 +356,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Input, Code, Markdown } = ui
+    const { Box, Text, Button, Input, Markdown } = ui
     // The terminal draws an empty Box for it: there the texts, with the state's glyph, are all
     const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : undefined
     const s = await words($)
@@ -322,14 +376,15 @@ export const register: Register = on => {
     const ink = Svg ? { color: INK } : {}
     const soft = Svg ? { color: SOFT } : {}
     const dim = Svg ? { color: DIM } : { dimColor: true }
-    const ground = ({ subject }: Look) => (Svg ? { borderStyle: 'round', borderColor: TINT[subject], backgroundColor: TINT[subject], paddingX: 'md', paddingY: 'sm' } as const : {})
-    const icon = (w: Worker, size: number) => {
+    const card = (color: string, edge = color) => (Svg ? { borderStyle: 'round', borderColor: edge, backgroundColor: color, paddingX: 'md', paddingY: 'sm' } as const : {})
+    const ground = ({ subject }: Look) => card(TINT[subject])
+    const icon = (w: Worker, size: number, isStill = false) => {
       const look = lookOf(picks, w.project)
       const state = stateOf(w)
-      return Svg && <Svg source={iconSvg({ ...look, state, from: w.from, to: shareOf(w) })} alt={`${s.subjects[look.subject]}, ${s.states[state]}`} width={size} height={size} />
+      return Svg && <Svg source={iconSvg({ ...look, state, from: w.from, to: shareOf(w), isStill })} alt={isStill ? '' : `${s.subjects[look.subject]}, ${s.states[state]}`} width={size} height={size} />
     }
     const doing = (w: Worker) => (stateOf(w) === 'run' && w.note) || s.states[stateOf(w)]
-    const steps = (w: Worker) => (w.stepTotal ? s.steps(w.status === 'done' ? w.stepTotal : w.stepDone, w.stepTotal) : '')
+    const steps = (w: Worker) => (w.stepTotal ? s.steps(madeOf(w), w.stepTotal) : '')
 
     if (!shown) {
       const states = list.map(stateOf)
@@ -369,14 +424,37 @@ export const register: Register = on => {
     // Read even when not drawn: only what a drawing has read draws it again
     const allRows = await read($, rows)
     const allSteps = await read($, plan)
-    const drawn = isRead ? allRows : []
-    // A worker leaves its last step in progress for the app to check off
-    const todo = !isRead ? [] : shown.status === 'done' ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
+    const allMine = await read($, mine)
+    const isCut = isRead && !!follow?.isCut
+    const isWhole = isRead && !!follow?.isWhole
+    // Until a transcript that is there is read to its end, what was sent earlier would look unread
+    const chat = isRead ? chatOf(allRows, isWhole || !paths.has(id) ? allMine.filter(m => m.to === id) : [], isCut) : []
+    const isLastStep = shown.status === 'done' && !allSteps.some(p => p.status === 'pending')
+    const todo = !isRead ? [] : isLastStep ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const note = await read($, sent)
     const isOpen = await read($, isPicking)
+    const open = await read($, opened)
+    const shownPages = await read($, pages)
+    const { bodyColumns } = e.props
     const look = lookOf(picks, shown.project)
     // An icon is a project's, so there is none to swap before the project is known
     const canSwap = !!Svg && !!shown.project
+    const isWide = !!Svg && bodyColumns >= 48
+    // The free side of a bubble: a Box has no greatest width
+    const side = isWide ? Math.floor(bodyColumns * 0.12) : 0
+    const toggle = (key: string) => update($, opened, all => (all.includes(key) ? all.filter(k => k !== key) : [...all, key]))
+
+    // On a dark card a button brings its own ink; the terminal has its own look for one
+    const chip = (key: string, label: string, onPress: () => Promise<unknown>) =>
+      Svg ? (
+        <Button key={key} plain label={label} onPress={onPress}>
+          <Box {...card(FAINT, CLEAR)} paddingX="sm" paddingY="xs">
+            <Text {...ink}>{label}</Text>
+          </Box>
+        </Button>
+      ) : (
+        <Button key={key} label={label} onPress={onPress} />
+      )
     const choice = (key: string, name: string, part: Partial<Look>, isNow: boolean) => {
       const to = { ...look, ...part }
       return (
@@ -390,33 +468,151 @@ export const register: Register = on => {
         </Button>
       )
     }
-    const firstPrompt = drawn.findIndex(r => r.kind === 'prompt')
-    return (
+
+    const head = (mark: string, parts: string[]) => {
+      const text = parts.filter(Boolean).join(' · ')
+      return (
+        text !== '' && (
+          <Text size="footnote" dimColor>
+            {Svg ? text : `${mark} ${text}`}
+          </Text>
+        )
+      )
+    }
+    const bubble = (color: string, edge?: string) => (Svg ? card(color, edge) : ({ paddingLeft: 2 } as const))
+    // What the worker says and does stands beside the column of its icon
+    const beside = (key: string, face: RenderChildren, ...body: RenderChildren[]) => (
+      <Box key={key} gap={isWide ? 'sm' : 0} marginRight={side}>
+        {isWide && (
+          <Box width={4} flexShrink={0} paddingTop={2}>
+            {face}
+          </Box>
+        )}
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+          {body}
+        </Box>
+      </Box>
+    )
+    const incoming = (m: Extract<Item, { kind: 'in' }>) => {
+      const isYou = m.by === 'person' && !m.isBrief
+      const what = m.isBrief ? s.brief : s.incoming
+      const who = isYou ? s.you : m.by === 'chat' ? `${what} ${s.chat(m.from)}` : (!m.isBrief && m.from) || what
+      const isLong = isLongerThan(3, m.text, bodyColumns)
+      const isShort = isLong && !open.includes(m.key)
+      return (
+        <Box key={m.key} flexDirection="column" alignItems={Svg ? 'flex-end' : 'stretch'} marginLeft={side}>
+          {head('▶', [who, timeOf(m.at), m.isWaiting ? s.unread : ''])}
+          <Box {...bubble(isYou ? MINE : QUIET[look.subject])}>
+            <Text {...ink} wrap="wrap" maxLines={isShort ? 3 : undefined}>
+              {isShort ? clip(m.text, 600) : m.text || s.picture}
+            </Text>
+          </Box>
+          {isLong && <Button key={`whole-${m.key}`} plain dimColor label={isShort ? s.whole(m.isBrief) : s.less} onPress={() => toggle(m.key)} />}
+        </Box>
+      )
+    }
+    let indents = INDENTS_MAX
+    // Opened, it takes `room` characters at most: the newest of its calls
+    const workOf = ({ key, calls }: Extract<Item, { kind: 'work' }>, room: number) => {
+      const isUnfolded = open.includes(key)
+      const errors = calls.filter(c => c.result?.isError).length
+      const label = `${isUnfolded ? '▾' : '▸'} ${s.calls(calls.filter(c => c.text !== undefined).length)}`
+      // One Text for all of them: a node a call would be more than the desktop draws
+      const all = (isUnfolded ? calls : []).flatMap(({ text, result }) => [
+        ...(text === undefined ? [] : [{ text, isError: false }]),
+        ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
+      ])
+      // 40 for what the Text around an error adds
+      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0 || (l.text.startsWith('  ⎿ ') && (indents -= 4 * (l.text.split('\n').length - 1)) < 0)) + 1)
+      if (lines.length < all.length) lines.unshift({ text: s.cut, isError: false })
+      return beside(
+        key,
+        undefined,
+        <Button key={`fold-${key}`} plain dimColor label={errors ? `${label}, ${s.errors(errors)}` : label} onPress={() => toggle(key)}>
+          {label}
+          {errors > 0 && <Text color="red"> · {s.errors(errors)}</Text>}
+        </Button>,
+        isUnfolded && (
+          <Box {...bubble(NEUTRAL, CLEAR)}>
+            <Text mono size="footnote" wrap="wrap">
+              {lines.map((l, i) => {
+                const line = `${i ? '\n' : ''}${l.text}`
+                return l.isError ? <Text color="red">{line}</Text> : line
+              })}
+            </Text>
+          </Box>
+        ),
+      )
+    }
+    // None while the icons to pick from take their place
+    const faces = new Set(isOpen ? [] : chat.filter(m => m.kind === 'out' && m.isLast).slice(-FACES))
+    const draw = (item: Item, room: number) => {
+      if (item.kind === 'in') return incoming(item)
+      if (item.kind === 'work') return workOf(item, room)
+      if (item.kind === 'system') {
+        return beside(
+          item.key,
+          undefined,
+          <Text size="footnote" dimColor wrap="truncate-end">
+            {item.text}
+          </Text>,
+        )
+      }
+      return beside(
+        item.key,
+        faces.has(item) && icon(shown, 28, true),
+        head('●', [Svg ? '' : s.agent, timeOf(item.at)]),
+        // As wide as its text; with more lines there may be a table or code, wider than the pane itself
+        <Box {...bubble(NEUTRAL, CLEAR)} alignSelf={Svg && !item.text.includes('\n') ? 'flex-start' : 'auto'} flexDirection="column">
+          <Markdown text={item.text} />
+        </Box>,
+      )
+    }
+
+    // The steps it reports, else those of its plan
+    const [made, total] = shown.stepTotal ? [madeOf(shown), shown.stepTotal] : [todo.filter(p => p.status === 'completed').length, todo.length]
+    const pieces = Math.min(total, PIECES)
+    const lit = Math.round((made / total) * pieces)
+    const pieceColor = (i: number) => (i < lit ? GLOW[look.subject] : i === lit && stateOf(shown) === 'run' ? `${GLOW[look.subject]}80` : FAINT)
+    const isPlanOpen = todo.length > 0 && open.includes('plan')
+    const field = (
+      <Input
+        key="message"
+        // The desktop makes only a field of several lines as wide as its place
+        rows={Svg ? 2 : 1}
+        placeholder={s.message}
+        submitLabel={s.send}
+        onSubmit={async text => {
+          if (!text.trim()) return
+          const at = new Date(await $.clock.now()).toISOString()
+          let problem = ''
+          try {
+            const r = await $.session.send({ to: { sessionId: shown.id }, text })
+            if ('isDelivered' in r && r.isDelivered) await update($, mine, all => [...all, { to: shown.id, text: clip(text.trim(), TEXT_MAX), at }].slice(-MINE_MAX))
+            else problem = s.notDelivered(('reason' in r && r.reason) || s.noReason)
+          } catch (err) {
+            problem = s.notSent(String(err))
+          }
+          // The person may have gone to another worker meanwhile
+          if ((await read($, selected)) !== shown.id) return
+          await update($, sent, () => clip(problem, TEXT_MAX))
+          if (!problem) scrollTo($, 'end')
+        }}
+      />
+    )
+    const top = (
       <Box flexDirection="column" gap={1}>
         <Button key="back" label={s.back} plain onPress={() => select($, '')} />
-        <Box flexDirection="column">
-          <Text weight="bold" size="heading">
-            {shown.title}
-          </Text>
-          <Text dimColor>{[shown.project, shown.model, s.states[stateOf(shown)]].filter(Boolean).join(' · ')}</Text>
-        </Box>
-        <Box {...ground(look)} flexDirection={e.props.bodyColumns < 48 ? 'column' : 'row'} alignItems="center" gap={Svg ? 2 : 0}>
-          {icon(shown, 180)}
-          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-            {todo.length > 0 ? (
-              todo.map((p, i) => (
-                <Text key={`p${i}`} {...(p.status === 'in_progress' ? ink : p.status === 'pending' ? soft : dim)} weight={p.status === 'in_progress' ? 'semibold' : 'regular'} wrap="wrap">
-                  {STEP_GLYPH[p.status]} {p.text}
-                </Text>
-              ))
-            ) : (
-              <Text {...ink} wrap="wrap">
-                {[doing(shown), steps(shown)].filter(Boolean).join(' · ')}
-              </Text>
-            )}
+        <Box {...ground(look)} flexDirection={isWide ? 'row' : 'column'} alignItems={isWide ? 'center' : 'flex-start'} gap={Svg ? 2 : 0}>
+          {icon(shown, 72)}
+          <Box flexDirection="column" flexGrow={isWide ? 1 : 0} flexShrink={1} minWidth={0}>
+            <Text {...ink} weight="bold" size="heading">
+              {shown.title}
+            </Text>
+            <Text {...dim}>{[shown.project, modelName(shown.model)].filter(Boolean).join(' · ')}</Text>
           </Box>
+          {canSwap && chip('swap', isOpen ? s.close : s.swap, () => update($, isPicking, v => !v))}
         </Box>
-        {canSwap && <Button key="swap" label={isOpen ? s.close : s.swap} onPress={() => update($, isPicking, v => !v)} />}
         {canSwap && isOpen && (
           <Box flexDirection="column">
             <Text dimColor>{s.style}</Text>
@@ -429,44 +625,93 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
-        {drawn.length === 0 && <Text dimColor>{s.reading}</Text>}
-        {drawn.map((r, i) =>
-          r.kind === 'prompt' ? (
-            <Box key={`r${i}`} flexDirection="column">
-              <Box borderStyle="round" paddingX={1}>
-                <Text wrap="wrap">{i === firstPrompt ? r.text : `▶ ${r.text}`}</Text>
+      </Box>
+    )
+    const end = (
+      <Box {...ground(look)} flexDirection="column" gap={Svg ? 'sm' : 0}>
+        <Box alignItems="center" gap={Svg ? 2 : 1}>
+          {icon(shown, 44)}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} gap={Svg ? 'xs' : 0}>
+            <Text {...ink} weight="semibold" wrap="wrap">
+              {[Svg ? doing(shown) : `${GLYPH[shown.status]} ${doing(shown)}`, total > 0 && s.steps(made, total)].filter(Boolean).join(' · ')}
+            </Text>
+            {Svg && total > 0 && (
+              <Box gap="xs">
+                {Array.from({ length: pieces }, (_, i) => (
+                  <Box key={`step-${i}`} {...card(pieceColor(i), CLEAR)} flexGrow={1} height={0.25} paddingX={0} paddingY={0} />
+                ))}
               </Box>
-              {i === firstPrompt && follow?.isCut && <Text dimColor>{s.cut}</Text>}
-            </Box>
-          ) : r.kind === 'text' ? (
-            <Markdown key={`r${i}`} text={r.text} />
-          ) : r.kind === 'repl' ? (
-            <Code key={`r${i}`} source={r.text} language="javascript" />
-          ) : r.kind === 'tool' ? (
-            <Text key={`r${i}`} dimColor wrap="truncate-end">
-              ↳ {r.text}
-            </Text>
-          ) : (
-            <Text key={`r${i}`} dimColor color={r.isError ? 'red' : undefined} wrap="wrap">
-              ⎿ {r.text}
-            </Text>
-          ),
+            )}
+          </Box>
+          {todo.length > 0 && chip('plan', s.plan, () => toggle('plan'))}
+        </Box>
+        {isPlanOpen && (
+          <Box flexDirection="column">
+            {todo.map((p, i) => (
+              <Text key={`p${i}`} {...(p.status === 'in_progress' ? ink : p.status === 'pending' ? soft : dim)} weight={p.status === 'in_progress' ? 'semibold' : 'regular'} wrap="wrap">
+                {STEP_GLYPH[p.status]} {p.text}
+              </Text>
+            ))}
+          </Box>
         )}
-        {note && <Text dimColor>{note}</Text>}
-        <Input
-          key="message"
-          placeholder={s.message}
-          submitLabel={s.send}
-          onSubmit={async text => {
-            if (!text.trim()) return
-            try {
-              const r = await $.session.send({ to: { sessionId: shown.id }, text })
-              await update($, sent, () => ('isDelivered' in r && r.isDelivered ? s.sent(shown.title) : s.notDelivered('reason' in r ? r.reason : s.noReason)))
-            } catch (err) {
-              await update($, sent, () => s.notSent(String(err)))
-            }
-          }}
-        />
+        {note && <Text {...ink}>{note}</Text>}
+        {/* The field's text follows the theme, so its ground does too */}
+        {Svg ? (
+          <Box {...card('userMessageBackground')} flexDirection="column" paddingX="xs" paddingY="xs">
+            {field}
+          </Box>
+        ) : (
+          field
+        )}
+      </Box>
+    )
+
+    // The brief stays on top; of the rest the newest that the page and the desktop hold
+    const brief = chat.find(m => m.kind === 'in' && m.isBrief)
+    const rest = chat.filter(m => m !== brief)
+    // The first drawn stays while newer ones come, up to a page of them, or a person who reads
+    // the older ones would lose their place
+    const since = rest.findIndex(m => m.key === follow?.since)
+    const start = since >= 0 && rest.length - since < PAGE * (shownPages + 1) ? since : Math.max(0, rest.length - PAGE * shownPages)
+    if (follow && isRead) follow.since = rest[start]?.key
+    const wanted = rest.slice(start)
+    const showOlder = () => {
+      if (follow) follow.since = undefined
+      return update($, pages, n => n + 1)
+    }
+    const briefing = brief && draw(brief, 0)
+    const messages: RenderChildren[] = []
+    let room = TREE_MAX - JSON.stringify([top, briefing, end]).length
+    for (const item of [...wanted].reverse()) {
+      if (room <= 0) break
+      const drawn = draw(item, room)
+      room -= JSON.stringify(drawn).length
+      // What the person opened stays all the same, or it could not be shut again
+      if (room < 0 && !open.includes(item.key)) break
+      messages.unshift(drawn)
+    }
+    const isFull = messages.length < wanted.length
+    return (
+      <Box flexDirection="column" gap={1}>
+        {top}
+        {/* On the terminal the messages scroll between the title and the field, where there is room for all three */}
+        <Box flexDirection="column" gap={1} overflowY={!Svg && !isPlanOpen && e.props.scroll.bodyRows >= 20 ? 'scroll' : undefined}>
+          {chat.length === 0 && !isWhole && <Text dimColor>{s.reading}</Text>}
+          {briefing}
+          {(isCut || isFull) && <Text dimColor>{s.cut}</Text>}
+          {!isFull && start > 0 && <Button key="older" plain dimColor label={s.older} onPress={showOlder} />}
+          {messages}
+          {Svg &&
+            stateOf(shown) === 'run' &&
+            beside(
+              'dots',
+              undefined,
+              <Box {...card(NEUTRAL, CLEAR)} alignSelf="flex-start">
+                <Svg source={dotsSvg(GLOW[look.subject])} alt={s.states.run} width={36} height={12} />
+              </Box>,
+            )}
+        </Box>
+        {end}
       </Box>
     )
   })

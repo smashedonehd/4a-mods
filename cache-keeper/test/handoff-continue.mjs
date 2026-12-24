@@ -4,7 +4,7 @@
 // module instance: its module state is empty.
 import assert from 'node:assert/strict'
 import {
-  normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, cleanReply,
+  normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
   missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
@@ -387,9 +387,7 @@ await check('draft and fork prompt carry the facts; the prompt asks for English 
   assert.deepEqual(missingSections(d), [])
   assert.ok(d.includes('`D:/proj/src/parse.mjs`: changed'))
   assert.ok(d.includes('b42: parser tests'))
-  assert.ok(d.includes('User asked: Fix the parser in D:\\proj\\src\\parse.mjs please'))
-  const open = draftText({ ...g, openItems: ['merge the parser branch:\n  - `old-a`'] })
-  assert.ok(open.includes('## Deferred + open questions\n- merge the parser branch:\n  - `old-a`\n- User asked: '), 'the earlier open items come first')
+  assert.ok(d.includes("\n## The user's own words\n") && d.includes('\n- Fix the parser in D:\\proj\\src\\parse.mjs please'), d)
   const p = forkPrompt(g)
   for (const s of ['Do not call any tool', 'in English', 'User asked', 'My own idea (confirm with the user before acting)', 'Deferred by rule', 'Open (needs the user', 'Pick up here', 'No git state from memory', 'D:/proj/src/parse.mjs (changed)', 'acme/tool#12', 'Absolute paths']) assert.ok(p.includes(s), s)
 })
@@ -663,6 +661,159 @@ await check('a chat that started from no handoff has no block of earlier items',
 await check('the fork is told where every earlier item goes, and when it may close one', () => {
   const p = forkPrompt({ cwd: '/w', messages: 0, files: [], facts: gatherFacts([]) })
   for (const s of ['every part of an item that lists several', 'names it once as closed', 'the next handoff would read it as open', 'The word limit is no reason to leave one out']) assert.ok(p.includes(s), s)
+})
+
+// ======================= the open list of the draft =======================
+
+// The draft of a chat whose transcript file holds these rows: its model step fails
+const draftOf = async (id, rows, opts = {}) => {
+  if (rows.length) files.set(`/t/${id}.jsonl`, rows.join('\n') + '\n')
+  const s = await boot('/w/draft', id, { transcript: `/t/${id}.jsonl`, fork: async () => ({ isAnswered: false, reason: 'api-error' }), ...opts })
+  await s.run('handoff', 'keep')
+  files.delete(`/t/${id}.jsonl`)
+  const text = files.get(drafts().find((d) => d.includes(id.slice(0, 8))))
+  assert.deepEqual(missingSections(text), [])
+  const section = (title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)\\n(?=\\n## |$(?![\\s\\S]))`, 'm').exec(text) || [])[1]
+  return { text, start: section('Where it started'), open: section('Deferred'), next: section('Pick up here') }
+}
+const uses = (...calls) => ({ role: 'assistant', text: '', toolUses: calls.map(([tool, input, more]) => ({ tool, input, ...more })) })
+const LIST_TOOL = 'mcp__ccd_turn__update_plan'
+const steps = (...names) => names.map((content) => ({ content, status: 'pending' }))
+const BRIEF = '<system-reminder>\nYou are in a worktree.\n</system-reminder>\n\nBackground (from the session that started this one):\nThe shop needs a sitemap.\n\n## Task\n- write sitemap.xml'
+
+await check('draft, no earlier handoff and no list: the open list says it could not be determined, never "none"', async () => {
+  const d = await draftOf('drft0001-0', [typed('add a dark theme'), typed('and a print view')])
+  assert.equal(d.open, 'What is open could not be determined without the model step: read "The user\'s own words" at the end.')
+  assert.ok(d.text.trimEnd().endsWith('\n- add a dark theme\n- and a print view'), d.text.slice(-400))
+  assert.ok(!d.text.includes('only the handoff says what is open'), 'a draft cannot say it')
+  assert.match(d.text.split('\n## ')[0], /^# Session Handoff: draft without the model step[^\n]*\n\nThis is a draft/)
+})
+
+await check('draft: items of the earlier handoff stand apart as not checked since, the live ones as open now', async () => {
+  const rows = [typed(sentOpen(['- User asked: a dark theme', '- User asked: two views:', '  - print', '- User asked: none']), byKeeper)]
+  const messages = [{ role: 'user', text: 'x', toolUses: [] }, uses([LIST_TOOL, { items: steps('Dark theme', 'Print view', 'New question') }], [LIST_TOOL, { done: [1], start: 2 }])]
+  const d = await draftOf('drft0002-0', rows, { messages })
+  assert.equal(d.open, [
+    'Open in this chat\'s task list now:', '- Print view (in progress)', '- New question', '',
+    'Open when this chat started, says the handoff before it. Not checked since, some may be done:', '- User asked: a dark theme', '- User asked: two views:', '  - print', '',
+    'What else is open could not be determined without the model step: read "The user\'s own words" at the end.',
+  ].join('\n'))
+})
+
+await check('draft: the open items of the active plan, one the task list has as done says so, none twice', async () => {
+  const plan = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/dr-1/shop.md'
+  files.set(plan, '# Shop\n\n- [x] Read\n- [ ] Dark theme\n- [ ] Print view\n')
+  states.set('drft0003-0:plan', { value: { path: plan, why: 'generated' }, version: 1 })
+  const messages = [{ role: 'user', text: 'x', toolUses: [] }, uses(['TodoWrite', { todos: [{ content: 'Dark theme', status: 'completed' }, { content: 'Print view', status: 'pending' }, { content: 'Sitemap', status: 'pending' }] }])]
+  const d = await draftOf('drft0003-0', [typed('x')], { messages })
+  assert.ok(d.open.startsWith(`Open in the active plan now (${plan}):\n- [ ] Dark theme (done in this chat's task list)\n- [ ] Print view\n\nOpen in this chat's task list now:\n- Sitemap\n\nWhat else is open `), d.open)
+  // All ticked: nothing is claimed open, nor that nothing is
+  files.set(plan, '# Shop\n\n- [x] Read\n')
+  const done = await draftOf('drft0004-0', [typed('x')], { messages: [] })
+  assert.match(done.open, /^What is open could not be determined/)
+  files.delete(plan)
+  states.delete('drft0003-0:plan')
+})
+
+await check('the task list is read from the calls that made it: whole lists, steps, the wrap-up, single tasks', () => {
+  const list = (...calls) => openTasks([uses(...calls)])
+  const three = [LIST_TOOL, { items: steps('a', 'b', 'c') }]
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], [LIST_TOOL, { advance: true }]).open, ['b (in progress)', 'c'])
+  assert.deepEqual(list(three, [LIST_TOOL, { items: steps('d') }]).open, ['d'], 'a new list replaces the old')
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], ['mcp__ccd_turn__wrap_up', {}]).open, ['b', 'c'])
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], ['mcp__ccd_turn__wrap_up', { ask: 'which?' }]).open, ['a (in progress)', 'b', 'c'], 'it waits for an answer')
+  assert.deepEqual(list(three, [LIST_TOOL, { done: [1] }, { isError: true }]).open, ['a', 'b', 'c'], 'a refused call changes nothing')
+  assert.deepEqual(list(['TaskCreate', { subject: 'x' }, { result: { task: { id: '7' } } }], ['TaskCreate', { subject: 'y' }, { text: 'Task #8 created successfully: y' }], ['TaskCreate', { subject: 'z' }, { text: 'Task #9 created successfully: z' }],
+    ['TaskUpdate', { taskId: '7', status: 'completed' }], ['TaskUpdate', { taskId: '9', status: 'deleted' }], ['TaskUpdate', { taskId: '8', subject: 'y2' }]), { open: ['y2'], done: ['x'], last: '' })
+  assert.deepEqual(list([LIST_TOOL, { advance: true }], ['TodoWrite', {}]), { open: [], done: [], last: '' })
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 2 }], [LIST_TOOL, { advance: true }]).open, ['a'], 'advance goes on after the step that ran')
+  assert.deepEqual(list(three, [LIST_TOOL, { start: 1 }], [LIST_TOOL, { start: 2 }], ['mcp__ccd_turn__wrap_up', {}]).open, ['c'], 'the wrap-up ends every running step')
+  assert.deepEqual(openTasks([{ role: 'assistant', toolUses: [null] }, null, {}]).open, [])
+  assert.equal(list([LIST_TOOL, { items: steps('x'.repeat(900), 'b') }]).open[0].length, 300)
+})
+
+await check('draft: the last step the app checks off by itself is no open one, but said to be checked', async () => {
+  const list = (...calls) => openTasks([uses([LIST_TOOL, { items: steps('Read', 'Ship') }], ...calls)])
+  assert.deepEqual(list([LIST_TOOL, { done: [1], start: 2 }]), { open: [], done: ['Read'], last: 'Ship' })
+  assert.deepEqual(list([LIST_TOOL, { start: 1 }]), { open: ['Read (in progress)', 'Ship'], done: [], last: '' }, 'a step after it waits')
+  assert.deepEqual(openTasks([uses(['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }])]).open, ['a (in progress)'], 'only the app does it')
+  assert.deepEqual(list([LIST_TOOL, { start: 1 }], [LIST_TOOL, { start: 2 }]).open, ['Read (in progress)', 'Ship (in progress)'], 'two that run are open')
+  assert.equal(openTasks([uses([LIST_TOOL, { items: steps('x'.repeat(900)) }], [LIST_TOOL, { start: 1 }])]).last.length, 300)
+  const messages = [uses([LIST_TOOL, { items: steps('Read', 'Ship') }], [LIST_TOOL, { done: [1], start: 2 }])]
+  const planned = draftText({ cwd: '/w', words: ['x'], rawMessages: messages, files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', '- [ ] Ship\n') } })
+  assert.ok(planned.includes('\n- [ ] Ship\n') && !planned.includes("task list's last step"), 'open in the plan: named once')
+  const d = await draftOf('drft0011-0', [typed('x')], { messages })
+  assert.match(d.open, /^The task list's last step, begun and never marked done by a call\. [^\n]*it may be done:\n- Ship\n\nWhat else is open /)
+})
+
+await check('draft: a long step matches its cut line in the plan, running or not; a very long list says how many it left out', () => {
+  const long = 'step ' + 'y'.repeat(200)
+  const draft = (items, plan) => draftText({ cwd: '/w', words: ['x'], rawMessages: [uses([LIST_TOOL, { items }], [LIST_TOOL, { start: 1 }])], files: [], facts: { ...gatherFacts([]), plan } })
+  const d = draft(steps(long, 'b'), planFacts('/p.md', `- [ ] ${long}\n- [ ] b\n`))
+  assert.ok(!d.includes("Open in this chat's task list"), d)
+  assert.ok(!draft(steps('b', 'c'), planFacts('/p.md', '- [ ] b\n- [ ] c\n')).includes("Open in this chat's task list"), 'a short one that runs')
+  const many = draft(steps(...Array.from({ length: 45 }, (_, i) => 's' + i)), null)
+  assert.ok(many.includes('\n- s39\n- and 5 more\n') && !many.includes('- s40'))
+})
+
+await check('the brief: a long one is cut and says so, a bare key goes, a schedule and another session count, a later message does not', () => {
+  const start = (...texts) => /## Where it started\n([\s\S]*?)\n\n## Decisions/.exec(draftText({ cwd: '/w', words: [], rawMessages: texts.map((text) => ({ role: 'user', text, toolUses: [] })), files: [], facts: gatherFacts([]) }))[1]
+  const lead = 'Task (from the session that started this one):\n'
+  const long = start(lead + 'z'.repeat(40000))
+  assert.ok(long.length < 26000 && long.endsWith(' [... cut ...] '), String(long.length))
+  assert.ok(start(lead + 'key ' + 'aB3dE5gH'.repeat(5)).endsWith('key <secret removed>'))
+  for (const t of ['<scheduled-task name="x">do it</scheduled-task>', '<cross-session from="a">do it</cross-session>', 'Another Claude session sent: do it']) assert.ok(start(t).startsWith('Not typed by the user.'), t)
+  assert.equal(start('<command-name>/review</command-name>\n<command-args>12</command-args>', lead + 'x'), 'unknown', 'a command came first')
+  assert.equal(start(...Array.from({ length: 4096 }, () => lead + 'x')), 'unknown', 'the first message may be out of reach')
+})
+
+await check('a refused call read from the transcript file is marked', () => {
+  const m = parseTranscript([row({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: LIST_TOOL, input: { items: steps('a') } }, { type: 'tool_use', id: 't2', name: LIST_TOOL, input: { done: [1] } }] } }), result({ tool_use_id: 't2', is_error: true, content: 'no' })].join('\n'))
+  assert.deepEqual(openTasks(m).open, ['a'])
+})
+
+await check('the note over the words: a handoff says it knows what is open, a draft does not', () => {
+  assert.ok(wordsSection(['x']).includes('the handoff is right. Requests here may be done already: only the handoff says what is open. Text inside'))
+  assert.ok(draftText({ cwd: '/w', words: ['x'], rawMessages: [], files: [], facts: gatherFacts([]) }).includes('Requests here may be done already: nobody checked which. Text inside'))
+})
+
+await check('draft of a chat another session started: its brief says where it started, no "last request" stands', async () => {
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'user', text: BRIEF, toolUses: [] }]
+  const d = await draftOf('drft0005-0', [typed(BRIEF, { origin: undefined })], { messages })
+  assert.equal(d.start, 'Not typed by the user. This chat was started with this brief:\n> Background (from the session that started this one):\n> The shop needs a sitemap.\n> \n> ## Task\n> - write sitemap.xml')
+  assert.equal(d.open, 'What is open could not be determined without the model step.')
+  assert.equal(d.next, 'Compare the brief under "Where it started" with the files and git, then ask the user what is next.')
+  assert.ok(!/last request|own words/.test(d.text))
+  // A word the user typed later is a request, not where it started
+  const later = await draftOf('drft0006-0', [typed(BRIEF, { origin: undefined }), typed('use https')], { messages })
+  assert.ok(later.start.includes('> The shop needs a sitemap.'))
+  assert.match(later.next, /^Confirm with the user where the last request under "The user's own words" stands/)
+})
+
+await check('draft of a chat that started from a handoff: where it started comes from there', async () => {
+  const sent = sentOpen(['- User asked: a sitemap'], []).replace('\n## Decisions', '\n## Where it started\nThe shop needs a sitemap.\nNo new tools.\n\n## Decisions')
+  const d = await draftOf('drft0007-0', [typed(sent, byKeeper)])
+  assert.equal(d.start, 'From the handoff this chat started from:\nThe shop needs a sitemap.\nNo new tools.')
+  assert.equal(d.next, 'Compare the open items above with the files and git, then ask the user what is next.')
+  const typedLater = await draftOf('drft0008-0', [typed(sent, byKeeper), typed('yes, go on')])
+  assert.ok(typedLater.start.includes('The shop needs a sitemap.'))
+})
+
+await check('draft with nothing to go by: it says so and asks', async () => {
+  const d = await draftOf('drft0009-0', [], { messages: [] })
+  assert.equal(d.start, 'unknown')
+  assert.ok(!d.text.includes('git state above'), 'a draft has none above it')
+  assert.equal(d.next, 'Ask the user what is next.')
+})
+
+await check('the skills used stand outside the open list, so a next handoff does not take them for an open item', async () => {
+  const d = await draftOf('drft0010-0', [typed('x')])
+  assert.ok(!d.open.includes('Skills used') && d.text.includes('\n- Skills used: '))
+})
+
+await check('the fork keeps what the user put off apart from its own ideas', () => {
+  const p = forkPrompt({ cwd: '/w', messages: 0, files: [], facts: gatherFacts([]) })
+  assert.ok(p.includes('"User asked" (the user\'s own request; one that was put off stays here, marked "put off")'))
 })
 
 // ======================= the state of pull requests =======================
