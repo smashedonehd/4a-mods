@@ -62,6 +62,8 @@ part('leads', [
   use(18.75, 'w3', 'WebFetch', { url: 'https://example.com/spec' }), got(18.75, 'w3', 'ok'),
   use(18.75, 'w4', 'mcp__cad__screenshot', {}), got(18.75, 'w4', [{ type: 'image' }]),
   use(18.75, 'w5', 'mcp__browser__computer', {}), got(18.75, 'w5', [{ type: 'image' }]),
+  use(18.75, 'w6', 'mcp__browser__navigate', { url: 'file:///work/page.html' }), got(18.75, 'w6', 'ok'), use(18.75, 'w7', 'mcp__browser__computer', {}), got(18.75, 'w7', [{ type: 'image' }]),
+  use(18.75, 'w8', 'mcp__browser__preview_start', { name: 'site' }), got(18.75, 'w8', 'ok'), use(18.75, 'w9', 'mcp__browser__computer', {}), got(18.75, 'w9', [{ type: 'image' }]),
   '{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64"}}]},"origin":{"kind":"human"}}',
   row(18.8, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: [{ type: 'text', text: 'and this one' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: png.toString('base64') } }] } }),
   row(18.9, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: 'The user doesn\'t want to proceed with this tool use. To tell you how to proceed, the user said:\nnot that file' }] } }),
@@ -117,7 +119,7 @@ assert.deepEqual([...passed.opened].map(([what, o]) => [what, o.times]), [['http
 assert.deepEqual([event('too dark\nfor me').from, event('too dark\nfor me').where], ['https://claude.ai/artifact/AAA', 'The menu, h2'])
 const second = h.events.filter(e => e.kind === 'comment')[1]
 assert.deepEqual([second.where, second.replies, second.made], ['', [], ['pull request https://github.com/o/r/pull/10', 'commit 1a2b3c4 fix: short']])
-assert.deepEqual([...second.opened.keys()], ['https://example.com/spec', 'picture from mcp__cad__screenshot', 'screenshot of https://example.com/old-program'])
+assert.deepEqual([...second.opened.keys()], ['https://example.com/spec', 'picture from mcp__cad__screenshot', 'screenshot of https://example.com/old-program', 'file:///work/page.html', 'screenshot of file:///work/page.html', 'screenshot of a page'])
 assert.deepEqual(fs.readFileSync(event('and this one').files[0]), png)
 assert.deepEqual(h.events.filter(e => e.text === 'yes' && !e.kind).map(replies), [['And B?'], ['Gone.']])
 assert.equal(event('words of the lost part').carried, true)

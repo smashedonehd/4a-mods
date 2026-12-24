@@ -103,11 +103,11 @@ function madeBy({ name, input }, out) {
 
 const DOCUMENT = /\.(?:png|jpe?g|webp|gif|svg|pdf|html?|docx?|xlsx?|pptx?)$/i
 const BROWSER = /browser|chrome|camofox|playwright|devtools/i
-const PASSING = /^https?:\/\/(?:localhost|127\.)|[\\/](?:te?mp|scratchpad)[\\/]/i
+const PASSING = /^file:|^https?:\/\/(?:localhost|127\.)|[\\/](?:te?mp|scratchpad)[\\/]/i
 
 /** The pages, pictures and documents a call showed the chat. A source file read in passing is none. */
 function openedBy({ name, input }, content, page) {
-  const pages = PUBLISH.test(name) ? [] : [...JSON.stringify(input ?? {}).matchAll(/"url":"(https?:[^"\\]+)"/g)].map(m => m[1])
+  const pages = PUBLISH.test(name) ? [] : [...JSON.stringify(input ?? {}).matchAll(/"url":"((?:https?|file):[^"\\]+)"/g)].map(m => m[1])
   const picture = Array.isArray(content) && content.some(b => b?.type === 'image')
   if (name === 'Read') return picture || DOCUMENT.test(input.file_path) ? [input.file_path] : []
   if (!picture) return pages
@@ -193,8 +193,9 @@ export function history({ parts, root, outDir }) {
         uses.delete(b.tool_use_id)
         if (!use || !last || b.is_error) continue
         last.made.push(...madeBy({ name: use.name, input: use.input ?? {} }, textOf(b.content)))
+        if (/preview_start$/.test(use.name)) page = '' // its address is not known
         for (const what of openedBy(use, b.content, page)) {
-          if (what.startsWith('http') && BROWSER.test(use.name)) page = what
+          if (/^(?:https?|file):/.test(what) && BROWSER.test(use.name)) page = what
           const before = last.opened.get(what)
           last.opened.set(what, { at: before?.at ?? at, times: (before?.times ?? 0) + 1 })
         }
