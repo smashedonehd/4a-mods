@@ -783,6 +783,22 @@ const MAX_LINKS = 20
 
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
 
+// A power loss or a crash during a write can leave the store's file full of zero bytes, or
+// empty, and every call on it then throws. Only such a file is replaced: any other damaged
+// one may still be saved by hand. Called at a start alone, as such a crash ends every session.
+const healStore = async ($: EngineInterface): Promise<void> => {
+  try {
+    await $.store.keys()
+  } catch (err) {
+    const file = /store file "?(.+?\.json)"? is malformed/.exec(String((err as Error)?.message ?? err))?.[1]
+    try {
+      if (file && /^\0*$/.test(await $.fs.read(file))) await $.fs.write(file, '{}')
+    } catch {
+      // The file is out of reach: CLI workers go unseen, the rest works as before
+    }
+  }
+}
+
 // A worker's write; the store's lock may time out, and reporting never breaks the worker's turn.
 const cliWrite = async ($: EngineInterface, key: string, r: CliRecord): Promise<void> => {
   try {
@@ -1781,6 +1797,7 @@ export const register: Register = (on, options) => {
       description: 'Turn CLI workers mode on or off: while on, each prompt you type asks Claude to start suitable subagent tasks as CLI Code Mode workers',
     })
 
+    await healStore($)
     try {
       isInteractive = e.isInteractive
       selfId = await $.session.id()

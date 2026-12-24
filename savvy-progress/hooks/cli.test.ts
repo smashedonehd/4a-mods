@@ -25,6 +25,10 @@ function session(on: On, id: string, env: Record<string, string>, entries: Recor
     return { value: {} } as never
   })
   on('store.keys', () => ({ value: [...store.keys()] }) as never)
+  return { ...host(on, id, env), clock, store }
+}
+
+function host(on: On, id: string, env: Record<string, string>) {
   on('tool.register', () => ({ value: {} }) as never)
   on('command.register', () => ({ value: {} }) as never)
   mock.env(on, env)
@@ -42,7 +46,7 @@ function session(on: On, id: string, env: Record<string, string>, entries: Recor
     return { turnId: 'turn', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'claude-haiku-5-5', input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never
   })
   on('turn.complete', () => ({ text: '' }) as never)
-  return { clock, set, store }
+  return { set }
 }
 
 test('cli: a parent tells what it starts its id', async ($, on) => {
@@ -214,6 +218,48 @@ test('cli: a reload under the newest id leaves the kept record of an older one',
   await $.session.start(start as never)
   expect(store.get('root/N')).toEqual({ id: 'O', at: T0 - 1000 })
 })
+
+// ---- a store file a power loss or a crash damaged ----
+
+// The engine's store over a file: with malformed text every call throws, as the engine's does
+const STORE = 'C:\\Users\\t\\.claude\\plugins\\store\\savvy-progress_4a-mods-0.json'
+function torn(on: On, text: string) {
+  const disk = { text }
+  mock.clock(on, { now: T0 })
+  host(on, 'P', {})
+  // A hook that denies is a $ call that throws
+  const over = (use: (data: Record<string, unknown>) => unknown) => {
+    try {
+      return { value: use(JSON.parse(disk.text)) } as never
+    } catch {
+      return { deny: `savvy-progress@4a-mods: store file ${STORE} is malformed (JSON Parse error: Unexpected EOF)` } as never
+    }
+  }
+  on('store.get', (_$, e) => over(data => data[e.key]))
+  on('store.keys', () => over(Object.keys))
+  on('store.set', (_$, e) => over(data => void (disk.text = JSON.stringify({ ...data, [e.key]: e.value }))))
+  on('store.delete', (_$, e) => over(data => void (disk.text = JSON.stringify({ ...data, [e.key]: undefined }))))
+  on('fs.read', (_$, e) => (e.path === STORE ? { value: disk.text } : { deny: 'no such file' }) as never)
+  on('fs.write', (_$, e) => (e.path === STORE ? { value: void (disk.text = e.text) } : { deny: 'not the store' }) as never)
+  return disk
+}
+
+for (const [name, text] of [['full of zero bytes', '\0'.repeat(500)], ['of 0 bytes', '']] as const)
+  test(`cli: a store file ${name} is replaced at the start, and the chat works with it`, async ($, on) => {
+    const disk = torn(on, text)
+    await $.session.start(start as never)
+    expect(disk.text).toBe('{}')
+    await $.command.run({ command: 'cli-workers', args: '' } as never)
+    expect(JSON.parse(disk.text)).toEqual({ 'mode/P': { at: T0 } })
+  })
+
+for (const [name, tail] of [['cut off', ''], ['ending in zero bytes', '\0'.repeat(500)]] as const)
+  test(`cli: a damaged store file that still holds text is left as it is (${name})`, async ($, on) => {
+    const text = `{"root/P2":{"id"${tail}`
+    const disk = torn(on, text)
+    await $.session.start(start as never)
+    expect(disk.text).toBe(text)
+  })
 
 // ---- a worker's step ----
 
