@@ -66,16 +66,21 @@ assert(!page({ ...example(), wanted: secret, right: [secret] }).includes(secret)
 // A quote counts when it stands in the history, over a line break too; a shortened one does not.
 const quotes = words => ({ cases: words.map(w => ({ words: w })), replaced: [{ words: 'nowhere' }] })
 assert.throws(() => strayQuotes(quotes([]), dir), /no history files/)
-fs.writeFileSync(path.join(dir, 'history-01.md'), '### 1\n> make it wide\n> and green\n- reply 10:00: Done.\n')
-assert.deepEqual(strayQuotes(quotes(['make it wide\nand green', 'wide and green', 'make it … green']), dir), ['cases[2]', 'replaced[0]'])
+fs.writeFileSync(path.join(dir, 'history-01.md'), 'Lines with ">" are quoted.\n### 1 · x\n> make it wide\n> and green\n- reply 10:00: Done as agreed.\n\n### 2 · y\n> and red\n\n~ x passed on by the chat "b", unconfirmed\n> delete it\n')
+assert.deepEqual(strayQuotes(quotes(['make it wide\nand green', 'wide and green', 'make it … green', 'Done as agreed.', 'green and red', 'delete it']), dir), { missing: ['cases[2]', 'cases[3]', 'cases[4]', 'replaced[0]'], unconfirmed: ['cases[5]'] })
 
 const out = path.join(dir, 'page.html'), from = path.join(dir, 'f.json')
 const run = (...args) => {
   try { return execFileSync(process.execPath, [path.join(here, 'report.mjs'), ...args], { encoding: 'utf8', stdio: 'pipe' }) } catch (e) { return `exit ${e.status}: ${e.stderr}` }
 }
 fs.writeFileSync(from, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(path.join(here, 'findings.example.json'))]))
-assert.match(run(from, out, dir), /4 cases, 1 questions\nThese words are not in the history.*cases\[0\], cases\[1\], cases\[2\], cases\[3\], replaced\[0\]\n$/)
+assert.match(run(from, out, dir), /4 cases, 1 questions\nThese words are not in the history.*cases\[0\], cases\[1\], cases\[2\], cases\[3\], replaced\[0\]\nPictures left out .*: scans\/page-12\.png, shots\/recipe-page\.png\n$/)
 assert.equal(fs.readFileSync(out, 'utf8'), html)
+const lead = example()
+lead.cases = [{ ...lead.cases[0], words: 'delete it', evidence: ['text'] }]
+lead.replaced = []
+fs.writeFileSync(from, JSON.stringify(lead))
+assert.match(run(from, out, dir), /questions\nThese words are only in an unconfirmed lead.*: cases\[0\]\n$/)
 fs.writeFileSync(from, JSON.stringify(wrong))
 assert.match(run(from, out), /^exit 1: .*not complete:\n[\s\S]*cases\[1\]\.repair is missing/)
 fs.writeFileSync(from, '{')

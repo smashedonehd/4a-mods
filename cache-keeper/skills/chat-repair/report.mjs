@@ -38,13 +38,20 @@ export function problems(f) {
   return out
 }
 
-/** The quotes of the user that stand nowhere in the history files of this folder. */
+/** The quotes that are not the user's: those that stand nowhere in the history of this folder, and those that only an unconfirmed lead has. */
 export function strayQuotes(f, dir) {
   const plain = s => String(s).replace(/\s+/g, ' ').trim()
   const files = fs.readdirSync(dir).filter(n => /^history-\d+\.md$/.test(n)).sort()
   if (!files.length) throw new Error(`no history files in ${dir}`)
-  const all = plain(files.map(n => fs.readFileSync(path.join(dir, n), 'utf8').replace(/^> ?/gm, '')).join('\n'))
-  return ['cases', 'replaced'].flatMap(k => f[k].flatMap((c, i) => all.includes(plain(redact(c.words).text)) ? [] : [`${k}[${i}]`]))
+  const own = [], leads = []
+  let words = []
+  for (const line of files.flatMap(n => fs.readFileSync(path.join(dir, n), 'utf8').split('\n'))) {
+    if (/^(?:###|~) /.test(line)) (line[0] === '~' ? leads : own).push(words = [])
+    else if (line.startsWith('>')) words.push(line.slice(1))
+  }
+  const said = (list, words) => list.some(w => plain(w.join('\n')).includes(plain(redact(words).text)))
+  const all = ['cases', 'replaced'].flatMap(k => f[k].map((c, i) => ({ name: `${k}[${i}]`, words: c.words }))).filter(q => !said(own, q.words))
+  return { missing: all.filter(q => !said(leads, q.words)).map(q => q.name), unconfirmed: all.filter(q => said(leads, q.words)).map(q => q.name) }
 }
 
 // The page may be published: no key or password from a transcript goes on it.
@@ -77,8 +84,8 @@ summary{cursor:pointer;font-size:20px;min-height:44px;display:flex;align-items:c
 // The plan is the straight line; each case leaves it, and a repaired one comes back.
 const LEAVES = 'M20 12C46 12 50 40 50 88', RETURNS = 'M16 12C40 12 34 80 50 80S60 12 84 12'
 
-/** The page. Paths of pictures are taken from the folder dir. */
-export function page(findings, dir = '.') {
+/** The page. Paths of pictures are taken from the folder dir; those left out are added to leftOut. */
+export function page(findings, dir = '.', leftOut = []) {
   const f = clean(findings)
   let room = PAGE_MAX - 2 ** 20 // the rest is for the text
   const L = Object.fromEntries(Object.entries(f.labels).map(([k, v]) => [k, esc(v)]))
@@ -87,6 +94,7 @@ export function page(findings, dir = '.') {
     const file = path.resolve(dir, String(name)), type = PICTURE[path.extname(file).slice(1).toLowerCase()]
     const size = fs.statSync(file, { throwIfNoEntry: false })?.size, fits = type && size && size <= PICTURE_MAX && size * 4 / 3 < room
     if (fits) room -= size * 4 / 3
+    else leftOut.push(name)
     return `<figure>${fits ? `<img src="data:image/${type};base64,${fs.readFileSync(file, 'base64')}" alt="${esc(caption)}">` : `<p>${L.noPicture} ${esc(path.basename(file))}</p>`}<figcaption>${rich(caption)}</figcaption></figure>`
   }
   const evidence = list => {
@@ -136,10 +144,12 @@ function main([from, to, historyDir]) {
     const f = JSON.parse(fs.readFileSync(from, 'utf8').trim()) // trim also takes a byte order mark off
     const wrong = problems(f)
     if (wrong.length) return console.error(`${from} is not complete:\n${wrong.slice(0, 20).join('\n')}`), 1
-    const stray = historyDir ? strayQuotes(f, historyDir) : []
-    fs.writeFileSync(to, page(f, path.dirname(from)))
+    const { missing, unconfirmed } = historyDir ? strayQuotes(f, historyDir) : { missing: [], unconfirmed: [] }, leftOut = []
+    fs.writeFileSync(to, page(f, path.dirname(from), leftOut))
     console.log(`${to}: ${f.cases.length} cases, ${f.questions.length} questions`)
-    if (stray.length) console.log(`These words are not in the history. Quote the user exactly and build the page again: ${stray.join(', ')}`)
+    if (missing.length) console.log(`These words are not in the history. Quote the user exactly and build the page again: ${missing.join(', ')}`)
+    if (unconfirmed.length) console.log(`These words are only in an unconfirmed lead, not in a message of the user to this chat: ${unconfirmed.join(', ')}`)
+    if (leftOut.length) console.log(`Pictures left out (missing, over 2 MB, of another kind, or the page is full): ${leftOut.join(', ')}`)
     return 0
   } catch (e) { return console.error(`No page: ${e.message}`), 1 }
 }

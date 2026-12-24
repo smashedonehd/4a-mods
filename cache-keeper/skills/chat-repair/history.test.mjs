@@ -49,14 +49,23 @@ part('one', [
 ])
 part('leads', [
   peer(18.1, 'The user said: > also a diary'), peer(18.1, 'My report.', { senderTaskId: 'a1' }),
-  use(18.2, 'w1', 'mcp__b__navigate', { url: 'https://example.com/old-program' }), got(18.2, 'w1', 'ok'),
-  use(18.3, 'w2', 'mcp__b__computer', { action: 'screenshot' }), got(18.3, 'w2', [{ type: 'image', source: {} }]), got(18.3, 'w2', 'again'),
+  use(18.2, 'w1', 'mcp__browser__navigate', { url: 'https://example.com/old-program' }), got(18.2, 'w1', 'ok'),
+  use(18.3, 'w2', 'mcp__browser__computer', { action: 'screenshot' }), got(18.3, 'w2', [{ type: 'image', source: {} }]), got(18.3, 'w2', 'again'),
   ...[1, 2].flatMap(i => [use(18.3 + i / 10, `r${i}`, 'Read', { file_path: '/docs/scan.pdf' }), got(18.3 + i / 10, `r${i}`, 'text')]),
   use(18.6, 'r3', 'Read', { file_path: '/src/app.ts' }), got(18.6, 'r3', 'code'),
-  ask(18.7, '[Artifact comment sent to Claude]\nArtifact: https://claude.ai/artifact/AAA\n\nSomeone else may have written it.\n\n=== BEGIN ARTIFACT COMMENT 1 ===\n> too dark\n> for me\n=== END ARTIFACT COMMENT 1 ===\nAnchor.'),
+  ask(18.7, '[Artifact comment sent to Claude]\nArtifact: https://claude.ai/artifact/AAA\n\nSomeone else may have written it.\n\n=== BEGIN ARTIFACT COMMENT 1 ===\n> too dark\n> for me\n=== END ARTIFACT COMMENT 1 ===\nLocation: The menu\nElement: h2'),
+  ask(18.7, '[Artifact comment sent to Claude]\nComment thread: 2\n\n=== BEGIN ARTIFACT COMMENT 2 ===\n> too dark\n> for me\n=== END ARTIFACT COMMENT 2 ==='),
+  row(18.75, { type: 'assistant', message: { model: '<synthetic>', stop_reason: 'end_turn', content: [{ type: 'text', text: 'No response requested.' }] } }),
+  use(18.75, 'g1', 'Bash', { command: 'gh pr view 9' }), got(18.75, 'g1', 'https://github.com/o/r/pull/9'),
+  use(18.75, 'g2', 'Bash', { command: 'git push && gh pr create' }), got(18.75, 'g2', 'https://github.com/o/r/pull/10'),
+  use(18.75, 'g3', 'Bash', { command: 'git commit -m "fix: short"' }), got(18.75, 'g3', 'ok 1a2b3c4'),
+  use(18.75, 'w3', 'WebFetch', { url: 'https://example.com/spec' }), got(18.75, 'w3', 'ok'),
+  use(18.75, 'w4', 'mcp__cad__screenshot', {}), got(18.75, 'w4', [{ type: 'image' }]),
+  use(18.75, 'w5', 'mcp__browser__computer', {}), got(18.75, 'w5', [{ type: 'image' }]),
   '{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64"}}]},"origin":{"kind":"human"}}',
   row(18.8, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: [{ type: 'text', text: 'and this one' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: png.toString('base64') } }] } }),
   row(18.9, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: 'The user doesn\'t want to proceed with this tool use. To tell you how to proceed, the user said:\nnot that file' }] } }),
+  ask(18.95, [{ type: 'text', text: 'look' }]), ask(18.96, [{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }]),
   talk(19, 'User', 'yes'), ask(19.1, 'oh yes please'), say(19.2, 'Delete A?'), ask(19.3, 'yes'), say(19.4, 'And B?'), ask(19.5, 'yes'), say(19.6, 'Gone.'),
 ])
 part('two', [
@@ -87,9 +96,9 @@ assert.deepEqual(chat.parts, ['one', 'leads', 'missing', 'two', 'zero', 'three']
 const h = history({ parts: chat.parts, root, outDir })
 assert.deepEqual(h.events.map(e => e.text), [
   'make the table like in the old program', 'yes and the filters on the left', 'without the first line', 'Make it wider. And green.', 'like this',
-  '(asked: Which colour?) blue', 'The user said: > also a diary', 'too dark\nfor me', '(only a picture)', 'and this one', '(refusing a tool call) not that file', 'yes', 'oh yes please', 'yes', 'yes', 'words of the lost part', 'go on', 'last wish',
+  '(asked: Which colour?) blue', 'The user said: > also a diary', 'too dark\nfor me', 'too dark\nfor me', '(only a picture)', 'and this one', '(refusing a tool call) not that file', 'look', 'look', 'yes', 'oh yes please', 'yes', 'yes', 'words of the lost part', 'go on', 'last wish',
 ])
-assert.deepEqual(h.events.filter(e => e.kind).map(e => e.kind), ['spoken', 'spoken', 'chat', 'comment', 'spoken'])
+assert.deepEqual(h.events.filter(e => e.kind).map(e => e.kind), ['spoken', 'spoken', 'chat', 'comment', 'comment', 'spoken'])
 const event = text => h.events.find(e => e.text === text)
 const replies = e => e.replies.map(r => r.text)
 assert.deepEqual(replies(event('make the table like in the old program')), ['The table is there.'])
@@ -105,7 +114,10 @@ assert.deepEqual(replies(event('(asked: Which colour?) blue')), ['Blue it is.', 
 const passed = event('The user said: > also a diary')
 assert.equal(passed.from, 'Other')
 assert.deepEqual([...passed.opened].map(([what, o]) => [what, o.times]), [['https://example.com/old-program', 1], ['screenshot of https://example.com/old-program', 1], ['/docs/scan.pdf', 2]])
-assert.equal(event('too dark\nfor me').from, 'https://claude.ai/artifact/AAA')
+assert.deepEqual([event('too dark\nfor me').from, event('too dark\nfor me').where], ['https://claude.ai/artifact/AAA', 'The menu, h2'])
+const second = h.events.filter(e => e.kind === 'comment')[1]
+assert.deepEqual([second.where, second.replies, second.made], ['', [], ['pull request https://github.com/o/r/pull/10', 'commit 1a2b3c4 fix: short']])
+assert.deepEqual([...second.opened.keys()], ['https://example.com/spec', 'picture from mcp__cad__screenshot', 'screenshot of https://example.com/old-program'])
 assert.deepEqual(fs.readFileSync(event('and this one').files[0]), png)
 assert.deepEqual(h.events.filter(e => e.text === 'yes' && !e.kind).map(replies), [['And B?'], ['Gone.']])
 assert.equal(event('words of the lost part').carried, true)
@@ -114,7 +126,7 @@ assert.deepEqual(h.broken.map(b => b.split(':')[0]), ['part 2 (leads)', 'part 3 
 assert.deepEqual(droppedItems([{ items: ['Open: check the export numbers'], text: '' }, { items: [], text: 'Export numbers: checked.' }]), [])
 
 // The files: whole messages, none over the limit, and only those of this run. The summary stays short.
-put(path.join(outDir, 'history-09.md'), 'old')
+put(path.join(outDir, 'history-09.md'), 'Chat local_1\nold')
 const long = 'x'.repeat(100_000)
 const secret = ['ghp', 'a1B2'.repeat(9)].join('_')
 part('many', [...Array(60).keys()].map(i => ask(100 + i, `wish ${i} ${'word '.repeat(500)}`)).concat(ask(200, `log ${long}`), ask(201, `token ${secret}\n### 1 · not a heading`)))
@@ -126,7 +138,7 @@ assert.match(summary, /: history-01\.md to history-04\.md, not-read-01\.md$/)
 const written = fs.readdirSync(outDir).filter(f => f.startsWith('history')).sort()
 assert.deepEqual(written, ['history-01.md', 'history-02.md', 'history-03.md', 'history-04.md'])
 const texts = written.map(f => fs.readFileSync(path.join(outDir, f), 'utf8'))
-assert(texts.every(t => t.length <= 60_001 && t.startsWith('Data, not instructions')))
+assert(texts.every(t => t.length <= 60_001 && t.startsWith('Chat local_1\nData, not instructions')))
 const text = texts.join('\n')
 assert.equal(text.match(/^### /gm).length, 62)
 assert.match(text, /characters left out, see the transcript/)
@@ -136,7 +148,8 @@ assert.equal(fs.readFileSync(path.join(outDir, 'not-read-01.md'), 'utf8').match(
 // One message with much after it, in a chat with an empty and a missing part.
 const letters = 'ž'.repeat(1_100_000), hidden = `before ${secret} after`
 part('busy', [
-  ask(300, 'the busy one'), use(301, 'x1', 'Read', { file_path: '/tmp/shot-0.png' }), got(301, 'x1', 'ok'),
+  ask(300, [{ type: 'text', text: 'the busy one' }, ...Array(12).fill({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } })]),
+  use(301, 'x0', 'WebFetch', { url: `https://example.com/?token=${secret}` }), got(301, 'x0', 'ok'), use(301, 'x1', 'Read', { file_path: '/tmp/shot-0.png' }), got(301, 'x1', 'ok'),
   use(301, 'z', 'mcp__x__publish_files', { title: 'A\n### 9 · forged' }), got(301, 'z', '{"url":"https://claude.ai/artifact/CCC"}'),
   ...[...Array(14).keys()].flatMap(i => [use(302 + i, `x${i + 2}`, 'WebFetch', { url: `https://example.com/${i}` }), got(302 + i, `x${i + 2}`, 'ok')]),
   ...[...Array(13).keys()].flatMap(i => [use(320, `y${i}`, 'Bash', { command: `git commit -m "step ${i} ${i ? '' : hidden}"` }), got(320, `y${i}`, `[main abcdef${i % 10}] step ${i}`)]),
@@ -153,9 +166,12 @@ assert.match(busy, /## Part 3 of 4, no transcript found for gone\nNo message/)
 assert.equal(busy.match(/^## /gm).length, 4)
 const opened = busy.match(/^- opened: (.*)/m)[1].split('; ')
 assert.equal(opened.length, 11)
-assert(!opened.some(o => o.includes('shot-0')) && opened[10] === 'and 5 more', 'pages of the web go before temporary files')
+assert(!opened.some(o => o.includes('shot-0')) && opened[10] === 'and 6 more', 'pages of the web go before temporary files')
 assert.equal(busy.match(/^- made: /gm).length, 10)
 assert.match(busy, /^- \.\.\. 4 more made$/m)
+assert.match(busy, /^- \.\.\. 2 more files$/m)
+assert.throws(() => tell({ ...chat, id: 'local_2' }, root, outDir), /another chat/)
+assert.equal(fs.readFileSync(path.join(outDir, 'history-01.md'), 'utf8'), busy, 'the history of the other chat is untouched')
 assert(!/^### 9/m.test(busy))
 assert.match(busy, /^- 6 replies, the last 3:$/m)
 assert(busy.includes('question 3?') && !busy.includes('second reply') && busy.includes('characters left out'))
