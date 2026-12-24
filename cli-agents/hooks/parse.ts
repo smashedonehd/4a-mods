@@ -36,7 +36,7 @@ export const TEXT_MAX = 4_000
 // one back when the cut would split an emoji's surrogate pair (as connector-trim's clip)
 const safeEnd = (s: string, n: number) => (/[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n)
 // The engine refuses a whole pane for one control character, and a command's output has its colours in them
-const CONTROLS = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
+const CONTROLS = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|[()][0-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
 export const clip = (raw: string, n: number): string => {
   const s = raw.replace(CONTROLS, '')
   return s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s
@@ -54,18 +54,18 @@ const COMMENT = /^\s*\[Artifact comment sent to Claude\][\s\S]*?\n=== BEGIN ARTI
 
 // Who sent a prompt, and its text without the frame it comes in.
 export const senderOf = (text: string, origin: Origin = {}): Pick<Row, 'text' | 'from' | 'by'> => {
-  const name = isText(origin.name) ? origin.name : ''
+  const name = isText(origin.name) ? clip(origin.name, TOOL_MAX) : ''
   const subagent = `Subagent ${name}`.trim()
   // What a subagent of the worker's own hands back, without the note the app puts before it
   if (isText(origin.handbackReportText)) return { text: origin.handbackReportText.trim(), from: subagent }
   const [, tag, attributes = '', framed = ''] = FRAME.exec(text) ?? []
   const body = framed.replace(RELAYED, '').trim()
   if (tag === 'agent-message') return { text: body.replace(HANDED, (_, report: string) => report.replace(/^ {2}/gm, '')), from: subagent }
-  if (tag === 'scheduled-task') return { text: body, from: / name="([^"]*)"/.exec(attributes)?.[1] }
+  if (tag === 'scheduled-task') return { text: body, from: clip(/ name="([^"]*)"/.exec(attributes)?.[1] ?? '', TOOL_MAX) || undefined }
   if (tag) {
     // This mod sends only what the person types in its pane
     if (attributes.includes(' from-plugin="cli-agents"')) return { text: body, by: 'person' }
-    return { text: body, by: 'chat', from: / from-name="([^"]*)"/.exec(attributes)?.[1] }
+    return { text: body, by: 'chat', from: clip(/ from-name="([^"]*)"/.exec(attributes)?.[1] ?? '', TOOL_MAX) || undefined }
   }
   const comment = COMMENT.exec(text)?.[2]?.replace(/^> ?/gm, '')
   return { text: (comment ?? text).trim(), by: origin.kind === 'human' ? 'person' : undefined, from: name || undefined }
@@ -161,7 +161,7 @@ export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
     } else if (b.type === 'tool_use') {
       if (NOISE.has(b.name ?? '')) skip.add(b.id ?? '')
       else if (b.name === 'REPL') rows.push({ kind: 'repl', id: b.id, at: entry.timestamp, text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
-      else rows.push({ kind: 'tool', id: b.id, at: entry.timestamp, text: toolLine(b.name ?? '?', b.input ?? {}) })
+      else rows.push({ kind: 'tool', id: b.id, at: entry.timestamp, text: clip(toolLine(b.name ?? '?', b.input ?? {}), TEXT_MAX) })
     } else if (b.type === 'tool_result') {
       const text = resultText(b.content).trim()
       if (skip.has(b.tool_use_id ?? '') || !text || /^\(dispatched #\d+\)$/.test(text)) continue
@@ -211,5 +211,5 @@ export const cwdOf = (head: string): string => {
 // A folder's own name; a worktree goes by its repo's
 export const projectOf = (cwd: string): string => {
   const dir = cwd.replace(/\\/g, '/').replace(/\/(\.claude\/worktrees|\.worktrees)\/.*$/, '').replace(/\/+$/, '')
-  return dir.slice(dir.lastIndexOf('/') + 1)
+  return clip(dir.slice(dir.lastIndexOf('/') + 1), TEXT_MAX)
 }

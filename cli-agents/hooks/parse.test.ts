@@ -77,6 +77,8 @@ test("parse: the colours of a command's output go, tabs and line ends stay", () 
   const colours = (text: string) => rowsOf({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: text }] } })[0]?.text
   expect(colours('\x1b[1;32mok \x1b[0m 3 passed\r\n\tin 2 s\x07')).toBe('ok  3 passed\n\tin 2 s')
   expect(colours('see \x1b]8;;https://x.test\x07the page\x1b]8;;\x07, array[0m]')).toBe('see the page, array[0m]')
+  // As `tput sgr0` ends a bold text
+  expect(colours('\x1b[1mbold\x1b(B\x1b[m (B)')).toBe('bold (B)')
 })
 
 test('parse: a cut never splits an emoji', () => {
@@ -119,6 +121,18 @@ test('parse: a message says who sent it and when, between turns and in the middl
   // A mod's prompt has its name; one that says nothing of its sender has none
   expect(rowsOf(user('u7', 'Go on.', { origin: { kind: 'plugin', name: 'night-shift' } }))[0]).toEqual({ kind: 'prompt', id: 'u7', at: T, text: 'Go on.', from: 'night-shift' })
   expect(rowsOf(user('u8', 'Go on.'))[0]).toEqual({ kind: 'prompt', id: 'u8', at: T, text: 'Go on.' })
+})
+
+test('parse: names lose their colours too, and this mod is still known by its own', () => {
+  const name = '\x1b[32mGarden\x07 plans\x1b[0m'
+  const sender = (text: string, more: object = {}) => rowsOf(user('u', text, more)).map(r => [r.by, r.from])[0]
+  expect(sender(framed(` from-name="${name}"`, 'Hi.'), peerOrigin)).toEqual(['chat', 'Garden plans'])
+  expect(sender(framed(' from-name="\x1b]0;x" from-plugin="cli-agents"', 'Hi.'), peerOrigin)).toEqual(['person', undefined])
+  expect(sender('<agent-message from="a1">\nHi.\n</agent-message>', { isMeta: true, origin: { kind: 'peer', name } })).toEqual([undefined, 'Subagent Garden plans'])
+  expect(sender(`<scheduled-task name="${name}">\nHi.\n</scheduled-task>`)).toEqual([undefined, 'Garden plans'])
+  expect(sender('Hi.', { origin: { kind: 'plugin', name } })).toEqual([undefined, 'Garden plans'])
+  expect(sender('Hi.', { origin: { kind: 'plugin', name: '\x07' } })).toEqual([undefined, undefined])
+  expect(rowsOf({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'x', name: 'SendMessage', input: { to: name, message: 'Hi.' } }] } })[0]?.text).toBe('SendMessage → Garden plans: Hi.')
 })
 
 test("parse: what the worker's own subagent hands back is its report, without the app's note", () => {
@@ -273,6 +287,7 @@ test("project: the folder's own name, a worktree's repo, read from the lines tha
   expect(projectOf('C:\\work\\acorn-shop\\.claude\\worktrees\\new-door')).toBe('acorn-shop')
   expect(projectOf('/home/me/acorn-shop/.worktrees/new-door/web')).toBe('acorn-shop')
   expect(projectOf('')).toBe('')
+  expect(projectOf('/home/me/\x1b[1macorn-shop\x07')).toBe('acorn-shop')
   const line = JSON.stringify({ type: 'user', cwd: '/home/me/night-bus' })
   expect(cwdOf(`{"type":"mode"}\n{"cwd":7}\nnull "cwd"\n${line}\n${JSON.stringify({ cwd: '/elsewhere' })}`)).toBe('/home/me/night-bus')
   // The line that the read cut says nothing yet

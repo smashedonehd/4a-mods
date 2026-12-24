@@ -41,6 +41,8 @@ test("chat: what was sent from the pane is the person's, and stands where it was
   expect(shape([brief, read('u1', 3)], [sent[0]!, { ...sent[0]!, at: at(4) }, sent[1]!])).toEqual(['brief:Paint the shed.', 'person:Go on.', 'person:Go on. waits', 'person:And the door? waits'])
   // Read, and dropped from a long transcript since
   expect(shape([brief, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'b*'])
+  // Not so one sent while the oldest work kept was under way, before the first answer kept
+  expect(shape([brief, { ...call('c1'), at: at(1) }, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'c1(Bash: c1>-)', 'person:Go on. waits', 'b*'])
 })
 
 test('chat: rows an older version kept, with no ids and times, still make one', () => {

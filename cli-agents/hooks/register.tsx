@@ -102,8 +102,8 @@ const words = async ($: EngineInterface) => {
 const stateOf = (w: Worker): IconState => (w.status === 'failed' ? 'fail' : w.status === 'done' ? 'done' : w.isQuiet ? 'quiet' : 'run')
 // A worker reads as done after each turn, also one that only paused. It leaves its last step for the
 // app to check off, so that one alone is taken as made; the rest stands as it was reported.
-const madeOf = (w: Worker): number => (w.status === 'done' && w.stepDone >= w.stepTotal - 1 ? w.stepTotal : w.stepDone)
-const shareOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' ? 1 : w.stepTotal ? Math.min(1, Math.max(0, w.stepDone / w.stepTotal)) : 0.5)
+const madeOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' && w.stepDone >= w.stepTotal - 1 ? w.stepTotal : w.stepDone)
+const shareOf = (w: Omit<Worker, 'from'>): number => (w.stepTotal ? Math.min(1, Math.max(0, madeOf(w) / w.stepTotal)) : w.status === 'done' ? 1 : 0.5)
 
 // The icons the person picked, one key a project, so two chats never write over each other's
 const LOOK_KEY = 'look/'
@@ -196,7 +196,7 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
       const w = {
         id,
         title: clip(a.description || 'CLI worker', 120),
-        model: a.model,
+        model: clip(a.model, 120),
         status: a.status,
         isQuiet: a.status === 'running' && a.unresponsive === true,
         project: projects.get(id) ?? was?.project ?? '',
@@ -523,7 +523,7 @@ export const register: Register = on => {
         ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
       ])
       // 40 for what the Text around an error adds
-      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0 || (indents -= 4 * (l.text.split('\n').length - 1)) < 0) + 1)
+      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0 || (l.text.startsWith('  ⎿ ') && (indents -= 4 * (l.text.split('\n').length - 1)) < 0)) + 1)
       if (lines.length < all.length) lines.unshift({ text: s.cut, isError: false })
       return beside(
         key,
@@ -595,7 +595,7 @@ export const register: Register = on => {
           }
           // The person may have gone to another worker meanwhile
           if ((await read($, selected)) !== shown.id) return
-          await update($, sent, () => problem)
+          await update($, sent, () => clip(problem, TEXT_MAX))
           if (!problem) scrollTo($, 'end')
         }}
       />

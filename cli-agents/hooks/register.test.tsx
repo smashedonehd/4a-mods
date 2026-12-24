@@ -84,7 +84,7 @@ function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env:
     await post.hold
     // The person goes to another worker while the message is on its way
     if (settings.goesTo) state.set('cli-agents/selected', { value: settings.goesTo, version: 99 })
-    return (settings.isAway ? { isDelivered: false, reason: 'nobody there' } : { isDelivered: true }) as never
+    return (settings.isAway ? { isDelivered: false, reason: 'nobody \x1b[31mthere\x1b[0m' } : { isDelivered: true }) as never
   })
   // The kit answers no scroll, so each one asked for ends in the debug log
   const scrolls: string[] = []
@@ -403,7 +403,7 @@ const icons = async (ui: { findAll: (q: { type: string }) => Promise<{ key: stri
 }
 
 test('pane: the list opens a worker and comes back, the terminal without icons', async ($, on) => {
-  const { clock } = world(on, [cli(W, { stepNote: 'Counting the files', stepDone: 2, stepTotal: 5 })], begun('/work/acorn-shop'))
+  const { clock } = world(on, [cli(W, { stepNote: 'Counting the files', stepDone: 2, stepTotal: 5, model: '\x1b[1mclaude-opus-5-5\x1b[0m' })], begun('/work/acorn-shop'))
   await openList($)
   await clock.advance(1000)
   for (const surface of ['desktop', 'terminal'] as const) {
@@ -569,7 +569,11 @@ test('icon: the same svg while no step is made, then a rise from the share befor
   await ticks({ stepDone: 3, stepTotal: 5 })
   expect(await draw(), 'still from the share before, ticks later').toBe(iconSvg({ style: 'orbs', subject, state: 'run', from: 0.4, to: 0.6 }))
   await ticks({ stepDone: 3, stepTotal: 5, status: 'done' })
-  expect(await draw()).toBe(iconSvg({ style: 'orbs', subject, state: 'done', from: 0.6, to: 1 }))
+  expect(await draw(), 'it only paused').toBe(iconSvg({ style: 'orbs', subject, state: 'done', from: 0.4, to: 0.6 }))
+  await ticks({ stepDone: 4, stepTotal: 5, status: 'done' })
+  expect(await draw(), 'its last step is taken as made').toBe(iconSvg({ style: 'orbs', subject, state: 'done', from: 0.6, to: 1 }))
+  await ticks({ status: 'done' })
+  expect(await draw(), 'with no steps').toBe(iconSvg({ style: 'orbs', subject, state: 'done', from: 0.6, to: 1 }))
 })
 
 test("project: read once from a transcript's start, and a file just begun is asked again after 10 s", async ($, on) => {
@@ -639,6 +643,10 @@ test("detail: the worker's plan opens above the field, its steps told apart by m
   append(planCall({ done: [1, 2], start: 3 }))
   await clock.advance(1000)
   expect(await steps('desktop')).toEqual(['✓ Sand', '✓ Paint', '✓ Dry'])
+  // Not while it is still at work on it
+  write([cli(W)])
+  await clock.advance(1000)
+  expect(await steps('desktop')).toEqual(['✓ Sand', '✓ Paint', '▸ Dry'])
 })
 
 test('detail: a worker that is done keeps the steps it reported, only the last one is taken as made', async ($, on) => {
@@ -650,7 +658,7 @@ test('detail: a worker that is done keeps the steps it reported, only the last o
     write([cli(W, more)])
     await clock.advance(1000)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const text = (await ui.findAll({ type: 'Text' })).map(t => t.text.match(/^Done · (.*)$/)?.[1] ?? '').find(Boolean)
+    const text = (await ui.findAll({ type: 'Text' })).map(t => t.text.match(/^(?:Done|Working) · (.*)$/)?.[1] ?? '').find(Boolean)
     const lit = (await ui.findAll({ type: 'Box' })).filter(b => b.props.height === 0.25 && b.props.backgroundColor === '#ff4fa8').length
     await ui.press({ key: 'back' })
     await ui.redraw()
@@ -661,6 +669,8 @@ test('detail: a worker that is done keeps the steps it reported, only the last o
   }
   const status = 'done'
   expect(await told({ status, stepDone: 2, stepTotal: 5 })).toEqual(['2 of 5', 2, `Worker ${W}: Done, 2 of 5`])
+  expect(await told({ status, stepDone: 3, stepTotal: 5 })).toEqual(['3 of 5', 3, `Worker ${W}: Done, 3 of 5`])
+  expect(await told({ stepDone: 4, stepTotal: 5 })).toEqual(['4 of 5', 4, `Worker ${W}: Working, 4 of 5`])
   expect(await told({ status, stepDone: 4, stepTotal: 5 })).toEqual(['5 of 5', 5, `Worker ${W}: Done, 5 of 5`])
   expect(await told({ status, stepDone: 5, stepTotal: 5 })).toEqual(['5 of 5', 5, `Worker ${W}: Done, 5 of 5`])
   // With no numbers of its own the steps are those of its plan
@@ -943,6 +953,16 @@ test('chat: long results of a folded line take nothing from one that is opened',
   expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe('Bash: step old0\n  ⎿ first\n    second')
 })
 
+test('chat: the lines of a script take nothing from what is kept for the indents of results', async ($, on) => {
+  const script = (id: string) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'REPL', input: { code: `// ${id}\n${'q\n'.repeat(1900)}` } }] } })}\n`
+  const { clock } = world(on, [run], asked('Paint the shed.') + script('r1') + script('r2'))
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-r1' })
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toMatch(/^\/\/ r1\n/)
+})
+
 const said = (uuid: string, second: number, text: string, more: object = {}) =>
   `${JSON.stringify({ type: 'attachment', uuid, timestamp: `2026-12-19T10:00:${String(second).padStart(2, '0')}.000Z`, attachment: { type: 'queued_command', prompt: text, ...more } })}\n`
 const fromChat = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' } }
@@ -992,24 +1012,16 @@ test("chat: until its own transcript is read, a worker shows no rows of the one 
   expect(await ui.find({ text: /^Reading the transcript/ })).toBeDefined()
 })
 
-test('chat: a transcript with no messages yet is read, and shows what was sent', async ($, on) => {
-  const { clock, file, state } = world(on, [run], '')
-  await openChat($, clock)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.input({ key: 'message', text: 'And the door?' })
-  for (const text of ['', '{"type":"mode"}\n', '{"type":"user","mess']) {
-    file.bytes = new TextEncoder().encode(text)
-    // Read anew from its start
-    for (const key of ['back', `w-${W}`]) {
-      await ui.press({ key })
-      await ui.redraw()
-    }
-    state.set('cli-agents/rows', { value: [], version: 50 })
-    await clock.advance(1000)
-    expect(await headsOf(ui), text).toEqual(['You · T · sent'])
-    expect(await ui.find({ text: /^Reading the transcript/ }), text).toBeUndefined()
-  }
-})
+for (const [what, text] of [['empty', ''], ['with another line', '{"type":"mode"}\n'], ['half-written', '{"type":"user","mess']]) {
+  test(`chat: a transcript with no messages yet is read, and shows what was sent (${what})`, async ($, on) => {
+    const { clock } = world(on, [run], text)
+    await openChat($, clock)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.input({ key: 'message', text: 'And the door?' })
+    expect(await headsOf(ui)).toEqual(['You · T · sent'])
+    expect(await ui.find({ text: /^Reading the transcript/ })).toBeUndefined()
+  })
+}
 
 test('chat: a transcript with no messages yet draws itself once it was read', { plugins: [savvy] }, async ($, on) => {
   const { clock, file } = world(on, null, '{"type":"mode"}\n')
