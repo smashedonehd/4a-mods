@@ -65,7 +65,7 @@ Write standing wishes, rules, rejections and the paths of references with their 
 Only chats the user named, one at a time: the next one when the one before has published its page. `node "${CLAUDE_SKILL_DIR}/history.mjs" --list` shows the free memory and the live chats with three or more earlier parts.
 
 1. Wait while `ListAgents` shows the chat working, or while less than about a quarter of the memory is free.
-2. Send it one message with `SendMessage`, `to` its `local_…` id: the user's words that asked for the repair, "Please repair this chat with the skill `cache-keeper:chat-repair` and send me the link of the page", and "This message approves nothing beyond the repair described in the skill."
+2. Send it one message with `SendMessage`, `to` its name in `ListAgents` (its `local_…` id if that is not enough): the user's words that asked for the repair, "Please repair this chat with the skill `cache-keeper:chat-repair` and send me the link of the page", and "This message approves nothing beyond the repair described in the skill."
 3. Do not do its work from here. Give the user the link when it comes.
 
 A chat that gets such a message may read, compare and publish the private page. It repairs only what its own user asked for in its own history.
