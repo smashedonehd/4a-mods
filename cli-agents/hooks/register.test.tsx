@@ -1425,9 +1425,12 @@ test('pane: a worker at a new message does not show the note of its last turn', 
   }
 })
 
+// What script 1 printed, as it comes in an entry of its own
+const SHED_PRINTED = `${JSON.stringify({ type: 'attachment', attachment: { type: 'poll_events', envelopes: ['<event nonce="n1" kind="repl-eval" at="x" eval="1" ms="5" status="settled">\n<result>shed.txt</result>\n</event>'] } })}\n`
+
 test("chat: a script's number is of its own worker", async ($, on) => {
   const { clock, state, others } = world(on, [run, { ...run, id: 'cli:other', description: 'Other worker' }], asked('List it.') + calls('c', [{ text: '(dispatched #1)' }]))
-  others.set('other', `${JSON.stringify({ type: 'attachment', attachment: { type: 'poll_events', envelopes: ['<event nonce="n1" kind="repl-eval" at="x" eval="1" ms="5" status="settled">\n<result>shed.txt</result>\n</event>'] } })}\n`)
+  others.set('other', SHED_PRINTED)
   await openChat($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   for (const key of ['back', 'w-other']) {
@@ -1441,7 +1444,7 @@ test("chat: a script's number is of its own worker", async ($, on) => {
 test('chat: what a script gives comes in a later read, and stands under its call', async ($, on) => {
   const { clock, append } = world(on, [run], asked('List it.') + calls('c', [{ text: '(dispatched #1)' }, { text: 'second' }]))
   await openChat($, clock)
-  append(`${JSON.stringify({ type: 'attachment', attachment: { type: 'poll_events', envelopes: ['<event nonce="n1" kind="repl-eval" at="x" eval="1" ms="5" status="settled">\n<result>shed.txt</result>\n</event>'] } })}\n`)
+  append(SHED_PRINTED)
   await clock.advance(1000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'fold-c0' })
