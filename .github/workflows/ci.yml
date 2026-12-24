@@ -73,6 +73,11 @@ jobs:
       - name: cache-keeper tests
         shell: bash
         run: node cache-keeper/test/handoff-continue.mjs
+      - name: chat-repair tests
+        shell: bash
+        run: |
+          node cache-keeper/skills/chat-repair/history.test.mjs
+          node cache-keeper/skills/chat-repair/report.test.mjs
       - name: plan-keeper tests
         shell: bash
         run: node plan-keeper/test/plan-keeper.mjs
