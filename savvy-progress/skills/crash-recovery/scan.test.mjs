@@ -32,7 +32,6 @@ const handback = min => [use(min, `h${min}`, 'SubagentHandback'), got(min, `h${m
 const cli = rows => rows.map(e => ({ ...e, entrypoint: 'cli' }))
 const touchedAt = (file, min) => fs.utimesSync(file, new Date(cut + min * 60_000), new Date(cut + min * 60_000))
 const untouched = (id, min) => touchedAt(path.join(root, 'p', `${id}.jsonl`), min)
-const agentsUntouched = (id, min) => { const d = under(id); for (const f of fs.readdirSync(d)) touchedAt(path.join(d, f), min) }
 // The top of a run with a login of its own, such as `claude -p` in a shell of the app, and of the chats the app starts itself.
 const from = (id, ...sessions) => ({ type: 'derived-from', v: 1, sessionId: id, sessions: sessions.map(([via, parent]) => ({ type: 'claude_code_session', id: parent, via, ...['subprocess', 'launch'].includes(via) ? { started: id } : {} })) })
 const started = (id, sessions, rows, entrypoint = 'claude-desktop') => main(id, [{ type: 'session-owner', via: 'login' }, ...sessions.length ? [from(id, ...sessions)] : [], ...rows.map(e => ({ ...e, entrypoint }))])
@@ -171,12 +170,22 @@ app('waits', ['waits'])
 main('waitslong', [ask(-430, 'go'), say(-429, 'Waiting for the agent.')])
 agent('waitslong', 'e2', [ask(-429, 'work'), use(-300, 'x', 'Read')])
 untouched('waitslong', -429)
-agentsUntouched('waitslong', -300)
+for (const f of fs.readdirSync(under('waitslong'))) touchedAt(under('waitslong', f), -300)
 app('waitslong', ['waitslong'])
 // Silent for hours, and its agent handed back just before the crash: nothing is open, but it may not know.
 main('latereport', [ask(-400, 'go'), say(-399, 'Waiting for the agent.')])
 agent('latereport', 'e3', [ask(-399, 'work'), ...handback(-1)])
 app('latereport', ['latereport'])
+// The same with a worker, once in a chat from before the app started.
+for (const [id, min] of [['lateworker', -400], ['lateworkerold', -600]]) {
+  main(id, [ask(min, 'go'), say(min + 1, 'Waiting for the worker.')])
+  untouched(id, min + 1)
+  app(id, [id])
+  started(`${id}w`, [['subprocess', id]], [ask(-20, 'build it'), say(-10, 'Built.')])
+}
+// Used for the first time after the crash: not a silent chat.
+main('newborn', [ask(2, 'go'), say(3, 'Hello.')])
+app('newborn', ['newborn'])
 main('waitsflow', [ask(-430, 'go'), ...launch(-429, 'night'), say(-429, 'Waiting for the workflow.')])
 flowAgent('waitsflow', 'night', use(-2, 'x', 'Read'))
 untouched('waitsflow', -429)
@@ -190,7 +199,8 @@ app('older', ['older'])
 for (const id of ['ancient', 'older']) untouched(id, -599)
 main('calmsince', [ask(-300, 'go'), say(-299, 'All done.')])
 agent('calmsince', 'e4', [ask(-300, 'work'), ...handback(-299.5)])
-agentsUntouched('calmsince', -299.5)
+agent('calmsince', 'e5', [ask(2, 'one more thing'), say(3, 'Done since.')])
+started('w14', [['subprocess', 'calmsince']], [ask(-299, 'build it'), say(-290, 'Built.')]) // its report is as old
 app('calmsince', ['calmsince'])
 
 // Silent for hours with no agent at work: one waits for a command, one for an answer of the user. Nothing says when they ended, if they did.
@@ -259,7 +269,8 @@ started('t5', [['launch', 'byhand']], inTab(-20), 'cli')
 started('t6', [['launch', 'byhand']], [ask(-29, 'build it'), say(-28, 'Built.')], 'cli')
 started('t7', [['clear', 't6']], inTab(-19), 'cli')
 started('t8', [['subprocess', 'byhand']], inTab(-29)) // in a shell of the chat, not in the tab
-const tabs = [['byhand::c1', -29.05, -10], ['tabs::c1', -29.05, -10], ['tabs::c2', -26.05], ['tabs::c3', -23.05, -10], ['tabs::c4', -23.05], ['tabs::c5', -20.05, -19], ['other::c1', -29.05]].map(([tab, typed, closed]) => ({ tab: `local_${tab}`, at: ms(typed), closed: closed && ms(closed) }))
+started('t9', [['launch', 'tabbehind2']], inTab(-29), 'cli')
+const tabs = [['tabbehind::c1', -29.05, -10], ['byhand::c1', -29.05, -10], ['tabs::c1', -29.05, -10], ['tabs::c2', -26.05], ['tabs::c3', -23.05, -10], ['tabs::c4', -23.05], ['tabs::c5', -20.05, -19], ['other::c1', -29.05]].map(([tab, typed, closed]) => ({ tab: `local_${tab}`, at: ms(typed), closed: closed && ms(closed) }))
 
 // The top of a worker does not always say that it has a login of its own.
 main('plainboss', [ask(-30, 'go'), say(-29, 'I wait for the worker.')])
@@ -272,6 +283,14 @@ for (const id of ['behind', 'shelvedbehind']) {
   main(`${id}3`, [from(`${id}3`, ['clear', `${id}2`]), ask(-10, 'handoff'), use(-2, 'x', 'Bash')])
 }
 app('behind', ['behind1'])
+// The same long before the app started, and only a worker was at work, or one in a tab that was closed.
+for (const id of ['sleepbehind', 'tabbehind']) {
+  main(`${id}1`, [ask(-700, 'go'), say(-699, 'Before the clear.')])
+  main(`${id}2`, [from(`${id}2`, ['clear', `${id}1`]), ask(-600, 'handoff'), say(-599, 'I wait for the worker.')])
+  for (const n of [1, 2]) untouched(`${id}${n}`, -599)
+  app(id, [`${id}1`])
+}
+started('w13', [['subprocess', 'sleepbehind2']], working)
 app('shelvedbehind', ['shelvedbehind1'], { isArchived: true })
 
 // A session in a terminal has no app record; one from before the app started is left out. A desktop session without a record was deleted, or its record is lost.
@@ -286,11 +305,11 @@ const r = scan({ root, stores: [store], cut, since, ended, tabs, hours: 3 })
 const byTitle = result => Object.fromEntries(result.interrupted.map(s => [s.title, s]))
 const by = byTitle(r)
 const names = list => list.map(u => u.input.description)
-assert.deepEqual(r.interrupted.map(s => s.title).sort(), ['agents', 'asked', 'behind', 'boss', 'byhand', 'cleared', 'codemode', 'cut', 'flow', 'flows', 'half', 'plainboss', 'prior', 'restarted', 'shell', 'sleeper', 'tabs', 'waits', 'waitsagent', 'waitsanswer', 'waitscommand', 'waitsflow', 'waitslong', 'woken', 'wroteon'], 'two records of one session are one session')
-assert.deepEqual(r.quiet.map(s => s.title).sort(), ['calm', 'compacted', 'latereport', 'long0', 'long1', 'paused', 'stopped'])
-assert.equal(r.older, 3, 'the others are only counted, also the ones from before the app started')
+assert.deepEqual(r.interrupted.map(s => s.title).sort(), ['agents', 'asked', 'behind', 'boss', 'byhand', 'cleared', 'codemode', 'cut', 'flow', 'flows', 'half', 'plainboss', 'prior', 'restarted', 'shell', 'sleepbehind', 'sleeper', 'tabs', 'waits', 'waitsagent', 'waitsanswer', 'waitscommand', 'waitsflow', 'waitslong', 'woken', 'wroteon'], 'two records of one session are one session')
+assert.deepEqual(r.quiet.map(s => s.title).sort(), ['calm', 'compacted', 'latereport', 'lateworker', 'lateworkerold', 'long0', 'long1', 'paused', 'stopped'])
+assert.equal(r.older, 4, 'the others are only counted, also the ones from before the app started')
 const longer = scan({ root, stores: [store], cut, since, ended, tabs, hours: 11 })
-assert.deepEqual(longer.quiet.slice(-4).map(s => s.title), ['calmsince', 'latereport', 'older', 'ancient'], 'more hours also show the ones from before the app started')
+assert.deepEqual(longer.quiet.slice(-7).map(s => s.title), ['calmsince', 'latereport', 'lateworker', 'older', 'ancient', 'lateworkerold', 'tabbehind'], 'more hours also show the ones from before the app started')
 assert.deepEqual(r.archived, ['gone', 'shelvedbehind'].map(title => ({ title, address: `local_${title}` })))
 assert.deepEqual(r.interrupted.slice(-3).map(s => s.title), ['waitsagent', 'waitsanswer', 'waitslong'], 'what is not certain comes last')
 const outside = ['orphan', 'term', 'termboss', 'termsilent', 'termwaits', 'w10', 'w11', 'w6', 'w7', 'w9']
@@ -301,6 +320,7 @@ const tree = s => s.workers.length ? [s.id, ...s.workers.map(tree)] : s.id
 assert.deepEqual(['boss', 'byhand', 'plainboss', 'sleeper', 'tabs'].map(name => tree(by[name])), [['boss2', 'w1', ['w2b', 'w3']], ['byhand', 't5', 't8'], ['plainboss', 'w12'], ['sleeper', 'w5'], ['tabs', 't2', 't3', 't4']])
 assert.deepEqual(tree(r.outside.find(s => s.id === 'termboss')), ['termboss', 'w8'])
 assert.deepEqual(['w6', 'w7', 'w9', 'w10', 'w11'].map(id => r.outside.find(s => s.id === id).starter), ['shelf', undefined, undefined, 'bare', undefined])
+assert.deepEqual(r.interrupted.filter(s => s.behind).map(s => [s.title, s.id]).sort(), [['behind', 'behind3'], ['sleepbehind', 'sleepbehind2']])
 assert.deepEqual([by.behind.id, by.behind.cut, by.behind.words], ['behind3', true, ''], 'the chat goes on under the id its record does not have yet')
 assert.equal(by.boss.cut, false, 'a finished turn that waits for a worker is not cut')
 const quietWords = id => r.quiet.find(s => s.title === id).words
@@ -386,18 +406,18 @@ assert.equal(restart(log.replace('[info] [process-memory] trigger=interval tree_
 assert.equal(restart(log.replace('Starting app {\n2026-01-02 09:59:00', 'willQuit, so quitting\n2026-01-02 09:59:01')).crashed, time('09:59:01'), 'a quit that did not end it')
 // What the old instance itself ended: a stop it only asked for and an end nobody asked for do not count, nor does its quit or anything of the instance before.
 const talk = restart(lines('2 09:00:00 [info] Starting app {', '2 09:01:00 [info] Stopping session local_before', '2 09:01:01 [info] Session local_before query iterator completed', '2 10:00:00 [info] Starting app {',
-  '2 10:01:00 [info] [CCD] Pausing session local_idle (idle_timeout)', '2 10:01:02 [info] Session local_idle query iterator completed', '2 10:02:00 [info] Stopping session local_shut', '2 10:02:01 [info] Session local_shut query iterator completed',
+  '2 10:01:00 [info] [CCD] Pausing session local_idle (idle_timeout)', '2 10:01:02 [info] Session local_idle query iterator completed', '2 10:02:00 [info] Stopping session local_shut', '2 10:02:01 [info] Session local_shut query iterator completed', '2 10:02:10 [info] Archived session local_shelf', '2 10:02:12 [info] Session local_shelf query iterator completed', '2 10:02:20 [info] Archived session local_idleshelf', '2 10:02:30 [info] Unarchived session local_back',
   '2 10:03:00 [info] [CCD] Skipping pause for session local_busy - remote control is active', '2 10:03:01 [info] Stopping session local_asked', '2 10:03:02 [info] Session local_died query iterator completed',
   '2 10:04:00 [info] [terminal] typing into local_idle::c1: typed after 709 ms', '2 10:05:00 [info] [terminal] typing into local_idle::c2: typed after 5 ms', '2 10:06:00 [info] Shell PTY for session local_idle::c1 exited (stale \u2014 already replaced)', '2 10:07:00 [info] [terminal] typing into local_idle::c1: typed after 5 ms', '2 10:08:00 [info] Shell PTY for session local_idle::c1 exited (stale \u2014 already replaced)',
   '2 11:00:00 [info] [CCD] Stopping 2 active session(s) on quit', '2 11:00:00 [info] Stopping session local_quit', '2 11:00:01 [info] Session local_quit query iterator completed', '2 11:01:00 [info] Starting app {'))
-assert.deepEqual(talk.ended, new Map([['local_idle', time('10:01:03')], ['local_shut', time('10:02:02')]]))
+assert.deepEqual(talk.ended, new Map([['local_idle', time('10:01:03')], ['local_shut', time('10:02:02')], ['local_shelf', time('10:02:13')], ['local_idleshelf', time('10:02:21')]]))
 assert.deepEqual(talk.tabs, [{ tab: 'local_idle::c1', at: time('10:04:00'), closed: time('10:06:01') }, { tab: 'local_idle::c2', at: time('10:05:00') }, { tab: 'local_idle::c1', at: time('10:07:00'), closed: time('10:08:01') }])
 
 // The command itself, in a repository whose fsmonitor setting names a program.
 const local = min => { const d = new Date(cut + min * 60_000); return new Date(d - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace('T', ' ') }
 const logFile = path.join(dir, 'main.log')
 const min = t => (t - cut) / 60_000
-const events = [[-420, 'Starting app {'], [-2, '[process-memory] trigger=interval tree_rss_sum=4000MB'], [-1, 'nothing that matters'], ...[...ended].flatMap(([id, t]) => [[min(t) - 0.1, `${id === 'local_paused' ? 'Pausing' : 'Stopping'} session ${id}`], [min(t), `Session ${id} query iterator completed`]]),
+const events = [[-420, 'Starting app {'], [-2, '[process-memory] trigger=interval tree_rss_sum=4000MB'], [-1, 'nothing that matters'], ...[...ended].flatMap(([id, t]) => [[min(t) - 0.1, `${{ local_paused: 'Pausing', local_restarted: 'Stopping' }[id] ?? 'Archived'} session ${id}`], [min(t), `Session ${id} query iterator completed`]]),
   ...tabs.flatMap(x => [[min(x.at), `[terminal] typing into ${x.tab}: typed after 9 ms`], ...x.closed ? [[min(x.closed), `Shell PTY for session ${x.tab} exited (stale)`]] : []])]
   .sort((a, b) => a[0] - b[0]).map(([t, text]) => `${local(t)} [info] ${text}\n`).join('')
 fs.writeFileSync(logFile, `${local(-430)} [info] cut off\n${events}${local(-0.5)} [info] last words\n${'\0'.repeat(7000)}${local(0)} [info] Starting app {\n`)
@@ -407,10 +427,10 @@ const here = ['--root', root, '--store', store, '--log', logFile]
 const command = (...args) => execFileSync(process.execPath, [fileURLToPath(new URL('./scan.mjs', import.meta.url)), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 const run = (...more) => command(...more, ...here)
 const out = run()
-for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}. Memory of the app and its children: 4000 MB at ${local(-2).slice(11)}.`, `The old instance started at ${local(-420)}: everything`, `ended without a quit too, at ${local(-430)}: run this again with --at "${local(-420)}"`, 'INTERRUPTED: 25 app sessions, 10 outside the app, 23 agents, 11 workers', '(desktop app)  orphan\n', 'no readable record in the app: it may have been deleted\n   folder', 'worker (claude -p)  w12\n', 'ARCHIVED, cut off too, not in the counts: gone  local_gone, shelvedbehind  local_shelvedbehind\n', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term\n', `(claude -p)  w6\n   cut mid-turn, last entry ${local(-2)}; not woken\n   started by session shelf, which is not listed\n`,
+for (const line of [`App came back at ${local(0)}. Last line of the old instance: ${local(-0.5)}. Memory of the app and its children: 4000 MB at ${local(-2).slice(11)}.`, `The old instance started at ${local(-420)}: everything`, `ended without a quit too, at ${local(-430)}: run this again with --at "${local(-420)}"`, 'INTERRUPTED: 26 app sessions, 10 outside the app, 23 agents, 12 workers', 'this is transcript behind3, which its record in the app does not have: a message', '(desktop app)  orphan\n', 'no readable record in the app: it may have been deleted\n   folder', 'worker (claude -p)  w12\n', 'ARCHIVED, cut off too, not in the counts: gone  local_gone, shelvedbehind  local_shelvedbehind\n', 'no result: Bash "save the file"', 'agent a4 "job a4": dead\n     no result: Bash', `agent a8 "job a8": dead, wrote until ${local(0.3).slice(11)}\n     no result: Bash`, `not woken, wrote until ${local(0.3).slice(11)}`, '(terminal)  term\n', `(claude -p)  w6\n   cut mid-turn, last entry ${local(-2)}; not woken\n   started by session shelf, which is not listed\n`,
   `   turn finished, still waiting, last entry ${local(-14)}; not woken\n`, `\n   worker (claude -p)  w1\n      cut mid-turn, last entry ${local(-2)}; not woken\n      folder`, `\n   turn finished, still waiting, last entry ${local(-399)}`, 'workflow wf_silent: dead, silent since', '\n   worker (terminal)  w2b\n      turn finished, still waiting', '\n      worker (claude -p)  w3\n         cut mid-turn', '      no result: Bash "its build"',
   `cut mid-turn, silent since ${local(-399).slice(5, 16)}, may have ended before the crash, last entry`, `agent a18 "job a18": dead, silent since ${local(-190).slice(5, 16)}, may have ended before the crash\n     no result: Read "" (${local(-190).slice(11)})\n   last words`,
-  'NOTHING OPEN: 7, and 3 silent for more than 3 hours before the crash (--hours lists them).', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
+  'NOTHING OPEN: 9, and 4 silent for more than 3 hours before the crash (--hours lists them).', 'agent a11 "job a11": dead\n     background, no end seen: Bash "its render"', 'local_broken.json', 'agent b2 "job b2": finished since', 'agent b3 "job b3": running again', 'workflow wf_1-a: dead\n     1 of 2 results saved; open: two', 'workflow wf_again: finished since\n   workflow', 'workflow wf_wroteon: dead\n     0 of 0', 'workflow wf_still: running again', ' uncommitted)', 'background, no end seen: Bash "long check"']) {
   assert.ok(out.includes(line), `${line}\nis not in\n${out}`)
 }
 assert.ok(out.indexOf('workflow wf_silent') > out.indexOf('workflow wf_relaunched'))

@@ -141,7 +141,7 @@ const commands = (uses, told, died, from) => [...uses].filter(([id, u]) => {
   return !end || (end === 'killed' && mtime(u.output) >= died - MIN)
 }).map(([, u]) => u)
 
-/** Unfinished agents of a session: one row per agent id, however many copies a clear left behind. */
+/** Unfinished agents of a session, one row per agent id, however many copies a clear left behind, and when any of its agents was last heard. */
 function deadAgents(files, told, cut, died, from) {
   const byId = new Map()
   for (const file of files) {
@@ -166,7 +166,7 @@ function deadAgents(files, told, cut, died, from) {
     if (b.done && !background.length) continue
     out.push({ id, what, at: b.at, silent: died - b.at > SILENT, wroteOn: wroteOn(stopped, cut), again: wokenAt && now.at, finished: now.handed || now.done, unanswered: unanswered(stopped), background })
   }
-  return out
+  return { agents: out, heard: Math.max(0, ...[...byId.values()].map(a => a.before.at)) }
 }
 
 /** Workflow runs whose end was never announced: saved results against started agents, from the run's journal. */
@@ -217,7 +217,7 @@ function inspect(files, cut, died, from) {
   const background = commands(new Map(ts.flatMap(t => [...t.before.uses])), told, died, from)
   return {
     id: main.id, file: main.file, cwd: main.cwd, entrypoint: main.entrypoint, at: b.at, words: b.words, cut: !b.done && b.at >= from, silent: died - b.at > SILENT, unanswered: unanswered(main.stopped), background, wroteOn: wroteOn(main.stopped, cut),
-    agents: deadAgents(files, told, cut, died, from), runs: deadRuns(ts, told, toldSince, cut, died, from), workers: [], wokenAt: Math.min(...ts.map(t => t.wokenAt || Infinity)),
+    ...deadAgents(files, told, cut, died, from), runs: deadRuns(ts, told, toldSince, cut, died, from), workers: [], wokenAt: Math.min(...ts.map(t => t.wokenAt || Infinity)),
   }
 }
 
@@ -248,6 +248,9 @@ export function restart(logText, at) {
     if (l.includes('active session(s) on quit')) break
     const stop = l.match(/(?:Pausing|Stopping) session (local_[\w-]+)/)?.[1]
     if (stop) asked.add(stop)
+    // Archiving mostly ends the process without such a line.
+    const shelf = l.match(/Archived session (local_[\w-]+)/)?.[1]
+    if (shelf) { asked.add(shelf); ended.set(shelf, time(l) + 1000) }
     const gone = l.match(/Session (local_[\w-]+) query iterator completed/)?.[1]
     if (gone && asked.delete(gone)) ended.set(gone, time(l) + 1000) // the log has whole seconds
     const [, typed, exited] = l.match(/typing into (local_\S+): |Shell PTY for session (local_\S+) exited/) ?? []
@@ -266,7 +269,7 @@ function logOf(file) {
     const start = l.includes('Starting app')
     if (start && last) out.push(last)
     last = l
-    if (start || !out.length || /trigger=interval|(?:Pausing|Stopping) session|iterator completed|quit|typing into|Shell PTY/.test(l)) { out.push(l); last = undefined }
+    if (start || !out.length || /trigger=interval|(?:Pausing|Stopping|Archived) session|iterator completed|quit|typing into|Shell PTY/.test(l)) { out.push(l); last = undefined }
   }
   return [...out, last ?? ''].join('\n')
 }
@@ -311,12 +314,12 @@ export function scan({ root, stores, cut, died = cut, since, ended = new Map(), 
   }
   const from = died - hours * 60 * MIN, back = Math.min(since, from)
   // A silent chat still counts when an agent of it was writing.
-  const agentsWrote = (file, after) => {
+  const agentsWrote = file => {
     const dir = subagents(file)
-    try { return fs.readdirSync(dir, { recursive: true }).some(f => mtime(path.join(dir, f)) >= after) } catch { return false }
+    try { return fs.readdirSync(dir, { recursive: true }).some(f => mtime(path.join(dir, f)) >= since) } catch { return false }
   }
   const all = id => files.get(id) ?? []
-  const fresh = id => all(id).filter(f => mtime(f) >= back || agentsWrote(f, since))
+  const fresh = id => all(id).filter(f => mtime(f) >= back || agentsWrote(f))
   const records = new Map(), shelved = new Map(), app = [], owned = new Map(), unreadable = []
   for (const store of stores) for (const a of list(store)) for (const b of list(path.join(store, a.name))) {
     for (const f of list(path.join(store, a.name, b.name))) {
@@ -341,26 +344,30 @@ export function scan({ root, stores, cut, died = cut, since, ended = new Map(), 
     if (!['clear', 'compact'].includes(from?.via)) return { id: from?.id, via: from?.via, began }
     return owned.has(from.id) ? { chat: owned.get(from.id) } : starter(from.id, seen)
   }
-  // Closing a tab of the app's terminal ends the worker that was typed into it. Not known which of two tabs: the last one.
-  const closed = ({ id, via, began }) => Math.max(...tabs.filter(x => via === 'launch' && x.tab.split('::')[0] === owned.get(id) && x.at <= began && began - x.at < MIN).map(x => x.closed))
-  // The app can go down before it saves the id that a clear gave to a chat.
-  const unowned = [...files.keys()].filter(id => !owned.has(id) && fresh(id).length)
-  for (const id of unowned) {
-    const { chat } = starter(id)
-    if (!chat) continue
+  // The chat of a transcript. The app can go down before it saves the id that a clear gave to a chat.
+  const behind = new Set()
+  const hostOf = id => {
+    const chat = owned.get(id) ?? starter(id).chat
+    if (!chat || owned.has(id)) return chat
     owned.set(id, chat)
+    behind.add(id)
     for (const kept of [records, shelved]) kept.get(chat)?.ids.add(id)
+    return chat
   }
+  // Closing a tab of the app's terminal ends the worker that was typed into it. Not known which of two tabs: the last one.
+  const closed = ({ id, via, began }) => Math.max(...tabs.filter(x => via === 'launch' && x.tab.split('::')[0] === hostOf(id) && x.at <= began && began - x.at < MIN).map(x => x.closed))
   // Without a record: terminals, `claude -p` workers, test runs. A chat of the app without one was deleted, or its record is lost.
-  const other = new Map()
-  for (const id of unowned) {
-    const s = !owned.has(id) && inspect(fresh(id), cut, died, since)
-    if (s && open(s) && !(s.at <= closed(starter(id)))) other.set(id, s)
+  const other = new Map(), reported = new Set()
+  for (const id of [...files.keys()].filter(id => !owned.has(id) && fresh(id).length && !hostOf(id))) {
+    const s = inspect(fresh(id), cut, died, since)
+    if (!s) continue
+    const by = starter(id)
+    if (!open(s)) { if (s.at >= from) reported.add(hostOf(by.id)) } else if (!(s.at <= closed(by))) other.set(id, s)
   }
   // A session waits for the workers it started, also when its own turn was finished. The loop comes to the ones it adds as well.
   const workers = new Map(), outside = []
   for (const [id, s] of other) {
-    const by = starter(id), up = s.starter = by.id, host = owned.get(up)
+    const by = starter(id), up = s.starter = by.id, host = hostOf(up)
     s.login = by.via === 'subprocess' || origin(s.file).login
     s.unrecorded = s.entrypoint === 'claude-desktop' && !s.login && stores.length > 0
     const above = host || !files.has(up) ? undefined : other.get(up) ?? inspect(all(up), cut, died, since)
@@ -372,9 +379,9 @@ export function scan({ root, stores, cut, died = cut, since, ended = new Map(), 
   let untouched = 0
   for (const [address, { title, ids }] of records) {
     const mine = workers.get(address) ?? [], its = [...ids].flatMap(fresh)
-    const s = inspect(its, cut, died, beganAt(address)) ?? (mine.length ? inspect([...ids].flatMap(all), cut, died, beganAt(address)) : undefined)
-    // The report of an agent that ended just before the crash may never have reached its silent chat.
-    if (s) app.push({ ...s, title, address, workers: mine, recent: s.at >= from || its.some(f => agentsWrote(f, from)) })
+    const s = inspect(its, cut, died, beganAt(address)) ?? (mine.length || reported.has(address) ? inspect([...ids].flatMap(all), cut, died, beganAt(address)) : undefined)
+    // The report of an agent or worker that ended just before the crash may never have reached its silent chat.
+    if (s) app.push({ ...s, title, address, workers: mine, behind: behind.has(s.id), recent: s.at >= from || s.heard >= from || reported.has(address) })
     else outside.push(...mine)
     if (!s && !its.length && [...ids].some(id => files.has(id))) untouched++
   }
@@ -405,6 +412,7 @@ function show(s, head) {
   const kind = s.entrypoint === 'cli' ? '(terminal)' : s.login || s.entrypoint !== 'claude-desktop' ? '(claude -p)' : '(desktop app)'
   const out = [`${head} ${s.title ?? kind}  ${s.address ?? s.id}`]
   out.push(`   ${s.cut ? `cut mid-turn${unsure(s)}` : 'turn finished, still waiting'}, last entry ${stamp(s.at)}; ${s.wokenAt < Infinity ? `working again since ${stamp(s.wokenAt).slice(11)}` : `not woken${until(s)}`}`)
+  if (s.behind) out.push(`   this is transcript ${s.id}, which its record in the app does not have: a message may reach the chat as it was before a clear`)
   if (s.unrecorded) out.push('   no readable record in the app: it may have been deleted')
   if (s.starter && head !== 'worker') out.push(`   started by session ${s.starter}, which is not listed`)
   if (!folders.has(s.cwd)) folders.set(s.cwd, fs.existsSync(s.cwd ?? '') ? gitState(s.cwd) : 'MISSING')
