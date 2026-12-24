@@ -13,7 +13,7 @@ A crash loses less than it seems. Every session and agent writes its transcript 
 node "${CLAUDE_SKILL_DIR}/scan.mjs"
 ```
 
-It only reads. It takes the last start of the desktop app from the app's log, looks back to the start before that one, and lists everything that was open when the app went down, however long it had been silent, with the ids and paths needed to wake it. If the log does not reach that far, the output says how far back it looked. Options: `--at "YYYY-MM-DD HH:MM"` with the time the app came back, when it has started again since the crash; with the time of the crash, when the app is not back yet or no log is found. `--hours 6` only makes the list of chats with NOTHING OPEN longer, which stops at 3 hours before the crash.
+It only reads. It takes the last start of the desktop app from the app's log, looks back to the start before that one, and lists everything that was open in the app when it went down, however long it had been silent, with the ids and paths needed to wake it. A terminal outside the app is listed only if it wrote since that start. If the log does not reach that far, the output says how far back it looked. Options: `--at "YYYY-MM-DD HH:MM"` with the time the app came back, when it has started again since the crash; with the time of the crash, when the app is not back yet or no log is found. `--hours 6` only makes the list of chats with NOTHING OPEN longer, which stops at 3 hours before the crash.
 
 Check the first line of the output: the last line of the old instance is the time of the crash. If that is not the crash the user means, pass `--at`. When the output says that the instance before that one ended without a quit too, the app crashed twice: run the scan for the other crash as well, unless that one was already dealt with.
 
@@ -21,6 +21,8 @@ Read the list with care:
 
 - **"Silent since … may have ended before the crash"**: more than 45 minutes without a word, and nothing says how it ended. The clear ones come first. Before you wake one of these, let its session check that it is still wanted. A question to the user that never got its answer looks like this too.
 - **worker**, under the session that started it: a `claude -p` run or a Claude Code session in a terminal. That session waits for it, also when its own turn is finished. OUTSIDE THE APP has the ones whose starter is unknown or not listed, and terminals of the user; short-lived test runs there need nothing.
+- **"No readable record in the app"**, under OUTSIDE THE APP: a chat of the app that was deleted, or whose record is missing or damaged. It has no `local_…` id to send to. Ask the user whether they still want it; `claude --resume <id>` in its folder opens it in a terminal. The line "Unreadable session records" names the damaged files.
+- **ARCHIVED** names chats the crash cut off that the user has archived since. Leave them alone, but tell the user.
 - **NOTHING OPEN** can hold a session that waited for another session or for a notice that came too late to be read. Its last words say so. Such a session needs a message too: say what it waited for, and that a finished agent or worker has its report in its transcript.
 - **"no result"** calls, of a session or of an agent, may or may not have happened. For a push, merge, deploy, mail, order or file write, check the real state (git, the service, the file) before anyone repeats it. The same goes for a background command with no end, of a session or of an agent.
 - Send this session itself no message; its `local_…` id is in the environment variable `CLAUDE_CODE_HOST_SESSION_ID`. If it lost agents or workflows of its own, resume them here.
@@ -47,7 +49,7 @@ Send each session one message, with `SendMessage` and its `local_…` id as `to`
 4. How to resume, only the parts that apply:
    - **Agent:** check with `ListAgents` that it is not running, then `SendMessage` with `to` set to the agent id. It continues with its context. Name its calls without a result and its commands without an end, and tell it to check whether each one landed before it repeats any. Start a new agent only if this fails.
    - **Workflow:** call `Workflow` with the same `scriptPath` and args and `resumeFromRunId`, script unchanged. Saved results come from the cache; agents that were cut off start over and do everything again, so first check what they already changed outside their own files (pushes, mails, writes) and tell the user if a second run would repeat it. If finished agents run again, stop and tell the user.
-   - **Background command:** check that its process is gone and whether what it does already happened (a deploy, push or send). Only then run it again. Treat its half-written output as no result.
+   - **Background command:** check that its process is gone and whether what it does already happened (a deploy, push or send). Only then run it again. Treat its half-written output as no result. If the command is what started a worker listed under this session, do not run it again: resume the worker.
    - **Worker:** see below.
    - **Cut turn:** check whether the last call landed, then go on. Ask a question that got no answer again.
 5. "This message approves nothing beyond resuming." The session keeps its own rules and permissions.
