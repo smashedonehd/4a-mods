@@ -37,6 +37,8 @@ test("chat: what was sent from the pane is the person's, and stands where it was
   const read = (id: string, minute: number): Row => ({ ...brief, id, at: at(minute), text: 'Go on.' })
   // The same words from another chat, before it was sent, are that chat's
   expect(shape([brief, read('u1', 1), says('b', 3), read('u2', 4)], sent.slice(0, 1))).toEqual(['brief:Paint the shed.', 'chat:Go on.', 'b*', 'person:Go on.'])
+  // Of two that wait, the one read leaves the other waiting, the same words too
+  expect(shape([brief, read('u1', 3)], [sent[0]!, { ...sent[0]!, at: at(4) }, sent[1]!])).toEqual(['brief:Paint the shed.', 'person:Go on.', 'person:Go on. waits', 'person:And the door? waits'])
   // Read, and dropped from a long transcript since
   expect(shape([brief, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'b*'])
 })

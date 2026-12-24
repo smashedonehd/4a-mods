@@ -7,7 +7,7 @@ type Call = { text?: string; result?: Row }
 type Message = { key: string; text: string; at?: string }
 export type Item =
   | (Message & { kind: 'in'; from?: string; by?: Row['by']; isBrief: boolean; /** Sent, not read yet. */ isWaiting?: boolean })
-  | (Message & { kind: 'out'; /** The last before something is sent to it: the one with the icon. */ isLast: boolean })
+  | (Message & { kind: 'out'; /** The last before something is sent to it: the newest of these have the icon. */ isLast: boolean })
   | { kind: 'work'; key: string; calls: Call[] }
   | { kind: 'system'; key: string; text: string }
 

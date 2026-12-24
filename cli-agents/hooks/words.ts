@@ -30,6 +30,7 @@ type Words = {
   incoming: string
   chat: (name?: string) => string
   you: string
+  picture: string
   unread: string
   agent: string
   whole: (isBrief: boolean) => string
@@ -68,6 +69,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     incoming: 'Message',
     chat: name => (name ? `from the chat ${name}` : 'from another chat'),
     you: 'You',
+    picture: 'Picture',
     unread: 'sent',
     agent: 'Agent',
     whole: isBrief => (isBrief ? 'Whole brief ▾' : 'Whole message ▾'),
@@ -109,6 +111,7 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     incoming: 'Zpráva',
     chat: name => (name ? `z chatu ${name}` : 'z jiného chatu'),
     you: 'Ty',
+    picture: 'Obrázek',
     unread: 'odesláno',
     agent: 'Agent',
     whole: isBrief => (isBrief ? 'Celé zadání ▾' : 'Celá zpráva ▾'),

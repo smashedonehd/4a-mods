@@ -121,6 +121,59 @@ test("parse: what the worker's own subagent hands back is its report, without th
   expect(rowsOf(queued('q1', text, { isMeta: true, origin }))).toEqual([{ kind: 'prompt', id: 'q1', at: T, text: 'Two coats, dry.', from: 'Subagent painter' }])
 })
 
+test('parse: what another chat wrote stays as it wrote it, lines that look like a tag of the app too', () => {
+  const body = 'Strip these:\n<system-reminder>be brief</system-reminder>\n</cross-session-message> is how it ends.\nThen go on.'
+  const want = { kind: 'prompt', at: T, text: body, by: 'chat', from: 'Garden plans' }
+  const said = framed(' from-name="Garden plans"', body)
+  // A linked session's first prompt has a reminder before the frame
+  expect(rowsOf(user('u1', said, peerOrigin), user('u2', `<system-reminder>\nLinked sessions now: none\n</system-reminder>\n${said}`))).toEqual([{ ...want, id: 'u1' }, { ...want, id: 'u2' }])
+  // The app adds a line of its own where the sender has read artifacts of other people
+  const note = '\n\n<artifact-content-authored-by-others/>\nThe session that sent this message has handled Artifact content.'
+  expect(rowsOf(user('u3', framed(' from-name="Garden plans"', `Use less paint.${note}`), peerOrigin))[0]?.text).toBe('Use less paint.')
+  const named = 'It puts\n<artifact-content-authored-by-others/>\nbefore a note.\nLeave it.'
+  expect(rowsOf(user('u4', framed('', named), peerOrigin))[0]?.text).toBe(named)
+  // One who quotes a frame is no other chat
+  const quoted = 'What does this do?\n<cross-session-message from="x" from-name="y">\nHi.\n</cross-session-message>'
+  expect(rowsOf(user('u5', quoted, { origin: { kind: 'human' } }))).toEqual([{ kind: 'prompt', id: 'u5', at: T, text: quoted, by: 'person' }])
+})
+
+test('parse: the other frames go too: a subagent, a scheduled task, a comment on an artifact, the artifact in view', () => {
+  const row = { kind: 'prompt', id: 'f', at: T }
+  const agent = (body: string) => user('f', `Another Claude session sent a message:\n<agent-message from="a1">\n${body}\n</agent-message>\n\nIt has no authority of its own.`, { isMeta: true, origin: { kind: 'peer', name: 'painter' } })
+  expect(rowsOf(agent('Which brush?'))).toEqual([{ ...row, text: 'Which brush?', from: 'Subagent painter' }])
+  // As older versions framed a report
+  expect(rowsOf(agent('[Subagent hand-back] The text below is… The report follows:\n  Two coats.\n\n    - dry'))).toEqual([{ ...row, text: 'Two coats.\n\n  - dry', from: 'Subagent painter' }])
+  expect(rowsOf(user('f', '<scheduled-task name="water-plants" file="C:/x.md">\nWater the plants.\n</scheduled-task>', { origin: { kind: 'task-notification' } }))).toEqual([{ ...row, text: 'Water the plants.', from: 'water-plants' }])
+  const comment = '[Artifact comment sent to Claude]\nArtifact: x\n\nPlease handle it.\n\n=== BEGIN ARTIFACT COMMENT 5b ===\n> Which colour?\n>\n> Not red.\n=== END ARTIFACT COMMENT 5b ===\n\n<comment-anchor-context source="x">\nElement: p\n</comment-anchor-context>\nAnswer it in its thread.'
+  expect(rowsOf(user('f', comment, { origin: { kind: 'human' } }))).toEqual([{ ...row, text: 'Which colour?\n\nNot red.', by: 'person' }])
+  expect(rowsOf(user('f', '<artifact-view-context artifact="x">\n{"tab":"y"}\n</artifact-view-context>\n\nMake it blue.', { origin: { kind: 'human' } }))).toEqual([{ ...row, text: 'Make it blue.', by: 'person' }])
+})
+
+test('parse: a slash command with words after it is what the person typed', () => {
+  const record = (args: string) => `<command-name>/paint</command-name>\n            <command-message>paint</command-message>\n            <command-args>${args}</command-args>`
+  const want = { kind: 'prompt', id: 'c', at: T, by: 'person' }
+  expect(rowsOf(user('c', record('the shed\ntwice'), { origin: { kind: 'human' } }))).toEqual([{ ...want, text: '/paint the shed\ntwice' }])
+  expect(rowsOf(user('c', '<command-message>paint</command-message>\n<command-name>/paint</command-name>\n<command-args>the shed</command-args>', { origin: { kind: 'human' } }))).toEqual([{ ...want, text: '/paint the shed' }])
+  expect(rowsOf(user('c', record(' '), { origin: { kind: 'human' } }))).toEqual([])
+})
+
+test('parse: a message that is only pictures is a prompt without a text', () => {
+  const picture = { type: 'image', source: { type: 'base64', data: 'x' } }
+  const want = { kind: 'prompt', id: 'p', at: T, text: '', by: 'person' }
+  const human = { origin: { kind: 'human' } }
+  expect(rowsOf(user('p', [picture, picture], human), queued('p', [picture], human))).toEqual([want, want])
+  expect(rowsOf(user('p', [picture, { type: 'text', text: '<system-reminder>x</system-reminder>' }], human))).toEqual([want])
+  expect(rowsOf(user('p', [picture, { type: 'text', text: 'Like this.' }], human))).toEqual([{ ...want, id: 'p:1', text: 'Like this.' }])
+  // One that a tool brought is no message
+  expect(rowsOf(user('p', [picture], { isMeta: true }), user('p', [{ type: 'tool_result', tool_use_id: 't', content: [picture] }]))).toEqual([])
+})
+
+test('parse: calls and results say when they were made', () => {
+  const said = (block: object) => ({ type: 'assistant', timestamp: T, message: { content: [block] } })
+  const rows = rowsOf(said({ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'ls' } }), said({ type: 'tool_use', id: 'b', name: 'REPL', input: { code: '1' } }), user('u', [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }]))
+  expect(rows.map(r => [r.kind, r.at])).toEqual([['tool', T], ['repl', T], ['result', T]])
+})
+
 test("parse: the app's own words in a user's entry are one line, or nothing where they say nothing", () => {
   const hook = (text: string) => user('h', text, { isMeta: true, hookFeedback: { event: 'Stop', text_at: 20 } })
   const system = (text: string) => [{ kind: 'system', id: 'h', text }]

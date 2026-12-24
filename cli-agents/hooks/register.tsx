@@ -14,9 +14,12 @@ const PANE = 'cli-agents'
 const DRAW_MAX = 80_000
 // And at most this many rows
 const ROWS_MAX = 2_000
-// The desktop draws no tree over 262,144 characters of JSON, the svgs' own included (an icon has
-// 6,000 to 13,000), and keeps the old drawing. This leaves room for what the engine adds to it.
+// The desktop app does not draw a tree that is too large and keeps the old drawing. Its code names
+// 262,144 characters; what it counts was not tried in the running app, so here everything counts:
+// the JSON of the whole tree, svgs too (an icon has 6,000 to 16,500), with room for the engine's own.
 const TREE_MAX = 230_000
+// So only this many answers have the icon, the newest ones: with one at each, a long chat did not fit
+const FACES = 4
 // How many messages and pieces of work are drawn at first, and more with each press for older ones
 const PAGE = 40
 // How many messages sent from the pane are kept, to know them in the transcripts
@@ -44,8 +47,8 @@ const savvyAgents = { plugin: 'savvy-progress', key: 'agents' } as const
 const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 
 // The follower of the shown worker's transcript file; it starts over on a reload or another pick.
-// `since` is the first message the pane draws of it, the brief aside.
-type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean; since?: string }
+// `isWhole` once it was read to its end; `since` is the first message the pane draws of it, the brief aside.
+type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean; isWhole?: boolean; since?: string }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
 // Each worker's project, once its transcript told it; '' when its start names no folder
@@ -205,8 +208,8 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
     .sort((a, b) => RANK[stateOf(a)] - RANK[stateOf(b)])
 }
 
-// Reads what the shown worker's file gained since the last tick.
-const pull = async ($: EngineInterface, id: string): Promise<void> => {
+// Reads what the shown worker's file gained since the last tick; answers whether that was all of it.
+const pull = async ($: EngineInterface, id: string): Promise<boolean> => {
   if (follow?.id !== id) {
     follow = { id, offset: 0, rest: '', skip: new Set(), rows: [], plan: [] }
     await update($, rows, () => [])
@@ -214,21 +217,22 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   }
   const f = follow
   const path = await findPath($, id)
-  if (!path) return
+  if (!path) return false
   const { size } = await $.fs.stat(path)
   if (size < f.offset) {
     follow = undefined
     return pull($, id)
   }
-  if (size === f.offset) return
+  if (size === f.offset) return true
   const length = Math.min(READ_MAX, size - f.offset)
+  const isAll = length < READ_MAX
   const { base64 } = await $.fs.read(path, { as: 'bytes', offset: f.offset, length })
   const bytes = Uint8Array.fromBase64(base64)
   // Bytes are cut, not text, so the offset is exact whatever the file holds: whole
   // lines only, and a line over READ_MAX in pieces cut before a split character.
   let cut = bytes.lastIndexOf(10) + 1
   if (!cut) {
-    if (length < READ_MAX) return
+    if (isAll) return true
     cut = charStart(bytes)
   }
   f.offset += cut
@@ -237,7 +241,7 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   f.rest = parsed.rest
   f.plan = parsed.plan
   if (JSON.stringify(f.plan) !== JSON.stringify(await read($, plan))) await update($, plan, () => f.plan)
-  if (!parsed.rows.length) return
+  if (!parsed.rows.length) return isAll
   const isFirst = !f.rows.length
   const all = [...f.rows, ...parsed.rows]
   // The brief stays in front. parse.ts has cut it to 4,000 characters, so its place is set aside whole
@@ -253,6 +257,7 @@ const pull = async ($: EngineInterface, id: string): Promise<void> => {
   }
   await update($, rows, () => f.rows)
   if (isFirst) scrollTo($, 'end')
+  return isAll
 }
 
 // Where a chunk ends on a whole character: before a UTF-8 sequence the chunk cut short.
@@ -266,7 +271,8 @@ const charStart = (bytes: Uint8Array): number => {
 
 // At the end the pane keeps up with a growing chat until the person scrolls. So it is sent there
 // when a chat opens and when they write, never for new messages.
-const scrollTo = ($: EngineInterface, to: 'start' | 'end'): void => void $.ui.scroll({ in: PANE, to }).catch(() => undefined)
+const scrollTo = ($: EngineInterface, to: 'start' | 'end'): void =>
+  void $.ui.scroll({ in: PANE, to }).catch(err => $.ui.log(`cli-agents: scroll to ${to}: ${String(err)}`, { to: 'debug' }))
 const select = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
   await update($, sent, () => '')
@@ -312,7 +318,11 @@ export const register: Register = on => {
         }
         if (!(await $.ui.panes()).some(p => p.id === PANE)) return
         const [list, sel] = await Promise.all([syncWorkers($), read($, selected)])
-        if (list.some(w => w.id === sel)) await pull($, sel)
+        if (list.some(w => w.id === sel) && (await pull($, sel)) && follow && !follow.isWhole) {
+          follow.isWhole = true
+          // Written only to draw the pane again, which a transcript with no messages yet does not
+          await update($, rows, kept => [...kept])
+        }
         for (const w of list) if (!w.project) await findProject($, w.id)
         if (list.some(w => !w.project && projects.get(w.id))) await syncWorkers($)
       })()
@@ -412,8 +422,9 @@ export const register: Register = on => {
     const allSteps = await read($, plan)
     const allMine = await read($, mine)
     const isCut = isRead && !!follow?.isCut
-    // Until a transcript that is there is read, what was sent earlier would look unread
-    const chat = isRead && (allRows.length || !paths.has(id)) ? chatOf(allRows, allMine.filter(m => m.to === id), isCut) : []
+    const isWhole = isRead && !!follow?.isWhole
+    // Until a transcript that is there is read to its end, what was sent earlier would look unread
+    const chat = isRead ? chatOf(allRows, isWhole || !paths.has(id) ? allMine.filter(m => m.to === id) : [], isCut) : []
     // A worker leaves its last step in progress for the app to check off
     const todo = !isRead ? [] : shown.status === 'done' ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const note = await read($, sent)
@@ -483,28 +494,32 @@ export const register: Register = on => {
       const what = m.isBrief ? s.brief : s.incoming
       const who = isYou ? s.you : m.by === 'chat' ? `${what} ${s.chat(m.from)}` : (!m.isBrief && m.from) || what
       const isLong = isLongerThan(3, m.text, bodyColumns)
-      const isWhole = !isLong || open.includes(m.key)
+      const isShort = isLong && !open.includes(m.key)
       return (
         <Box key={m.key} flexDirection="column" alignItems={Svg ? 'flex-end' : 'stretch'} marginLeft={side}>
           {head('▶', [who, timeOf(m.at), m.isWaiting ? s.unread : ''])}
           <Box {...bubble(isYou ? MINE : QUIET[look.subject])}>
-            <Text {...ink} wrap="wrap" maxLines={isWhole ? undefined : 3}>
-              {isWhole ? m.text : clip(m.text, 600)}
+            <Text {...ink} wrap="wrap" maxLines={isShort ? 3 : undefined}>
+              {isShort ? clip(m.text, 600) : m.text || s.picture}
             </Text>
           </Box>
-          {isLong && <Button key={`whole-${m.key}`} plain dimColor label={isWhole ? s.less : s.whole(m.isBrief)} onPress={() => toggle(m.key)} />}
+          {isLong && <Button key={`whole-${m.key}`} plain dimColor label={isShort ? s.whole(m.isBrief) : s.less} onPress={() => toggle(m.key)} />}
         </Box>
       )
     }
-    const workOf = ({ key, calls }: Extract<Item, { kind: 'work' }>) => {
+    // Opened, it takes `room` characters at most: the newest of its calls
+    const workOf = ({ key, calls }: Extract<Item, { kind: 'work' }>, room: number) => {
       const isUnfolded = open.includes(key)
       const errors = calls.filter(c => c.result?.isError).length
       const label = `${isUnfolded ? '▾' : '▸'} ${s.calls(calls.filter(c => c.text !== undefined).length)}`
       // One Text for all of them: a node a call would be more than the desktop draws
-      const lines = calls.flatMap(({ text, result }) => [
+      const all = calls.flatMap(({ text, result }) => [
         ...(text === undefined ? [] : [{ text, isError: false }]),
         ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
       ])
+      // 40 for what the Text around an error adds
+      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0) + 1)
+      if (lines.length < all.length) lines.unshift({ text: s.cut, isError: false })
       return beside(
         key,
         undefined,
@@ -524,9 +539,11 @@ export const register: Register = on => {
         ),
       )
     }
-    const draw = (item: Item) => {
+    // None while the icons to pick from take their place
+    const faces = new Set(isOpen ? [] : chat.filter(m => m.kind === 'out' && m.isLast).slice(-FACES))
+    const draw = (item: Item, room: number) => {
       if (item.kind === 'in') return incoming(item)
-      if (item.kind === 'work') return workOf(item)
+      if (item.kind === 'work') return workOf(item, room)
       if (item.kind === 'system') {
         return beside(
           item.key,
@@ -538,7 +555,7 @@ export const register: Register = on => {
       }
       return beside(
         item.key,
-        item.isLast && icon(shown, 28, true),
+        faces.has(item) && icon(shown, 28, true),
         head('●', [Svg ? '' : s.agent, timeOf(item.at)]),
         // As wide as its text; with more lines there may be a table or code, wider than the pane itself
         <Box {...bubble(NEUTRAL, CLEAR)} alignSelf={Svg && !item.text.includes('\n') ? 'flex-start' : 'auto'} flexDirection="column">
@@ -563,15 +580,18 @@ export const register: Register = on => {
         onSubmit={async text => {
           if (!text.trim()) return
           const at = new Date(await $.clock.now()).toISOString()
+          let problem = ''
           try {
             const r = await $.session.send({ to: { sessionId: shown.id }, text })
-            if (!('isDelivered' in r && r.isDelivered)) return void (await update($, sent, () => s.notDelivered(('reason' in r && r.reason) || s.noReason)))
-            await update($, sent, () => '')
-            await update($, mine, all => [...all, { to: shown.id, text: clip(text.trim(), TEXT_MAX), at }].slice(-MINE_MAX))
-            scrollTo($, 'end')
+            if ('isDelivered' in r && r.isDelivered) await update($, mine, all => [...all, { to: shown.id, text: clip(text.trim(), TEXT_MAX), at }].slice(-MINE_MAX))
+            else problem = s.notDelivered(('reason' in r && r.reason) || s.noReason)
           } catch (err) {
-            await update($, sent, () => s.notSent(String(err)))
+            problem = s.notSent(String(err))
           }
+          // The person may have gone to another worker meanwhile
+          if ((await read($, selected)) !== shown.id) return
+          await update($, sent, () => problem)
+          if (!problem) scrollTo($, 'end')
         }}
       />
     )
@@ -654,13 +674,15 @@ export const register: Register = on => {
       if (follow) follow.since = undefined
       return update($, pages, n => n + 1)
     }
-    const briefing = brief && draw(brief)
+    const briefing = brief && draw(brief, 0)
     const messages: RenderChildren[] = []
     let room = TREE_MAX - JSON.stringify([top, briefing, end]).length
     for (const item of [...wanted].reverse()) {
-      const drawn = draw(item)
+      if (room <= 0) break
+      const drawn = draw(item, room)
       room -= JSON.stringify(drawn).length
-      if (room < 0) break
+      // What the person opened stays all the same, or it could not be shut again
+      if (room < 0 && !open.includes(item.key)) break
       messages.unshift(drawn)
     }
     const isFull = messages.length < wanted.length
@@ -669,7 +691,7 @@ export const register: Register = on => {
         {top}
         {/* On the terminal the messages scroll between the title and the field, where there is room for all three */}
         <Box flexDirection="column" gap={1} overflowY={!Svg && !isPlanOpen && e.props.scroll.bodyRows >= 20 ? 'scroll' : undefined}>
-          {chat.length === 0 && <Text dimColor>{s.reading}</Text>}
+          {chat.length === 0 && !isWhole && <Text dimColor>{s.reading}</Text>}
           {briefing}
           {(isCut || isFull) && <Text dimColor>{s.cut}</Text>}
           {!isFull && start > 0 && <Button key="older" plain dimColor label={s.older} onPress={showOlder} />}

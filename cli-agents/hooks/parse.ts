@@ -37,27 +37,52 @@ export const TEXT_MAX = 4_000
 const safeEnd = (s: string, n: number) => (/[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n)
 export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s)
 
-// Who sent a prompt, and its text without the frame another chat's message comes in.
+// What another chat, a subagent or a scheduled task sends comes in a frame. One further on in a
+// text is only quoted there.
+const FRAME = /^\s*(?:Another Claude session sent a message:\s*)?<(cross-session-message|agent-message|scheduled-task)\b([^>]*)>([\s\S]*)<\/\1>/
+// The app's own line at the end of a message from a chat that has read artifacts of other people
+const RELAYED = /\n\s*<artifact-content-authored-by-others\/>\n.*\s*$/
+// The note older versions put before a subagent's report, whose lines they indent
+const HANDED = /^\[Subagent hand-back\].*\n([\s\S]*)/
+// A comment the person sends from an artifact, within a long note of the app's
+const COMMENT = /^\s*\[Artifact comment sent to Claude\][\s\S]*?\n=== BEGIN ARTIFACT COMMENT (\S+) ===\n([\s\S]*?)\n=== END ARTIFACT COMMENT \1 ===/
+
+// Who sent a prompt, and its text without the frame it comes in.
 export const senderOf = (text: string, origin: Origin = {}): Pick<Row, 'text' | 'from' | 'by'> => {
-  const [, frame, body = ''] = /<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/.exec(text) ?? []
-  if (frame !== undefined) {
-    // This mod sends only what the person types in its pane
-    if (frame.includes(' from-plugin="cli-agents"')) return { text: body.trim(), by: 'person' }
-    return { text: body.trim(), by: 'chat', from: / from-name="([^"]*)"/.exec(frame)?.[1] }
-  }
   const name = isText(origin.name) ? origin.name : ''
+  const subagent = `Subagent ${name}`.trim()
   // What a subagent of the worker's own hands back, without the note the app puts before it
-  if (isText(origin.handbackReportText)) return { text: origin.handbackReportText.trim(), from: `Subagent ${name}`.trim() }
-  return { text: text.trim(), by: origin.kind === 'human' ? 'person' : undefined, from: name || undefined }
+  if (isText(origin.handbackReportText)) return { text: origin.handbackReportText.trim(), from: subagent }
+  const [, tag, attributes = '', framed = ''] = FRAME.exec(text) ?? []
+  const body = framed.replace(RELAYED, '').trim()
+  if (tag === 'agent-message') return { text: body.replace(HANDED, (_, report: string) => report.replace(/^ {2}/gm, '')), from: subagent }
+  if (tag === 'scheduled-task') return { text: body, from: / name="([^"]*)"/.exec(attributes)?.[1] }
+  if (tag) {
+    // This mod sends only what the person types in its pane
+    if (attributes.includes(' from-plugin="cli-agents"')) return { text: body, by: 'person' }
+    return { text: body, by: 'chat', from: / from-name="([^"]*)"/.exec(attributes)?.[1] }
+  }
+  const comment = COMMENT.exec(text)?.[2]?.replace(/^> ?/gm, '')
+  return { text: (comment ?? text).trim(), by: origin.kind === 'human' ? 'person' : undefined, from: name || undefined }
+}
+
+// A slash command with words after it, as it was typed; '' for one without, or for no command
+const commandOf = (raw: string): string => {
+  if (!/^\s*<command-/.test(raw)) return ''
+  const part = (tag: string) => new RegExp(`<command-${tag}>([\\s\\S]*?)</command-${tag}>`).exec(raw)?.[1]?.trim()
+  return part('args') ? `${part('name')} ${part('args')}` : ''
 }
 
 // What Claude Code itself puts in a user's entry: reminders, a slash command's record, events.
 // Only where a line begins, as it writes them, so a prompt that names such a tag stays whole;
 // one never closed runs to the end.
-const MACHINE = /^(?:[ \t]*<(system-reminder|command-[a-z]+|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|side-sessions-event)\b[^>]*>[\s\S]*?(?:<\/\1\b[^>]*>|(?![\s\S]))\s*)+/gm
+const MACHINE = /^(?:[ \t]*<(system-reminder|command-[a-z]+|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|side-sessions-event|artifact-view-context)\b[^>]*>[\s\S]*?(?:<\/\1\b[^>]*>|(?![\s\S]))\s*)+/gm
+const LEADING = new RegExp(MACHINE.source)
 
 const promptRows = (raw: string, entry: Entry, id?: string): Row[] => {
-  const left = raw.replace(MACHINE, '')
+  // What another chat wrote stays as it is, such a tag in it too
+  const behind = raw.replace(LEADING, '')
+  const left = FRAME.test(behind) ? behind : commandOf(raw) || raw.replace(MACHINE, '')
   // The app's own words are no message: one line of them, or nothing where only their lead is there
   if (entry.hookFeedback || entry.isCompactSummary || left.startsWith('[Request interrupted')) {
     const line = left.replace(/\s+/g, ' ').trim()
@@ -130,14 +155,16 @@ export const parseEntry = (entry: Entry, skip: Set<string>): Row[] => {
       else rows.push(...promptRows(b.text, entry, id))
     } else if (b.type === 'tool_use') {
       if (NOISE.has(b.name ?? '')) skip.add(b.id ?? '')
-      else if (b.name === 'REPL') rows.push({ kind: 'repl', id: b.id, text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
-      else rows.push({ kind: 'tool', id: b.id, text: toolLine(b.name ?? '?', b.input ?? {}) })
+      else if (b.name === 'REPL') rows.push({ kind: 'repl', id: b.id, at: entry.timestamp, text: clip(String(b.input?.code ?? ''), TEXT_MAX) })
+      else rows.push({ kind: 'tool', id: b.id, at: entry.timestamp, text: toolLine(b.name ?? '?', b.input ?? {}) })
     } else if (b.type === 'tool_result') {
       const text = resultText(b.content).trim()
       if (skip.has(b.tool_use_id ?? '') || !text || /^\(dispatched #\d+\)$/.test(text)) continue
-      rows.push({ kind: 'result', id: b.tool_use_id, text: clip(text, RESULT_MAX), isError: b.is_error === true })
+      rows.push({ kind: 'result', id: b.tool_use_id, at: entry.timestamp, text: clip(text, RESULT_MAX), isError: b.is_error === true })
     }
   }
+  // Nothing but pictures: a prompt without a text
+  if (entry.type === 'user' && !rows.length && content?.some(b => b.type === 'image')) rows.push({ kind: 'prompt', id: entry.uuid, at: entry.timestamp, ...senderOf('', entry.origin) })
   return rows
 }
 

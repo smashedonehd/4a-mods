@@ -24,13 +24,14 @@ export type RowKind = 'prompt' | 'text' | 'repl' | 'tool' | 'result' | 'system'
 /** One entry of a worker's transcript. Rows an older version kept have the first three fields only. */
 export type Row = {
   kind: RowKind
+  /** '' for a prompt that is nothing but pictures. */
   text: string
   isError?: boolean
   /** The transcript's own id of it; a result has its call's. */
   id?: string
-  /** When a message was written, as the transcript has it (UTC). */
+  /** When it was written, as the transcript has it (UTC). */
   at?: string
-  /** Who sent a prompt, by name: another chat, a subagent, a mod. */
+  /** Who sent a prompt, by name: another chat, a subagent, a mod, a scheduled task. */
   from?: string
   /** The person, or another chat (`from`); absent for the rest and when it is not known. */
   by?: 'person' | 'chat'
