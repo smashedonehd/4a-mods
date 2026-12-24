@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Row } from '../types'
 
-import { chatOf, isLongerThan, lengthOf, settle, timeOf } from './chat'
+import { chatOf, isLongerThan, settle, timeOf } from './chat'
 
 const at = (minute: number) => `2026-12-19T10:${String(minute).padStart(2, '0')}:00.000Z`
 const brief: Row = { kind: 'prompt', id: 'u0', at: at(0), text: 'Paint the shed.', by: 'chat', from: 'Garden plans' }
@@ -71,7 +71,7 @@ test('chat: what was not delivered stands last, in the order it was sent', () =>
   // Cut as it is drawn, whole to be sent again
   const long = failed(` ${'x'.repeat(5000)}`, 6)
   const last = chatOf(rows, [long]).at(-1)
-  expect(last?.kind === 'in' && [last.text.length, last.failed?.text.length, lengthOf(last)]).toEqual([4002, 5001, 4014])
+  expect(last?.kind === 'in' && [last.text.length, last.failed?.text.length]).toEqual([4002, 5001])
 })
 
 test('chat: what was not delivered and is read after all is the message the worker read, once', () => {
@@ -95,6 +95,12 @@ test('chat: once read, one not delivered is kept as one that was, only at its ow
   const [door, late, other] = [failed('x'.repeat(5000), 2), failed('Go on.', 4), { ...failed('Go on.', 2), to: 'other' }]
   const rows = [brief, read('u1', 3, `${'x'.repeat(4000)} …`), read('u2', 3)]
   expect(settle(rows, [door, late, other], 'w')).toEqual([{ to: 'w', text: `${'x'.repeat(4000)} …`, at: at(2) }, late, other])
+  // Older ones with the same words do not take its row: another worker's, and one read and dropped long ago
+  const mine = failed('Go on.', 5)
+  const { reason: _, ...known } = mine
+  expect(settle([brief, read('u1', 6)], [other, mine], 'w')).toEqual([other, known])
+  const old = { to: 'w', text: 'Go on.', at: at(2) }
+  expect(settle([brief, says('b', 4), read('u1', 6)], [old, mine], 'w', true)).toEqual([old, known])
 })
 
 test('chat: rows an older version kept, with no ids and times, still make one', () => {

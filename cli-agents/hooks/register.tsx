@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { IconState, Look, PlanStep, Row, Sent, Subject, Worker, WorkerStatus } from '../types'
-import { chatOf, isLongerThan, lengthOf, settle, timeOf } from './chat'
+import { chatOf, isLongerThan, settle, timeOf } from './chat'
 import type { Item } from './chat'
 import { CALM, iconSvg, STYLE_IDS, SUBJECTS } from './icons'
 import { clip, cwdOf, parseChunk, projectOf, TEXT_MAX } from './parse'
@@ -301,18 +301,13 @@ const syncWorkers = async ($: EngineInterface): Promise<Worker[]> => {
   if (JSON.stringify(old) !== JSON.stringify(list)) await update($, workers, () => list)
   return list
 }
-// Whether the pane last stood beside the transcript, where any open seats it: a terminal of 110 columns or more
-let isDocked = false
 // the list is copied only while the pane is open, so it is brought up to date first
-const openPane = async ($: EngineInterface, isTyped = false) => {
+const openPane = async ($: EngineInterface) => {
   await loadLooks($)
   await syncWorkers($)
-  // From behind another one's tab an open brings it forward only if it is closed first. Not where a press would not
-  // seat it again, nor on the desktop, which can show both: there `focus` asks, in vain once a pane has the keyboard
+  // Only with `focus` does it come forward from behind another one's tab; shown, it leaves the keys where they are
   const isBehind = (await $.ui.panes()).some(p => p.id === PANE && !p.isShown)
-  const canClose = (isTyped || isDocked) && (await $.session.surfaces()).every(s => s === 'terminal')
-  if (isBehind && canClose) await $.ui.close({ id: PANE })
-  await $.ui.open({ id: PANE, title: (await words($)).title, ...(isBehind && !canClose && { focus: true }) })
+  await $.ui.open({ id: PANE, title: (await words($)).title, ...(isBehind && { focus: true }) })
 }
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await select($, id)
@@ -357,7 +352,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'cli-agents' }, async $ => {
     await select($, '')
-    await openPane($, true)
+    await openPane($)
     return { text: (await words($)).opened }
   })
 
@@ -377,7 +372,6 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Markdown } = ui
     // The terminal draws an empty Box for it: there the texts, with the state's glyph, are all
     const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : undefined
-    isDocked = e.props.placement === 'dock'
     const s = await words($)
     const list = await read($, workers)
     const picks = await read($, looks)
@@ -461,15 +455,18 @@ export const register: Register = on => {
     const send = (text: string): void =>
       void (async () => {
         const at = new Date(await $.clock.now()).toISOString()
-        let reason: string | undefined
+        // At once, as one that waits to be read: a hung worker's answer takes seconds
+        await update($, mine, all => keepMine([...all, { to: shown.id, text: clip(text.trim(), TEXT_MAX), at }]))
+        scrollTo($, 'end')
+        let reason: string
         try {
           const r = await $.session.send({ to: { sessionId: shown.id }, text })
-          if (!('isDelivered' in r && r.isDelivered)) reason = ('reason' in r && r.reason) || ''
+          if ('isDelivered' in r && r.isDelivered) return
+          reason = ('reason' in r && r.reason) || ''
         } catch (err) {
           reason = String(err)
         }
-        const message = reason === undefined ? { to: shown.id, text: clip(text.trim(), TEXT_MAX), at } : { to: shown.id, text, at, reason: clip(reason, TEXT_MAX) || s.noReason }
-        await update($, mine, all => keepMine([...all, message]))
+        await update($, mine, all => keepMine(all.map(m => (m.to === shown.id && m.at === at ? { ...m, text, reason: clip(reason, TEXT_MAX) || s.noReason } : m))))
         // The person may have gone to another worker meanwhile
         if ((await read($, selected)) === shown.id) scrollTo($, 'end')
       })().catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
@@ -573,6 +570,8 @@ export const register: Register = on => {
       )
     }
     let indents = INDENTS_MAX
+    // The rows are within DRAW_MAX by themselves; what was sent and is not among them comes on top
+    let chars = DRAW_MAX
     // Opened, it takes `room` characters at most: the newest of its calls
     const workOf = ({ key, calls }: Extract<Item, { kind: 'work' }>, room: number) => {
       const isUnfolded = open.includes(key)
@@ -583,8 +582,12 @@ export const register: Register = on => {
         ...(text === undefined ? [] : [{ text, isError: false }]),
         ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
       ])
-      // 40 for what the Text around an error adds
-      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0 || (l.text.startsWith('  ⎿ ') && (indents -= 4 * (l.text.split('\n').length - 1)) < 0)) + 1)
+      const last = all.findLastIndex(l => {
+        const indent = l.text.startsWith('  ⎿ ') ? 4 * (l.text.split('\n').length - 1) : 0
+        // 40 for what the Text around an error adds
+        return (room -= JSON.stringify(l).length + 40) < 0 || (chars -= l.text.length - indent) < 0 || (indent > 0 && (indents -= indent) < 0)
+      })
+      const lines = all.slice(last + 1)
       if (lines.length < all.length) lines.unshift({ text: s.cut, isError: false })
       return beside(
         key,
@@ -727,10 +730,10 @@ export const register: Register = on => {
     const failed = chat.filter(m => m.kind === 'in' && m.failed)
     const rest = chat.filter(m => m !== brief && !failed.includes(m))
     // The first drawn stays while newer ones come, up to a page of them, or a person who reads
-    // the older ones would lose their place
+    // the older ones would lose their place. Not before all is read: what waits may stand there alone, and hide the rest
     const since = rest.findIndex(m => m.key === follow?.since)
     const start = since >= 0 && rest.length - since < PAGE * (shownPages + 1) ? since : Math.max(0, rest.length - PAGE * shownPages)
-    if (follow && isRead) follow.since = rest[start]?.key
+    if (follow && isWhole) follow.since = rest[start]?.key
     const wanted = [...rest.slice(start), ...failed]
     const showOlder = () => {
       if (follow) follow.since = undefined
@@ -739,10 +742,10 @@ export const register: Register = on => {
     const briefing = brief && draw(brief, 0)
     const messages: RenderChildren[] = []
     let room = TREE_MAX - JSON.stringify([top, briefing, end]).length
-    // The rows are within DRAW_MAX by themselves; what was sent and is not among them comes on top
-    let chars = DRAW_MAX - (brief ? lengthOf(brief) : 0)
+    if (brief?.kind === 'in') chars -= brief.text.length
     for (const item of [...wanted].reverse()) {
-      if (room <= 0 || (chars -= lengthOf(item)) < 0) break
+      // A run of calls takes its share by itself, only when it is open
+      if (room <= 0 || (item.kind !== 'work' && (chars -= item.text.length + ((item.kind === 'in' && item.failed?.reason?.length) || 0)) < 0)) break
       const drawn = draw(item, room)
       room -= JSON.stringify(drawn).length
       // What the person opened stays all the same, or it could not be shut again

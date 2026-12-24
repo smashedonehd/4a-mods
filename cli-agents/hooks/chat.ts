@@ -73,10 +73,6 @@ export const settle = (rows: Row[], sent: Sent[], to: string, isCut?: boolean): 
   return sent.map(s => (s.to !== to || !s.reason || left.includes(s) ? s : { to, text: rowText(s), at: s.at }))
 }
 
-// How many characters an item draws at most, opened and without the indents of results
-export const lengthOf = (x: Item): number =>
-  x.kind === 'work' ? x.calls.reduce((n, c) => n + (c.text?.length ?? 0) + (c.result?.text.length ?? 0), 0) : x.text.length + ((x.kind === 'in' && x.failed?.reason?.length) || 0)
-
 // The hour and minute here of a transcript's time; '' without one
 export const timeOf = (at?: string): string => {
   const d = new Date(at ?? '')
