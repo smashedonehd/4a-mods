@@ -672,7 +672,7 @@ const openChat = async ($: Engine, clock: { advance: (ms: number) => Promise<voi
 }
 
 test('chat: the calls between two messages are one line, which opens and shuts by its first call', async ($, on) => {
-  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: 'primed' }, { text: 'no brush', isError: true }]) + line('Primed.'))
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: '\x1b[32mprimed\x1b[0m' }, { text: 'no brush', isError: true }]) + line('Primed.'))
   await openChat($, clock)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })

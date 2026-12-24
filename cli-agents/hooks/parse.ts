@@ -35,7 +35,12 @@ const TOOL_MAX = 200
 export const TEXT_MAX = 4_000
 // one back when the cut would split an emoji's surrogate pair (as connector-trim's clip)
 const safeEnd = (s: string, n: number) => (/[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n)
-export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s)
+// The engine refuses a whole pane for one control character, and a command's output has its colours in them
+const CONTROLS = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
+export const clip = (raw: string, n: number): string => {
+  const s = raw.replace(CONTROLS, '')
+  return s.length > n ? `${s.slice(0, safeEnd(s, n))} …` : s
+}
 
 // What another chat, a subagent or a scheduled task sends comes in a frame. One further on in a
 // text is only quoted there.

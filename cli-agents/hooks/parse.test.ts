@@ -73,6 +73,12 @@ test('parse: a long text, prompt or REPL script is shortened too', () => {
   expect(parseChunk('', chunk, new Set()).rows.map(r => r.text.length)).toEqual([4002, 4002, 4002, 4002])
 })
 
+test("parse: the colours of a command's output go, tabs and line ends stay", () => {
+  const colours = (text: string) => rowsOf({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: text }] } })[0]?.text
+  expect(colours('\x1b[1;32mok \x1b[0m 3 passed\r\n\tin 2 s\x07')).toBe('ok  3 passed\n\tin 2 s')
+  expect(colours('see \x1b]8;;https://x.test\x07the page\x1b]8;;\x07, array[0m]')).toBe('see the page, array[0m]')
+})
+
 test('parse: a cut never splits an emoji', () => {
   const text = `${'x'.repeat(3999)}😀 and on`
   const [row] = parseChunk('', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`, new Set()).rows
