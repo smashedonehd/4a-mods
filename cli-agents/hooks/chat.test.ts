@@ -25,6 +25,15 @@ test('chat: a result whose call is not there goes to the newest work, or out', (
   expect(shape([call('c1'), result('c1'), says('a', 1), result('late')])).toEqual(['c1(Bash: c1>out c1 ->out late)', 'a*'])
 })
 
+test('chat: what a script prints once it has ended is added to its result', () => {
+  const rows = [brief, call('c1'), result('c1'), says('a', 1), call('c2'), { ...result('c1', true), text: 'more' }]
+  expect(shape(rows)).toEqual(['brief:Paint the shed.', 'c1(Bash: c1>out c1\nmore)', 'a*', 'c2(Bash: c2>-)'])
+  const [, work] = chatOf(rows)
+  expect(work?.kind === 'work' && work.calls[0]?.result?.isError).toBe(true)
+  // The rows are drawn again and again, so they stay as they are
+  expect(rows[2]?.text).toBe('out c1')
+})
+
 test('chat: only the last message before something is sent has the icon', () => {
   const rows = [brief, says('a', 1), says('b', 2), { ...brief, id: 'u1', at: at(3) }, says('c', 4), { kind: 'system', id: 's', text: 'Hook.' } as Row, says('d', 5), call('c1')]
   expect(shape(rows)).toEqual(['brief:Paint the shed.', 'a', 'b*', 'chat:Paint the shed.', 'c', 'Hook.', 'd*', 'c1(Bash: c1>-)'])

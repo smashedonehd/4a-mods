@@ -40,6 +40,7 @@ const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
 const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
 const plan = atom({ plugin: 'cli-agents', key: 'plan' } as const, [])
 const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
+const drafts = atom({ plugin: 'cli-agents', key: 'drafts' } as const, {})
 const mine = atom({ plugin: 'cli-agents', key: 'mine' } as const, [])
 const opened = atom({ plugin: 'cli-agents', key: 'opened' } as const, [])
 const pages = atom({ plugin: 'cli-agents', key: 'pages' } as const, 1)
@@ -51,7 +52,7 @@ const savvyView = { plugin: 'savvy-progress', key: 'cliView' } as const
 
 // The follower of the shown worker's transcript file; it starts over on a reload or another pick.
 // `isWhole` once it was read to its end; `since` is the first message the pane draws of it, the brief aside.
-type Follow = { id: string; offset: number; rest: string; skip: Set<string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean; isWhole?: boolean; since?: string }
+type Follow = { id: string; offset: number; rest: string; skip: Set<string>; evals: Map<string, string>; rows: Row[]; plan: PlanStep[]; isCut?: boolean; isWhole?: boolean; since?: string }
 let follow: Follow | undefined
 const paths = new Map<string, string>()
 // Each worker's project, once its transcript told it; '' when its start names no folder
@@ -216,7 +217,7 @@ const listWorkers = async ($: EngineInterface, old: Worker[]): Promise<Worker[]>
 // Reads what the shown worker's file gained since the last tick; answers whether that was all of it.
 const pull = async ($: EngineInterface, id: string): Promise<boolean> => {
   if (follow?.id !== id) {
-    follow = { id, offset: 0, rest: '', skip: new Set(), rows: [], plan: [] }
+    follow = { id, offset: 0, rest: '', skip: new Set(), evals: new Map(), rows: [], plan: [] }
     await update($, rows, () => [])
     await update($, plan, () => [])
   }
@@ -242,7 +243,7 @@ const pull = async ($: EngineInterface, id: string): Promise<boolean> => {
   }
   f.offset += cut
   const whole = new TextDecoder().decode(bytes.subarray(0, cut))
-  const parsed = parseChunk(f.rest, whole, f.skip, f.plan)
+  const parsed = parseChunk(f.rest, whole, f.skip, f.plan, f.evals)
   f.rest = parsed.rest
   f.plan = parsed.plan
   if (JSON.stringify(f.plan) !== JSON.stringify(await read($, plan))) await update($, plan, () => f.plan)
@@ -296,7 +297,9 @@ const syncWorkers = async ($: EngineInterface): Promise<Worker[]> => {
 const openPane = async ($: EngineInterface) => {
   await loadLooks($)
   await syncWorkers($)
-  await $.ui.open({ id: PANE, title: (await words($)).title })
+  // Only with `focus` does it come forward from behind another one's tab; shown, it leaves the keys where they are
+  const isBehind = (await $.ui.panes()).some(p => p.id === PANE && !p.isShown)
+  await $.ui.open({ id: PANE, title: (await words($)).title, ...(isBehind && { focus: true }) })
 }
 const showWorker = async ($: EngineInterface, id: string): Promise<void> => {
   await select($, id)
@@ -340,6 +343,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'cli-agents' }, async $ => {
+    await select($, '')
     await openPane($)
     return { text: (await words($)).opened }
   })
@@ -384,7 +388,8 @@ export const register: Register = on => {
       const state = stateOf(w)
       return Svg && <Svg source={iconSvg({ ...look, state, from: w.from, to: shareOf(w), isStill })} alt={isStill ? '' : `${s.subjects[look.subject]}, ${s.states[state]}`} width={size} height={size} />
     }
-    const doing = (w: Worker) => (stateOf(w) === 'run' && w.note) || s.states[stateOf(w)]
+    // With every step made, the note is of the last turn: a new message starts another
+    const doing = (w: Worker) => (stateOf(w) === 'run' && !(w.stepTotal && w.stepDone >= w.stepTotal) && w.note) || s.states[stateOf(w)]
     const steps = (w: Worker) => (w.stepTotal ? s.steps(madeOf(w), w.stepTotal) : '')
 
     if (!shown) {
@@ -436,6 +441,8 @@ export const register: Register = on => {
     const isOpen = await read($, isPicking)
     const open = await read($, opened)
     const shownPages = await read($, pages)
+    const held = (await read($, drafts))[shown.id]
+    const hold = (text: string | null) => update($, drafts, all => ({ ...all, [shown.id]: text }))
     const { bodyColumns } = e.props
     const look = lookOf(picks, shown.project)
     // An icon is a project's, so there is none to swap before the project is known
@@ -583,13 +590,20 @@ export const register: Register = on => {
     const isPlanOpen = todo.length > 0 && open.includes('plan')
     const field = (
       <Input
-        key="message"
+        // One a worker, or what is typed for one would stand in the field of the next
+        key={`message-${shown.id}`}
+        value={held ?? undefined}
+        // The terminal empties a field when its text is sent; the desktop keeps the text until another value is
+        // drawn. So there '' is drawn once a message is sent, and is gone with the next letter
+        onInput={Svg && held === '' ? () => void hold(null) : undefined}
         // The desktop makes only a field of several lines as wide as its place
         rows={Svg ? 2 : 1}
         placeholder={s.message}
         submitLabel={s.send}
         onSubmit={async text => {
           if (!text.trim()) return
+          // So that the text of a failed send is a new value also when it fails twice
+          await hold(null)
           const at = new Date(await $.clock.now()).toISOString()
           let problem = ''
           try {
@@ -600,9 +614,12 @@ export const register: Register = on => {
             problem = s.notSent(String(err))
           }
           // The person may have gone to another worker meanwhile
-          if ((await read($, selected)) !== shown.id) return
-          await update($, sent, () => clip(problem, TEXT_MAX))
-          if (!problem) scrollTo($, 'end')
+          if ((await read($, selected)) === shown.id) {
+            await update($, sent, () => clip(problem, TEXT_MAX))
+            if (!problem) scrollTo($, 'end')
+          }
+          // Last: a text too long for the state is refused, and the reason above stands all the same
+          await hold(problem ? clip(text, Infinity) : Svg ? '' : null)
         }}
       />
     )
@@ -662,12 +679,10 @@ export const register: Register = on => {
         )}
         {note && <Text {...ink}>{note}</Text>}
         {/* The field's text follows the theme, so its ground does too */}
-        {Svg ? (
+        {Svg && (
           <Box {...card('userMessageBackground')} flexDirection="column" paddingX="xs" paddingY="xs">
             {field}
           </Box>
-        ) : (
-          field
         )}
       </Box>
     )
@@ -697,7 +712,7 @@ export const register: Register = on => {
       messages.unshift(drawn)
     }
     const isFull = messages.length < wanted.length
-    return (
+    const whole = (
       <Box flexDirection="column" gap={1}>
         {top}
         {/* On the terminal the messages scroll between the title and the field, where there is room for all three */}
@@ -718,6 +733,16 @@ export const register: Register = on => {
             )}
         </Box>
         {end}
+      </Box>
+    )
+    // On the terminal a button that comes to stand before the field takes the keys from it: the field comes first
+    // there and is drawn last. Tab and the arrows go round, so their order stays
+    return Svg ? (
+      whole
+    ) : (
+      <Box flexDirection="column-reverse">
+        {field}
+        {whole}
       </Box>
     )
   })

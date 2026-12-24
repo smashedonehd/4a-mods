@@ -74,6 +74,8 @@ declare module 'claude-code' {
       plan: PlanStep[]
       /** Why the last message to a worker was not delivered; '' when it was. */
       sent: string
+      /** What the field of a worker holds when it is drawn, by session id: a text that was not delivered, '' after one that was. */
+      drafts: Record<string, string | null>
       /** The messages sent from the pane, the newest last. */
       mine: Sent[]
       /** What the person opened in the shown worker's chat, by row id; 'plan' for the plan. */

@@ -24,7 +24,8 @@ export const chatOf = (rows: Row[], sent: Sent[] = [], isCut = false): Item[] =>
     const key = r.id ?? `r${i}`
     if (r.kind === 'result') {
       const call = calls.get(key)
-      if (call && !call.result) call.result = r
+      // A script may print more once it has ended
+      if (call) call.result = call.result ? { ...r, text: `${call.result.text}\n${r.text}`, isError: call.result.isError || r.isError } : r
       // Its call is not among the rows: it goes to the newest work, or was cut with its call
       else work?.calls.push({ result: r })
     } else if (r.kind === 'tool' || r.kind === 'repl') {

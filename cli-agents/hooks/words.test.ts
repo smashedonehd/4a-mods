@@ -22,3 +22,7 @@ test('words: Czech counts take the form of 1, of 2 to 4 and of 5 and more', () =
   expect([1, 3, 6].map(WORDS.cs.errors)).toEqual(['1 chyba', '3 chyby', '6 chyb'])
   expect(WORDS.cs.steps(2, 5)).toBe('2 z 5')
 })
+
+test('words: the empty list names the id that stays right after a /clear', () => {
+  for (const s of [WORDS.en, WORDS.cs]) expect(s.none).toContain('`echo $SAVVY_PROGRESS_PARENT`')
+})
