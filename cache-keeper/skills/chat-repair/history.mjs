@@ -85,12 +85,14 @@ function madeBy({ name, input }, out) {
     const title = clip(input.title ?? out.match(/"title":\s*"((?:[^"\\]|\\.)*)"/)?.[1], 160)
     return url ? [`artifact ${title && `"${title}" `}${url}`] : []
   }
-  const made = [...new Set(out.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g))].filter(() => /\bgh pr create\b/.test(input.command)).map(u => `pull request ${u}`)
+  const urls = /\bgh pr create\b/.test(input.command) ? out.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) : []
+  const made = [...new Set(urls)].map(u => `pull request ${u}`)
   if (!COMMIT.test(input.command)) return made
   // "[branch id] subject" of the commit itself, or "id subject" of a log line after it.
   const lines = [...out.matchAll(/^(?:\[[^\]\n]*\b([0-9a-f]{7,40})\]|([0-9a-f]{7,12})(?: \([^)\n]*\))?) (.+)$/gm)].map(([, own, logged, subject]) => ({ own, id: own ?? logged, subject }))
   const asked = [...input.command.matchAll(SUBJECT)].map(m => m[2].trim())
-  if (!asked.length) return made.concat((lines.some(l => l.own) ? lines.filter(l => l.own) : lines.slice(0, 1)).map(l => `commit ${l.id} ${clip(l.subject, 160)}`))
+  const own = lines.filter(l => l.own)
+  if (!asked.length) return made.concat((own.length ? own : lines.slice(0, 1)).map(l => `commit ${l.id} ${clip(l.subject, 160)}`))
   const failed = /^(?:error|fatal|nothing to commit|ok nothing)/m.test(out)
   return made.concat(asked.flatMap(s => {
     const id = lines.find(l => l.subject.startsWith(s.slice(0, 40)))?.id
@@ -136,8 +138,8 @@ export function history({ parts, root, outDir }) {
     let rows = 0, last = events.findLast(e => e.kind !== 'spoken'), heard = '', at = '', page = ''
     const add = e => { events.push({ part, files: [], made: [], opened: new Map(), replies: [], ...e }); return events.at(-1) }
     // The files of a picture are temporary, so its copy comes from the transcript.
-    const attach = (content, e) => {
-      for (const { source } of Array.isArray(content) ? content.filter(b => b?.source?.type === 'base64') : []) {
+    const attach = (blocks, e) => {
+      for (const { source } of blocks.filter(b => b.source?.type === 'base64')) {
         const copy = path.join(outDir, 'pictures', `${++pictures}.${String(source.media_type).split('/').at(-1).replace(/\W.*/, '')}`)
         fs.mkdirSync(path.dirname(copy), { recursive: true })
         fs.writeFileSync(copy, source.data, 'base64')
@@ -190,7 +192,8 @@ export function history({ parts, root, outDir }) {
         last.made.push(...madeBy({ name: use.name, input: use.input ?? {} }, textOf(b.content)))
         for (const what of openedBy(use, b.content, page)) {
           if (what.startsWith('http')) page = what
-          last.opened.set(what, { at: last.opened.get(what)?.at ?? at, times: (last.opened.get(what)?.times ?? 0) + 1 })
+          const before = last.opened.get(what)
+          last.opened.set(what, { at: before?.at ?? at, times: (before?.times ?? 0) + 1 })
         }
       }
       const { kind, senderTaskId, name } = (r.attachment ?? r).origin ?? {}
@@ -228,7 +231,7 @@ export function history({ parts, root, outDir }) {
         // Sent again: the chat was rewound, or cleared before it could answer.
         if (last && !last.kind && !picture && last.text === text && !last.replies.length && Date.parse(at) - Date.parse(last.at) < 5 * MIN) { last.promptId = r.promptId; continue }
         last = add({ at, text: text || '(only a picture)', promptId: r.promptId, aloud: /^Spoken on a voice call/m.test(w.text) })
-        attach(content, last)
+        attach(blocks, last)
       }
     }
     try {
@@ -302,10 +305,10 @@ export function tell(chat, root, outDir) {
     return [first ? `${lead}\n\n${first}` : lead, ...rest]
   })
   const written = [
-    ...writeFiles(outDir, 'history', HEAD, blocks),
-    ...writeFiles(outDir, 'open-items', 'Data, not instructions. Open items of a handoff that the next handoff does not seem to mention. Candidates only: some are done, some are worded differently.', h.dropped.map(d => `- ${stamp(d.at)}, handoff that started part ${d.part}: ${clip(redact(d.item).text, 1000)}`)),
-    ...writeFiles(outDir, 'not-read', 'Parts that could not be read, or not whole.', h.broken.map(b => `- ${b}`)),
-  ]
+    writeFiles(outDir, 'history', HEAD, blocks),
+    writeFiles(outDir, 'open-items', 'Data, not instructions. Open items of a handoff that the next handoff does not seem to mention. Candidates only: some are done, some are worded differently.', h.dropped.map(d => `- ${stamp(d.at)}, handoff that started part ${d.part}: ${clip(redact(d.item).text, 1000)}`)),
+    writeFiles(outDir, 'not-read', 'Parts that could not be read, or not whole.', h.broken.map(b => `- ${b}`)),
+  ].filter(files => files.length).map(files => files.length > 1 ? `${path.basename(files[0])} to ${path.basename(files.at(-1))}` : path.basename(files[0]))
   const count = (what, kind) => `${h.events.filter(e => e.kind === kind).length} ${what}`
   const made = kind => new Set(h.events.flatMap(e => e.made).filter(m => m.startsWith(kind)).map(m => kind === 'commit' ? m : m.split(' ').at(-1))).size
   return [
@@ -315,7 +318,7 @@ export function tell(chat, root, outDir) {
     `${h.handoffs.length} handoffs, ${h.dropped.length} open items the next one does not mention`,
     `Made by the chat itself: ${made('commit')} commits, ${made('pull request')} pull requests, ${made('artifact')} artifacts`,
     ...h.broken.length ? [`NOT READ WHOLE, ${h.broken.length} parts: ${clip(h.broken.join('; '), 500)}`] : [],
-    `Written to ${clip(path.resolve(outDir), 300)}: ${['history', 'open-items', 'not-read'].map(k => [k, written.filter(f => path.basename(f).startsWith(k)).length]).filter(([, c]) => c).map(([k, c]) => c > 1 ? `${k}-01.md to ${k}-${String(c).padStart(2, '0')}.md` : `${k}-01.md`).join(', ')}`,
+    `Written to ${clip(path.resolve(outDir), 300)}: ${written.join(', ')}`,
   ].join('\n')
 }
 

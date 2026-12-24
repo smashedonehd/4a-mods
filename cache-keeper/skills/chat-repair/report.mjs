@@ -81,6 +81,8 @@ const LEAVES = 'M20 12C46 12 50 40 50 88', RETURNS = 'M16 12C40 12 34 80 50 80S6
 export function page(findings, dir = '.') {
   const f = clean(findings)
   let room = PAGE_MAX - 2 ** 20 // the rest is for the text
+  const L = Object.fromEntries(Object.entries(f.labels).map(([k, v]) => [k, esc(v)]))
+  const items = (list, show) => list.map(x => `<li>${show(x)}</li>`).join('')
   const picture = ({ picture: name, caption }) => {
     const file = path.resolve(dir, String(name)), type = PICTURE[path.extname(file).slice(1).toLowerCase()]
     const size = fs.statSync(file, { throwIfNoEntry: false })?.size, fits = type && size && size <= PICTURE_MAX && size * 4 / 3 < room
@@ -91,8 +93,6 @@ export function page(findings, dir = '.') {
     const texts = list.filter(e => !e.picture), pictures = list.filter(e => e.picture)
     return (texts.length ? `<ul>${items(texts, rich)}</ul>` : '') + (pictures.length ? `<div class="pictures">${pictures.map(picture).join('')}</div>` : '')
   }
-  const L = Object.fromEntries(Object.entries(f.labels).map(([k, v]) => [k, esc(v)]))
-  const items = (list, show) => list.map(x => `<li>${show(x)}</li>`).join('')
   const route = f.cases.map((c, i) => `<a class="${c.state}" href="#case-${i + 1}" title="${esc(c.title)}"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="plan" d="M0 12H100"/><path d="${c.state === 'repaired' ? RETURNS : LEAVES}"/></svg>${f.cases.length > 14 ? '' : i + 1}</a>`).join('')
   const cases = f.cases.map((c, i) => `<article class="case ${c.state}" id="case-${i + 1}">
 <div class="head"><span class="no">${i + 1}</span><span class="state">${L[c.state]}</span></div>
