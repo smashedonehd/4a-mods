@@ -55,7 +55,7 @@ const RULES = `Rules:
 2. Review the whole conversation, not the last few turns.
 3. Never invent state. A section with nothing to report says "none"; never drop a section.
 4. Absolute paths always. If a plan file drove the session, name it first under "Key files". When the facts list an active plan from Plan Keeper, that is the plan file: write its path exactly as listed.
-5. Every open item says who wants it: "User asked" (the user's own request), "My own idea (confirm with the user before acting)" (anything you proposed or noticed), "Deferred by rule (the user does this)" (a rule, hook or permission kept you from it; name the rule), "Open (needs the user's answer)".
+5. Every open item says who wants it: "User asked" (the user's own request; one that was put off stays here, marked "put off"), "My own idea (confirm with the user before acting)" (anything you proposed or noticed), "Deferred by rule (the user does this)" (a rule, hook or permission kept you from it; name the rule), "Open (needs the user's answer)".
 6. Background shell IDs go under "Running state" with how to stop them. So does every subagent the facts list as still running: its ID (SendMessage reaches it by that ID), its task, and what the next agent does with its report, which arrives in the fresh chat.
 7. No git state from memory (branch, dirty files, last commits): Cache Keeper reads git live when the handoff is sent. Say what you changed, not what git would say.
 8. Never write an API key, token or password; say where it lives instead.

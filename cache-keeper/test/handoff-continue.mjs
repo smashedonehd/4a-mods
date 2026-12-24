@@ -762,6 +762,11 @@ await check('the skills used stand outside the open list, so a next handoff does
   assert.ok(!d.open.includes('Skills used') && d.text.includes('\n- Skills used: '))
 })
 
+await check('the fork keeps what the user put off apart from its own ideas', () => {
+  const p = forkPrompt({ cwd: '/w', messages: 0, files: [], facts: gatherFacts([]) })
+  assert.ok(p.includes('"User asked" (the user\'s own request; one that was put off stays here, marked "put off")'))
+})
+
 // ======================= the state of pull requests =======================
 
 const PR_CHAT = [...MESSAGES, { role: 'user', text: 'and owner/repo#4, not https://github.com/-web/x/pull/9 or https://github.com/a/../pull/8', toolUses: [] }]
