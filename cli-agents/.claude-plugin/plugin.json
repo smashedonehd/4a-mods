@@ -1,6 +1,6 @@
 {
   "name": "cli-agents",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A pane (/cli-agents) that lists the CLI workers as cards with an animated icon per project, and opens each one as a chat: its messages and what was sent to it as bubbles, its tool calls folded between them, its steps, and a box to message it. Workers come from savvy-progress, whose Transcript button opens them here.",
   "author": {
     "name": "4AM"
