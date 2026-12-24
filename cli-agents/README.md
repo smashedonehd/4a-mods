@@ -34,7 +34,7 @@ A session that Claude starts in the Desktop app with `start_session` needs none 
 - **No launcher.** A mod starts processes with pipes, not a terminal, and Code Mode needs a terminal, so the worker is started as above.
 - **Only workers Savvy Progress knows.** A `claude` started in a terminal without `SAVVY_PROGRESS_PARENT` (or with another chat's id) is not listed, nor is a Desktop app session you opened yourself or one in the cloud or on an SSH host.
 - **The same text sent twice** within a second or two: the worker's `claude` drops the second one, which then stays `sent`.
-- **In a terminal** a table in an answer that is wider than the pane breaks. `Transcript ›` may not bring a pane that is open behind another tab to the front: when the keyboard was last in a pane, when there is text in the prompt, or when you press it with the keys. `/cli-agents` does.
+- **In a terminal** a table in an answer that is wider than the pane breaks. `Transcript ›` may not bring a pane that is open behind another tab to the front: when the keyboard was last in a pane, when there is text in the prompt, or when you press it with the keys. `/cli-agents` does, unless it waited for a turn to end and a pane has the keyboard by then.
 - **VS Code and the phones** draw a card, a fold and a button as one line of text, without icons.
 - A transcript backlog over 3 MB is read over several seconds. A line still being written shows once it is whole.
 
