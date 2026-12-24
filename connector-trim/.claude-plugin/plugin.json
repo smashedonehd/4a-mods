@@ -1,6 +1,6 @@
 {
   "name": "connector-trim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Makes big JSON results of MCP connectors cheaper: trims them by code and saves the full result, as returned, to a file. Redacts nothing; a helper model is called only if you turn use_helper on",
   "author": {
     "name": "4AM"
@@ -30,6 +30,12 @@
       "type": "boolean",
       "title": "Use the helper model",
       "description": "Off (default): the mod never calls a model. On: a result still over trim_target_chars after trimming is sent to the helper model, as the tool returned it apart from the trim and with nothing redacted, together with your last request and the call's arguments",
+      "default": false
+    },
+    "cut_shell_output": {
+      "type": "boolean",
+      "title": "Cut long shell and search output",
+      "description": "Off (default): Bash, PowerShell and Grep output reaches Claude as Claude Code sends it. On: output over 16,000 characters keeps its start and end, with the lines between that look like errors and the path of a file with all of it",
       "default": false
     },
     "time_budget_ms": {
