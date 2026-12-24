@@ -2065,6 +2065,8 @@ export const register: Register = (on, options) => {
       const past = keptLinked.filter(a => isLastOfHost(list, a))
       return [...past, ...list.filter(b => !past.some(a => a.host === b.host))]
     })
+    // The next clear's end may run out of time before it gets here
+    keptLinked = []
     // The id stays the old one (workers report to it); a reload must know it is ours
     if (isChat(w) && selfId) {
       Object.assign(w, { key: '', isOn: false, rec: cliBlank(0) })

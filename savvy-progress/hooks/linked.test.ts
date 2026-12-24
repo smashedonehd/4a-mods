@@ -451,6 +451,18 @@ test('linked: a turn that starts during a /clear is not doubled by the row from 
   expect(shown(s)).toEqual(['cli:C2 running'])
 })
 
+test('linked: a /clear whose end never reached the mod brings back no row of the one before', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, status: 'done', endedAt: T0 + 1000 } })
+  await start($)
+  await s.clock.advance(5000)
+  await clear($, s, 'P2')
+  expect(shown(s)).toEqual(['cli:C done'])
+  // Slow hooks of other mods used up the end's short bound
+  s.wipe()
+  await $.classic.SessionStart({ source: 'clear' } as never)
+  expect(shown(s)).toEqual([])
+})
+
 test('linked: the record a crash left under an older id takes no place of the row a /clear kept', async ($, on) => {
   const at = T0 - 31 * 60_000
   const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, startedAt: at, at }, 'cli/P/C2': { ...hosted, status: 'done', endedAt: T0 } })
