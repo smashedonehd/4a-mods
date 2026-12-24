@@ -604,8 +604,8 @@ export const register: Register = on => {
             <Text mono size="footnote" wrap="wrap">
               {lines.map((l, i) => {
                 // The desktop would also wrap a long word below the ordinary spaces before it and leave their row empty.
-                // A script keeps its own: copied with other spaces, it may not run
-                const line = `${i ? '\n' : ''}${Svg && l.text.startsWith('  ⎿ ') ? l.text.replace(/^ +(⎿ )?/gm, indent => indent.replaceAll(' ', '\u00a0')) : l.text}`
+                // A line of spaces alone would wrap into more rows. A script keeps its own: copied with other spaces, it may not run
+                const line = `${i ? '\n' : ''}${Svg && l.text.startsWith('  ⎿ ') ? l.text.replace(/^ +(⎿ +)?(?=\S)/gm, indent => indent.replaceAll(' ', '\u00a0')) : l.text}`
                 return l.isError ? <Text color="error">{line}</Text> : line
               })}
             </Text>

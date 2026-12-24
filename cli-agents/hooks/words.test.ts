@@ -24,5 +24,9 @@ test('words: Czech counts take the form of 1, of 2 to 4 and of 5 and more', () =
 })
 
 test('words: the empty list names the id that stays right after a /clear', () => {
-  for (const s of [WORDS.en, WORDS.cs]) expect(s.none).toContain(' echo $SAVVY_PROGRESS_PARENT ')
+  for (const s of [WORDS.en, WORDS.cs]) {
+    expect(s.none).toContain(' echo $SAVVY_PROGRESS_PARENT ')
+    // The pane shows the text as it is
+    expect(s.none).not.toContain('`')
+  }
 })

@@ -762,7 +762,7 @@ const openChat = async ($: Engine, clock: { advance: (ms: number) => Promise<voi
 }
 
 test('chat: the calls between two messages are one line, which opens and shuts by its first call', async ($, on) => {
-  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: '\x1b[32mprimed\x1b[0m\n  twice' }, { text: 'no brush', isError: true }]) + line('Primed.'))
+  const { clock, append } = world(on, [run], asked('Paint the shed.') + calls('p', [{ text: '\x1b[32m  primed\x1b[0m\n  twice\n   \nthrice' }, { text: 'no brush', isError: true }]) + line('Primed.'))
   await openChat($, clock)
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -776,9 +776,10 @@ test('chat: the calls between two messages are one line, which opens and shuts b
     await ui.redraw()
     expect((await fold()).text, 'still open as the chat grows').toBe('▾ 2 commands · 1 error')
     const block = (await ui.findAll({ type: 'Text' })).find(t => t.props.mono)
-    // The desktop would put a long word below ordinary spaces and leave their row empty
-    const [mark, indent] = surface === 'desktop' ? ['\u00a0\u00a0⎿\u00a0', '\u00a0'.repeat(6)] : ['  ⎿ ', '      ']
-    expect(block?.text, surface).toBe(`Bash: step p0\n${mark}primed\n${indent}twice\nBash: step p1\n${mark}no brush`)
+    // The desktop would put a long word below ordinary spaces and leave their row empty; a line of spaces alone keeps them
+    const own = (text: string) => (surface === 'desktop' ? text.replaceAll(' ', '\u00a0') : text)
+    const mark = own('  ⎿ ')
+    expect(block?.text, surface).toBe(`Bash: step p0\n${mark}${own('  ')}primed\n${own('      ')}twice\n       \n${own('    ')}thrice\nBash: step p1\n${mark}no brush`)
     expect((await ui.findAll({ type: 'Text' })).filter(t => t.props.color === 'error').map(t => t.text)).toEqual([' · 1 error', `\n${mark}no brush`])
     // In a row the desktop lets a long word of the error run out of the box
     const around = ((await ui.findAll({ type: 'Box' })) as Node[]).filter(b => holds(b, c => c.props?.mono === true))
@@ -796,14 +797,14 @@ test('chat: the calls between two messages are one line, which opens and shuts b
   }
 })
 
-test('chat: on the desktop a script keeps its own spaces, so that it runs when copied', async ($, on) => {
+test('chat: on the desktop scripts and commands keep their own spaces, so that they run when copied', async ($, on) => {
   const code = 'if (isDry) {\n  paint()\n}'
-  const { clock } = world(on, [run], `${asked('Paint the shed.')}${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's0', name: 'REPL', input: { code } }] } })}\n${line('Primed.')}`)
+  const { clock } = world(on, [run], `${asked('Paint the shed.')}${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's0', name: 'REPL', input: { code } }, { type: 'tool_use', id: 's1', name: 'Bash', input: { command: code } }] } })}\n${line('Primed.')}`)
   await openChat($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'fold-s0' })
   await ui.redraw()
-  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe(code)
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe(`${code}\nBash: ${code}`)
   await ui.unmount()
 })
 
