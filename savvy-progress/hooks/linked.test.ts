@@ -433,6 +433,8 @@ for (const when of ['before the state goes', 'after the state goes', 'unread unt
   expect(s.agents).toMatchObject([{ id: 'cli:C', status: 'failed', endedAt: T0 + 5000, tokens: 900 }])
   await s.clock.advance(5000)
   expect(shown(s)).toEqual(['cli:C failed'])
+  // It was at work when the clear began, so it counts as one that ends after it
+  expect(await label($)).toBe('1/1 steps')
   expect(s.store.has('cli/P/C')).toBe(false)
 })
 
