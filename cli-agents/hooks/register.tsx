@@ -12,6 +12,8 @@ const PANE = 'cli-agents'
 // The engine draws the first 100,000 characters of a pane's texts; the brief and the newest
 // rows are kept within this, which also stays under the state limit even fully JSON-escaped.
 const DRAW_MAX = 80_000
+// What the opened folds may add to that together: an indent of 4 before each further line of a result
+const INDENTS_MAX = 12_000
 // And at most this many rows
 const ROWS_MAX = 2_000
 // The desktop app does not draw a tree that is too large and keeps the old drawing. Its code names
@@ -507,6 +509,7 @@ export const register: Register = on => {
         </Box>
       )
     }
+    let indents = INDENTS_MAX
     // Opened, it takes `room` characters at most: the newest of its calls
     const workOf = ({ key, calls }: Extract<Item, { kind: 'work' }>, room: number) => {
       const isUnfolded = open.includes(key)
@@ -518,7 +521,7 @@ export const register: Register = on => {
         ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
       ])
       // 40 for what the Text around an error adds
-      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0) + 1)
+      const lines = all.slice(all.findLastIndex(l => (room -= JSON.stringify(l).length + 40) < 0 || (indents -= 4 * (l.text.split('\n').length - 1)) < 0) + 1)
       if (lines.length < all.length) lines.unshift({ text: s.cut, isError: false })
       return beside(
         key,
