@@ -14,7 +14,6 @@ const MIN = 60_000
 const SILENT = 45 * MIN
 const DAY = 24 * 60 * MIN
 
-const read = file => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
 // Line by line: transcripts reach hundreds of MB, and the machine may have just run out of memory.
 function* linesOf(file) {
   let fd
@@ -44,7 +43,7 @@ const tail = file => {
   } catch { return '' } finally { if (fd !== undefined) fs.closeSync(fd) }
 }
 const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }) } catch { return [] } }
-const json = file => { try { return JSON.parse(read(file)) } catch { return undefined } }
+const json = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return undefined } }
 const mtime = file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }
 const subagents = file => path.join(file.slice(0, -'.jsonl'.length), 'subagents')
 const textOf = c => Array.isArray(c) ? c.map(b => b?.text ?? '').join('\n') : typeof c === 'string' ? c : ''
@@ -183,7 +182,7 @@ function deadRuns(ts, told, toldSince, cut, died, from) {
     const started = new Map(), saved = new Set()
     let last = 0, again = 0
     for (const d of dirs) {
-      for (const line of read(path.join(d, 'journal.jsonl')).split('\n')) {
+      for (const line of linesOf(path.join(d, 'journal.jsonl'))) {
         let e
         try { e = JSON.parse(line) } catch { continue }
         if (e.type === 'started') started.set(e.key, e.label ?? e.agentId)
