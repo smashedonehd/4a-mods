@@ -666,7 +666,7 @@ function draftOpen(g, hasWords) {
   const parts = [
     plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r) => r + (done.includes(r) ? " (done in this chat's task list)" : ''))],
     fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t), ...(more ? [`- and ${more} more`] : [])],
-    tasks.last && !isPlanned(tasks.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, so it may be done:", '- ' + tasks.last],
+    tasks.last && !isPlanned(tasks.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, unless on a question, so it may be done:", '- ' + tasks.last],
     g.openItems && g.openItems.length && ['Open when this chat started, says the handoff before it. Not checked since, some may be done:', ...g.openItems.map((t) => '- ' + t)],
   ].filter(Boolean)
   return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')

@@ -737,7 +737,11 @@ await check('draft: the last step the app checks off by itself is no open one, b
   assert.deepEqual(list([LIST_TOOL, { done: [1], start: 2 }]), { open: [], done: ['Read'], last: 'Ship' })
   assert.deepEqual(list([LIST_TOOL, { start: 1 }]), { open: ['Read (in progress)', 'Ship'], done: [], last: '' }, 'a step after it waits')
   assert.deepEqual(openTasks([uses(['TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }])]).open, ['a (in progress)'], 'only the app does it')
+  assert.deepEqual(list([LIST_TOOL, { start: 1 }], [LIST_TOOL, { start: 2 }]).open, ['Read (in progress)', 'Ship (in progress)'], 'two that run are open')
+  assert.equal(openTasks([uses([LIST_TOOL, { items: steps('x'.repeat(900)) }], [LIST_TOOL, { start: 1 }])]).last.length, 300)
   const messages = [uses([LIST_TOOL, { items: steps('Read', 'Ship') }], [LIST_TOOL, { done: [1], start: 2 }])]
+  const planned = draftText({ cwd: '/w', words: ['x'], rawMessages: messages, files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', '- [ ] Ship\n') } })
+  assert.ok(planned.includes('\n- [ ] Ship\n') && !planned.includes("task list's last step"), 'open in the plan: named once')
   const d = await draftOf('drft0011-0', [typed('x')], { messages })
   assert.match(d.open, /^The task list's last step, begun and never marked done by a call\. [^\n]*it may be done:\n- Ship\n\nWhat else is open /)
 })
