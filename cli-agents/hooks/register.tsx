@@ -100,7 +100,9 @@ const words = async ($: EngineInterface) => {
 }
 
 const stateOf = (w: Worker): IconState => (w.status === 'failed' ? 'fail' : w.status === 'done' ? 'done' : w.isQuiet ? 'quiet' : 'run')
-const madeOf = (w: Worker): number => (w.status === 'done' ? w.stepTotal : w.stepDone)
+// A worker reads as done after each turn, also one that only paused. It leaves its last step for the
+// app to check off, so that one alone is taken as made; the rest stands as it was reported.
+const madeOf = (w: Worker): number => (w.status === 'done' && w.stepDone >= w.stepTotal - 1 ? w.stepTotal : w.stepDone)
 const shareOf = (w: Omit<Worker, 'from'>): number => (w.status === 'done' ? 1 : w.stepTotal ? Math.min(1, Math.max(0, w.stepDone / w.stepTotal)) : 0.5)
 
 // The icons the person picked, one key a project, so two chats never write over each other's
@@ -427,8 +429,8 @@ export const register: Register = on => {
     const isWhole = isRead && !!follow?.isWhole
     // Until a transcript that is there is read to its end, what was sent earlier would look unread
     const chat = isRead ? chatOf(allRows, isWhole || !paths.has(id) ? allMine.filter(m => m.to === id) : [], isCut) : []
-    // A worker leaves its last step in progress for the app to check off
-    const todo = !isRead ? [] : shown.status === 'done' ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
+    const isLastStep = shown.status === 'done' && !allSteps.some(p => p.status === 'pending')
+    const todo = !isRead ? [] : isLastStep ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const note = await read($, sent)
     const isOpen = await read($, isPicking)
     const open = await read($, opened)

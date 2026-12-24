@@ -433,7 +433,7 @@ test('pane: the heading counts the workers by state; running first, then quiet, 
   const { settings, write } = world(on, [
     cli('old', { stepNote: 'Sanding' }),
     cli('late', { unresponsive: true, stepNote: 'Drying' }),
-    cli('ended', { status: 'done', stepDone: 1, stepTotal: 3 }),
+    cli('ended', { status: 'done', stepDone: 2, stepTotal: 3 }),
     cli('broken', { status: 'failed' }),
     cli('new'),
   ])
@@ -630,11 +630,44 @@ test("detail: the worker's plan opens above the field, its steps told apart by m
   file.bytes = new TextEncoder().encode(line('Anew.'))
   await clock.advance(1000)
   expect(await steps('desktop')).toEqual([])
-  // A worker ends with a step still in progress; the app checks it off
+  // Done after a turn, with steps still to come: it only paused
   append(planCall({ items }))
   write([cli(W, { status: 'done' })])
   await clock.advance(1000)
+  expect(await steps('desktop')).toEqual(['▸ Sand', '○ Paint', '○ Dry'])
+  // A worker ends with its last step in progress; the app checks it off
+  append(planCall({ done: [1, 2], start: 3 }))
+  await clock.advance(1000)
   expect(await steps('desktop')).toEqual(['✓ Sand', '✓ Paint', '✓ Dry'])
+})
+
+test('detail: a worker that is done keeps the steps it reported, only the last one is taken as made', async ($, on) => {
+  const { clock, append, write } = world(on, [run], line('Go.'))
+  await $.session.start(START)
+  await openWorker($)
+  // What the opened worker's card says and lights, and what its card in the list says
+  const told = async (more: object) => {
+    write([cli(W, more)])
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const text = (await ui.findAll({ type: 'Text' })).map(t => t.text.match(/^Done · (.*)$/)?.[1] ?? '').find(Boolean)
+    const lit = (await ui.findAll({ type: 'Box' })).filter(b => b.props.height === 0.25 && b.props.backgroundColor === '#ff4fa8').length
+    await ui.press({ key: 'back' })
+    await ui.redraw()
+    const listed = (await ui.find({ key: `w-${W}` }))?.props.label
+    await ui.press({ key: `w-${W}` })
+    await ui.unmount()
+    return [text, lit, listed]
+  }
+  const status = 'done'
+  expect(await told({ status, stepDone: 2, stepTotal: 5 })).toEqual(['2 of 5', 2, `Worker ${W}: Done, 2 of 5`])
+  expect(await told({ status, stepDone: 4, stepTotal: 5 })).toEqual(['5 of 5', 5, `Worker ${W}: Done, 5 of 5`])
+  expect(await told({ status, stepDone: 5, stepTotal: 5 })).toEqual(['5 of 5', 5, `Worker ${W}: Done, 5 of 5`])
+  // With no numbers of its own the steps are those of its plan
+  append(planCall({ items: ['completed', 'in_progress', 'pending', 'pending'].map((s, i) => ({ content: `step ${i}`, status: s })) }))
+  expect(await told({ status })).toEqual(['1 of 4', 1, `Worker ${W}: Done`])
+  append(planCall({ done: [2, 3], start: 4 }))
+  expect(await told({ status })).toEqual(['4 of 4', 4, `Worker ${W}: Done`])
 })
 
 test('pane: a worker savvy-progress no longer lists gives way to the list', async ($, on) => {
