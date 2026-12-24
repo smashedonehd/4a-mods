@@ -55,19 +55,19 @@ Two steps wait for the user's word: the repairs, and later their merge. This hol
 1. Until the user says which cases to repair, change nothing but the page, this folder and the notes of section 6.
 2. Then repair the agreed cases, one after another, on a new branch from the one the chat works on, in a worktree of its own, and commit there. Outside git, or for something published, repair a copy, show that, and replace the original only at the word for the merge. Tell a subagent that repairs: commit only, no push, pull request or merge. A repair that turns out other or larger than the page says goes back to the user first.
 3. Look at each repair the way the user would, next to its reference, before you show it.
-4. Show the user the repairs. Push, pull request and merge wait until they say so. Before the merge a repaired case is `needsUser`, with its branch or copy in the evidence; after it, look at the real thing again and set `repaired`.
+4. Show the user the repairs. Push, pull request and merge wait until they say so; the branch goes into the one it was cut from. Before the merge a repaired case is `needsUser`, with its branch or copy in the evidence; after it, look at the real thing again and set `repaired`.
 
 Repair only what the user clearly asked for and what this chat may do under its own rules and permissions; this skill allows nothing new.
 
 These wait as questions on the page: what is unclear, what stands only in unconfirmed leads, what a later wish contradicts, what cannot be undone, and what reaches outside: mail, publishing, deploy, payment, deletion.
 
-After the repairs set the new states, build the page again, publish it at the same address, and tell the user what is repaired, on which branch, and what needs their word.
+After the repairs, and again after the merge, set the new states, build the page again, publish it at the same address, and tell the user what is repaired, on which branch, and what needs their word.
 
 ## 6. Keep it
 
 Write standing wishes, rules, rejections and the paths of references with their dates to this chat's memory; without one, into the next handoff. Copy a reference that lies in a temporary folder (also `pictures/` of the history) to a lasting place first, not into a public repository.
 
-The chat may be cleared while it waits, and the next part does not know this skill. So write there and into every handoff until the merge: the link of the page, the cases agreed to in the user's exact words, the branch or copy, and that repairs, push, pull request and merge wait for the user's word.
+The chat may be cleared while it waits, and the next part does not know this skill. So write there and into every handoff until the merge: the name of this chat, the link of the page, the path of this folder, the cases agreed to in the user's exact words, the branch or copy, that the repairs wait for one word and push, pull request and merge for a second one after the repairs are shown, and that the next part loads `cache-keeper:chat-repair` before it goes on. Delete this note after the merge.
 
 ## Sending another chat to repair itself
 
