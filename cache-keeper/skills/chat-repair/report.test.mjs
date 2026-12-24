@@ -51,6 +51,7 @@ const shown = evidence => page({ ...example(), cases: [{ ...f.cases[0], evidence
 const pair = shown(['text', file('a.png', 30), file('b.JPG', 40)])
 assert(pair.includes(`<img src="data:image/png;base64,${Buffer.alloc(30, 7).toString('base64')}" alt="about a.png">`) && pair.includes('data:image/jpeg;base64,'))
 assert.equal(pair.match(/<div class="pictures">/g).length, 1)
+assert(!shown([{ ...file('a.png', 30), caption: '"><script>' }]).includes('<script'))
 const none = shown([{ picture: 'none.png', caption: 'c' }, file('big.png', 2 * 2 ** 20 + 1), file('page.svg', 30)])
 assert.equal(none.split(f.labels.noPicture).length, 4)
 assert(!none.includes('<img') && !none.includes(dir))
