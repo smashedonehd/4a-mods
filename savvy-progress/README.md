@@ -21,7 +21,7 @@ A Claude Code mod: a progress bar above the prompt and a live panel of subagents
 
 ## Skill
 
-- `crash-recovery` (4A-Mods, 1.17.0; `/savvy-progress:crash-recovery`): after the desktop app or the computer crashed, it finds the sessions, subagents, workflows and background commands the crash cut off, also those that look finished but wait for an agent that no longer runs, and wakes them from their saved transcripts, two or three sessions at a time. The search (`skills/crash-recovery/scan.mjs`) only reads and needs Node.js; waking needs the desktop app's session tools, otherwise you get the list and the text to paste. Tested on Windows; the paths for macOS and Linux are not tested.
+- `crash-recovery` (4A-Mods, 1.17.0; `/savvy-progress:crash-recovery`): after the desktop app or the computer crashed, it finds the sessions, subagents, workflows, workers (`claude -p` and terminal, 1.18.0) and background commands the crash cut off, however long they were silent (1.18.0), also those that look finished but wait for an agent or worker that no longer runs, and wakes them from their saved transcripts, two or three sessions at a time. The search (`skills/crash-recovery/scan.mjs`) only reads and needs Node.js; waking needs the desktop app's session tools, otherwise you get the list and the text to paste. Tested on Windows; the paths for macOS and Linux are not tested.
 
 ## Tools it adds
 
