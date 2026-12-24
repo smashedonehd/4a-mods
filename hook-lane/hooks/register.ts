@@ -190,6 +190,13 @@ export function join(rest: any, mine: any): any {
   return out
 }
 
+/** Says once that the lane is idle; nobody would notice otherwise that the gain is gone. */
+function tell($: Engine) {
+  if (!untested) return
+  try { $.ui.toast(`Hook Lane is idle: context-mode ${untested} is not tested yet, its hooks run as usual.`) } catch {} // a build without toasts
+  untested = undefined
+}
+
 export const register: Register = (on) => {
   on('plugin.register', async ($, e, next) => {
     if (e.name !== 'context-mode') return next(e)
@@ -207,12 +214,7 @@ export const register: Register = (on) => {
     $.ui.log(`hook-lane: took ${JSON.stringify(taken)}`, { to: 'debug' })
     return next({ ...e, provides: { ...e.provides, hooks: e.provides.hooks.filter((h) => !isOurs(h)) } })
   })
-  on('session.start', async ($, e, next) => { // also runs when the engine restarts its worker
-    if (untested) $.ui.toast(`Hook Lane is idle: context-mode ${untested} is not tested yet, its hooks run as usual.`)
-    untested = undefined
-    taken ??= await read($, kept)
-    return next(e)
-  })
+  on('session.start', async ($, e, next) => { taken ??= await read($, kept); tell($); return next(e) }) // also runs when the engine restarts its worker
   on('classic.SessionStart', async ($, e: any, next) => { // /clear empties the chat's state
     const now = taken
     if (now) await update($, kept, () => now)

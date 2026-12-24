@@ -16,7 +16,7 @@ async function admit(over: object) {
   const toasts: string[] = []
   const $ = {
     state: { get: async () => ({ value: undefined, version: 0 }), set: async () => ({ isSet: true, version: 1 }) },
-    ui: { log: () => {}, toast: (text: string) => { toasts.push(text) } },
+    ui: { log: () => {}, toast: (text: string) => { toasts.push(text); throw new TypeError('no toasts here') } },
   }
   let passed: any
   const e = { name: 'context-mode', version: '2.2.24', root: 'C:\\plugins\\context-mode', provides: { hooks: HOOKS, skills: ['a'] }, ...over }
@@ -44,12 +44,12 @@ test('another plugin is left whole, whatever it runs', async () => {
 })
 
 const contextMode = { name: 'context-mode', register(on: On) { on('session.end', (_$, e, next) => next(e)) } }
-test('in the engine: the toast comes at the start of the chat, and one that fails holds nothing up', { plugins: [contextMode] }, async ($, on) => {
+test('in the engine: the toast comes at the start of the chat', { plugins: [contextMode] }, async ($, on) => {
   let asked = 0
   on('plugin.register', () => ({ allow: true }))
   on('ui.log', () => ({ value: undefined }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('ui.toast', () => { asked++; throw new Error('no toast here') })
+  on('ui.toast', () => { asked++; return { value: undefined } })
   expect(await $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true })).toEqual({ cwd: '/w' })
   expect(asked).toBe(1)
 })
