@@ -78,8 +78,10 @@ function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env:
   const toasts: string[] = []
   on('ui.toast', (_$, e) => (toasts.push(e.text), { value: undefined }) as never)
   const sends: unknown[] = []
-  on('session.send', (_$, e) => {
+  const post = { hold: undefined as Promise<void> | undefined }
+  on('session.send', async (_$, e) => {
     sends.push(e)
+    await post.hold
     // The person goes to another worker while the message is on its way
     if (settings.goesTo) state.set('cli-agents/selected', { value: settings.goesTo, version: 99 })
     return (settings.isAway ? { isDelivered: false, reason: 'nobody there' } : { isDelivered: true }) as never
@@ -96,7 +98,7 @@ function world(on: On, agents: unknown[] | null, start = `${transcript}\n`, env:
   }
   // savvy-progress writing its agents anew
   const write = (value: unknown[]) => state.set('savvy-progress/agents', { value, version: (state.get('savvy-progress/agents')?.version ?? 0) + 1 })
-  return { clock, state, panes, sends, scrolls, toasts, calls, file, append, settings, others, store, write }
+  return { clock, state, panes, sends, post, scrolls, toasts, calls, file, append, settings, others, store, write }
 }
 
 // What the pane keeps its tree under (TREE_MAX), with a little more for one that is opened at the edge
@@ -898,6 +900,16 @@ for (const [what, answer] of [['from the newest', line('"'.repeat(1000))], ['fro
   })
 }
 
+test('chat: long results of a folded line take nothing from one that is opened', async ($, on) => {
+  const long = Array.from({ length: 20 }, () => ({ text: 'q\n'.repeat(290) }))
+  const { clock } = world(on, [run], asked('Paint the shed.') + calls('old', [{ text: 'first\nsecond' }]) + line('Primed.') + calls('new', long) + line('Painted.'))
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-old0' })
+  await ui.redraw()
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.props.mono)?.text).toBe('Bash: step old0\n  ⎿ first\n    second')
+})
+
 const said = (uuid: string, second: number, text: string, more: object = {}) =>
   `${JSON.stringify({ type: 'attachment', uuid, timestamp: `2026-12-19T10:00:${String(second).padStart(2, '0')}.000Z`, attachment: { type: 'queued_command', prompt: text, ...more } })}\n`
 const fromChat = { isMeta: true, origin: { kind: 'peer', name: 'Garden plans' } }
@@ -1029,6 +1041,38 @@ test('chat: what comes of a message is said at its own worker only', async ($, o
   }
   expect((state.get('cli-agents/mine')?.value as unknown[]).length, 'the one delivered is kept').toBe(1)
 })
+
+// The engine's own state here, and the person at the other worker, or back, while the message is on its way
+for (const path of [[], ['back', 'w-other'], ['back', 'w-other', 'back', `w-${W}`]]) {
+  test(`chat: what comes of a slow message is said at its own worker only (${path.length / 2} away)`, { plugins: [savvy] }, async ($, on) => {
+    const { clock, settings, post, scrolls } = world(on, null, asked('Paint the shed.'))
+    await $.command.run({ command: 'write-agents', args: JSON.stringify([run, { ...run, id: 'cli:other', description: 'Other worker' }]) } as never)
+    await openChat($, clock)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const send = async (isAway: boolean) => {
+      let release = () => {}
+      settings.isAway = isAway
+      post.hold = new Promise(done => (release = done))
+      const sending = ui.input({ key: 'message', text: 'And the door?' })
+      for (const key of path) {
+        await ui.press({ key })
+        await ui.redraw()
+      }
+      scrolls.length = 0
+      release()
+      await sending
+      await ui.redraw()
+      return [(await ui.find({ type: 'Text', text: /^Not delivered/ }))?.text, scrolls.length]
+    }
+    const isElsewhere = path.length === 2
+    expect(await send(true)).toEqual([isElsewhere ? undefined : 'Not delivered: nobody there', 0])
+    if (isElsewhere) for (const key of ['back', `w-${W}`]) {
+      await ui.press({ key })
+      await ui.redraw()
+    }
+    expect(await send(false)).toEqual([undefined, isElsewhere ? 0 : 1])
+  })
+}
 
 test('chat: the pane goes to the end when a chat opens and when you write, never for a new message', async ($, on) => {
   const { clock, append, scrolls, state } = world(on, [run], asked('Paint the shed.'))

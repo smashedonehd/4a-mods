@@ -516,7 +516,7 @@ export const register: Register = on => {
       const errors = calls.filter(c => c.result?.isError).length
       const label = `${isUnfolded ? '▾' : '▸'} ${s.calls(calls.filter(c => c.text !== undefined).length)}`
       // One Text for all of them: a node a call would be more than the desktop draws
-      const all = calls.flatMap(({ text, result }) => [
+      const all = (isUnfolded ? calls : []).flatMap(({ text, result }) => [
         ...(text === undefined ? [] : [{ text, isError: false }]),
         ...(result ? [{ text: `  ⎿ ${result.text.replace(/\n/g, '\n    ')}`, isError: result.isError }] : []),
       ])
