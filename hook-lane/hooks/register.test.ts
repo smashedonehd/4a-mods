@@ -1,0 +1,170 @@
+// Run: claude plugin test hook-lane
+import type { On } from 'claude-code'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
+import { join, read1, register } from './register'
+
+const ROOT = '/plugins/context-mode/2.2.24'
+const OWN = ['node', `${ROOT}/hook.mjs`, '--agent', 'claude-code']
+const COMMAND = 'node "${CLAUDE_PLUGIN_ROOT}/hook.mjs" --agent claude-code'
+const hook = (event: string, command = COMMAND, matcher?: string) => ({ event, type: 'command', command, ...(matcher ? { matcher } : {}) })
+const HOOKS = [hook('PreToolUse', COMMAND, '^(Bash|Read)$'), hook('PostToolUse'), hook('PostToolUseFailure'), hook('SessionStart'), hook('UserPromptSubmit'), hook('PreToolUse', 'node other.mjs')]
+
+// The kit gives an inline plugin neither a version nor command hooks, so admission is asked of the registered hooks themselves.
+async function admit(over: object) {
+  const hooks: Record<string, (...a: unknown[]) => Promise<unknown>> = {}
+  register(((event: string, fn: never) => { hooks[event] = fn }) as never, {})
+  const toasts: string[] = []
+  const $ = {
+    state: { get: async () => ({ value: undefined, version: 0 }), set: async () => ({ isSet: true, version: 1 }) },
+    ui: { log: () => {}, toast: (text: string) => { toasts.push(text) } },
+  }
+  let passed: any
+  const e = { name: 'context-mode', version: '2.2.24', root: 'C:\\plugins\\context-mode', provides: { hooks: HOOKS, skills: ['a'] }, ...over }
+  await hooks['plugin.register']?.($, e, (x: unknown) => { passed = x; return { allow: true } })
+  for (let i = 0; i < 2; i++) await hooks['session.start']?.($, { cwd: '/' }, () => ({ cwd: '/' }))
+  return { e, passed, toasts }
+}
+
+test('a tested version loses its three tool hooks and nothing else, without a word', async () => {
+  const { passed, toasts } = await admit({})
+  expect(passed.provides).toEqual({ hooks: HOOKS.slice(3), skills: ['a'] })
+  expect(toasts).toEqual([])
+})
+
+test('an untested version is left whole, and the person is told once', async () => {
+  const { e, passed, toasts } = await admit({ version: '2.3.0' })
+  expect(passed).toEqual(e)
+  expect(toasts).toEqual(['Hook Lane is idle: context-mode 2.3.0 is not tested yet, its hooks run as usual.'])
+})
+
+test('another plugin is left whole, whatever it runs', async () => {
+  const { e, passed, toasts } = await admit({ name: 'other' })
+  expect(passed).toEqual(e)
+  expect(toasts).toEqual([])
+})
+
+const contextMode = { name: 'context-mode', register(on: On) { on('session.end', (_$, e, next) => next(e)) } }
+test('in the engine: the toast comes at the start of the chat, and one that fails holds nothing up', { plugins: [contextMode] }, async ($, on) => {
+  let asked = 0
+  on('plugin.register', () => ({ allow: true }))
+  on('ui.log', () => ({ value: undefined }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('ui.toast', () => { asked++; throw new Error('no toast here') })
+  expect(await $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true })).toEqual({ cwd: '/w' })
+  expect(asked).toBe(1)
+})
+
+const said = (code: number, stdout: string | object, stderr = '') => ({ code, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr })
+const specific = (o: object) => said(0, { hookSpecificOutput: o })
+
+test('read1: what a command hook says, before a call', () => {
+  expect(read1(said(2, '', 'no\n'), true)).toEqual({ deny: 'no' })
+  expect(read1(specific({ permissionDecision: 'deny', permissionDecisionReason: 'why' }), true)).toEqual({ deny: 'why' })
+  expect(read1(said(0, { decision: 'block', reason: 'why' }), true)).toEqual({ deny: 'why' })
+  expect(read1(specific({ permissionDecision: 'ask', permissionDecisionReason: 'sure?' }), true)).toEqual({ ask: 'sure?' })
+  expect(read1(specific({ permissionDecision: 'allow', updatedInput: { command: 'ls' }, additionalContext: 'note' }), true)).toEqual({ allow: true, updatedInput: { command: 'ls' }, additionalContext: ['note'] })
+})
+
+test('read1: what a command hook says, after a call', () => {
+  expect(read1(said(2, '', 'no\n'), false)).toEqual({ block: 'no' })
+  expect(read1(said(0, { decision: 'block', reason: 'why' }), false)).toEqual({ block: 'why' })
+  expect(read1(specific({ updatedToolOutput: 'short', additionalContext: 'note' }), false)).toEqual({ updatedToolOutput: 'short', additionalContext: ['note'] })
+})
+
+test('read1: no JSON, another exit code or no answer says nothing', () => {
+  for (const s of [said(0, 'plain words'), said(0, ''), said(1, { decision: 'block' }), undefined]) expect(read1(s, true)).toEqual({})
+})
+
+test('join: refusal over question over permission, whichever side says it', () => {
+  expect(join({ allow: true }, { deny: 'mine' })).toEqual({ deny: 'mine' })
+  expect(join({ ask: 'sure?' }, { deny: 'mine' })).toEqual({ deny: 'mine' })
+  expect(join({ deny: 'theirs' }, { allow: true })).toEqual({ deny: 'theirs' })
+  expect(join({ allow: true }, { ask: 'sure?' })).toEqual({ ask: 'sure?' })
+  expect(join({ ask: 'sure?' }, { allow: true })).toEqual({ ask: 'sure?' })
+  expect(join({}, { allow: true })).toEqual({ allow: true })
+})
+
+test("join: notes add up, and the other side's rewrite wins", () => {
+  expect(join({ additionalContext: ['theirs'] }, { additionalContext: ['mine'] })).toEqual({ additionalContext: ['mine', 'theirs'] })
+  expect(join({ updatedInput: { a: 1 }, updatedToolOutput: 'theirs', block: 'theirs' }, { updatedInput: { a: 2 }, updatedToolOutput: 'mine', block: 'mine' })).toEqual({ updatedInput: { a: 1 }, updatedToolOutput: 'theirs', block: 'theirs' })
+  expect(join({}, { updatedInput: { a: 2 }, updatedToolOutput: 'mine', block: 'mine' })).toEqual({ updatedInput: { a: 2 }, updatedToolOutput: 'mine', block: 'mine' })
+})
+
+// The engine beneath, with context-mode's hooks already taken out: `helper` answers a question put to the held process.
+// The 5 s limit is not tested here: it is counted on Date.now, which a test can neither move nor replace.
+function world(on: On, helper: ((body: any) => object) | Error) {
+  const w = { clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], own: said(2, '', 'own command says no'), tools: 0 }
+  const lines: string[] = []
+  let wake = () => {}
+  const TAKEN = { shape: 'taken-1', value: { root: ROOT, rules: [{ event: 'PreToolUse', matcher: '^(Bash|Read)$' }, { event: 'PostToolUse' }] } }
+  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? TAKEN : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
+  on('ui.log', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: '/w' }))
+  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }) as never)
+  on('process.hookEnv', () => ({ value: {} }))
+  on('process.open', (_$, e) => {
+    if (helper instanceof Error) throw helper
+    w.opened.push([...e.argv])
+    return { value: {} }
+  })
+  on('process.send', (_$, e) => {
+    const { id, body, session } = JSON.parse(e.text)
+    lines.push(JSON.stringify({ id, ...(helper as (body: any) => object)({ ...JSON.parse(body), session }) }) + '\n')
+    wake()
+    return { value: undefined }
+  })
+  on('process.read', async () => {
+    while (lines.length === 0) await new Promise<void>(ok => { wake = ok })
+    return { value: { stream: 'stdout', text: lines.shift() } } as never
+  })
+  on('process.run', (_$, e) => {
+    w.ran.push([...e.argv])
+    return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.call', () => { w.tools++; return { result: {}, text: 'ran' } as never })
+  on('classic.PreToolUse', () => ({}))
+  on('classic.PostToolUse', () => ({ additionalContext: ['theirs'] }))
+  return w
+}
+const bash = ($: Engine) => $.tool.call({ tool: 'Bash', command: 'ls' }) as Promise<{ isError?: true; text?: string }>
+
+test('the helper of this mod is asked, and its verdict counts', async ($, on) => {
+  const asked: any[] = []
+  const w = world(on, body => {
+    asked.push(body)
+    return body.hook_event_name === 'PreToolUse' ? said(2, '', 'helper says no') : specific({ updatedToolOutput: 'short', additionalContext: 'mine' })
+  })
+  const refused = await bash($)
+  expect(refused.isError).toBe(true)
+  expect(refused.text).toContain('PreToolUse:Bash hook error: helper says no')
+  expect(await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: 'long', tool_use_id: 't1' })).toEqual({ updatedToolOutput: 'short', additionalContext: ['mine', 'theirs'] })
+  expect(asked.map(b => [b.hook_event_name, b.tool_name, b.tool_input, b.session])).toEqual([['PreToolUse', 'Bash', { command: 'ls' }, 's1'], ['PostToolUse', 'Bash', { command: 'ls' }, expect.any(String)]])
+  expect(w.opened.length, 'one helper for both').toBe(1)
+  expect(w.opened[0]?.[1]).toMatch(/[\\/]hook-lane\/helper\/ctxhost\.mjs$/)
+  expect(w.opened[0]?.[2]).toBe(`${ROOT}/hook.mjs`)
+  expect(w.ran, 'the own command').toEqual([])
+  expect(w.tools).toBe(0)
+})
+
+test('a tool context-mode has no hook for goes by without a question', async ($, on) => {
+  const w = world(on, () => said(2, '', 'no'))
+  await $.tool.call({ tool: 'Write', file_path: '/w/a', content: '' })
+  expect([w.opened.length, w.ran.length, w.tools]).toEqual([0, 0, 1])
+})
+
+test("the plugin's own command is asked when the hook crashed in the helper", async ($, on) => {
+  let isBroken = true
+  const w = world(on, () => (isBroken ? { failed: 'Error: x' } : said(0, '')))
+  expect((await bash($)).text).toContain('own command says no')
+  expect(w.ran).toEqual([OWN])
+  isBroken = false
+  expect((await bash($)).text, 'the next one is the helper again').toBe('ran')
+  expect(w.ran.length).toBe(1)
+})
+
+test("the plugin's own command is asked when the helper cannot start", async ($, on) => {
+  const w = world(on, new Error('spawn failed'))
+  expect((await bash($)).text).toContain('own command says no')
+  expect(w.ran).toEqual([OWN])
+})
