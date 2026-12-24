@@ -30,6 +30,7 @@ const handback = min => [use(min, `h${min}`, 'SubagentHandback'), got(min, `h${m
 const cli = rows => rows.map(e => ({ ...e, entrypoint: 'cli' }))
 const touchedAt = (file, min) => fs.utimesSync(file, new Date(cut + min * 60_000), new Date(cut + min * 60_000))
 const untouched = (id, min) => touchedAt(path.join(root, 'p', `${id}.jsonl`), min)
+const agentsUntouched = (id, min) => { const d = path.join(root, 'p', id, 'subagents'); for (const f of fs.readdirSync(d)) touchedAt(path.join(d, f), min) }
 // The top of a run with a login of its own, such as `claude -p` in a shell of the app, and of the chats the app starts itself.
 const from = (id, ...sessions) => ({ type: 'derived-from', v: 1, sessionId: id, sessions: sessions.map(([via, parent]) => ({ type: 'claude_code_session', id: parent, via, ...['subprocess', 'launch'].includes(via) ? { started: id } : {} })) })
 const started = (id, sessions, rows, entrypoint = 'claude-desktop') => main(id, [{ type: 'session-owner', via: 'login' }, ...sessions.length ? [from(id, ...sessions)] : [], ...rows.map(e => ({ ...e, entrypoint }))])
@@ -168,7 +169,7 @@ app('waits', ['waits'])
 main('waitslong', [ask(-430, 'go'), say(-429, 'Waiting for the agent.')])
 agent('waitslong', 'e2', [ask(-429, 'work'), use(-300, 'x', 'Read')])
 untouched('waitslong', -429)
-for (const f of fs.readdirSync(path.join(root, 'p', 'waitslong', 'subagents'))) touchedAt(path.join(root, 'p', 'waitslong', 'subagents', f), -300)
+agentsUntouched('waitslong', -300)
 app('waitslong', ['waitslong'])
 // Silent for hours, and its agent handed back just before the crash: nothing is open, but it may not know.
 main('latereport', [ask(-400, 'go'), say(-399, 'Waiting for the agent.')])
@@ -186,6 +187,8 @@ main('older', [ask(-600, 'go'), say(-598, 'All done.')])
 app('older', ['older'])
 for (const id of ['ancient', 'older']) untouched(id, -599)
 main('calmsince', [ask(-300, 'go'), say(-299, 'All done.')])
+agent('calmsince', 'e4', [ask(-300, 'work'), ...handback(-299.5)])
+agentsUntouched('calmsince', -299.5)
 app('calmsince', ['calmsince'])
 
 // Silent for hours with no agent at work: one waits for a command, one for an answer of the user. Nothing says when they ended, if they did.
