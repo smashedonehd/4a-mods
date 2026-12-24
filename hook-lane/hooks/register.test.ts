@@ -100,7 +100,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   let wake = () => {}
   const w = {
     clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], killed: [] as string[], own: said(2, '', 'own command says no'), tools: 0,
-    state: TAKEN as unknown, closed: 0, starting: undefined as Promise<void> | undefined,
+    state: TAKEN as unknown, closed: 0, sent: 0, starting: undefined as Promise<void> | undefined, info: undefined as Promise<void> | undefined, beside: undefined as Promise<void> | undefined, env: undefined as Promise<void> | undefined,
     say(piece: object | Error) { pieces.push(piece); wake() },
   }
   on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w.state : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
@@ -108,8 +108,8 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('ui.log', () => ({ value: undefined }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
-  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }) as never)
-  on('process.hookEnv', () => ({ value: { FROM: 'the engine' } }))
+  on('session.info', async () => { await w.info; return { value: { transcriptPath: '/t.jsonl' } } as never })
+  on('process.hookEnv', async () => { await w.env; return { value: { FROM: 'the engine' } } })
   on('process.open', async (_$, e) => {
     if (helper instanceof Error) throw helper
     w.opened.push([...e.argv])
@@ -118,6 +118,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   })
   on('process.send', (_$, e) => {
     const { id, body, session, cwd } = JSON.parse(e.text)
+    w.sent++
     const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id, folder: cwd })
     if (answer) w.say({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
     return { value: undefined }
@@ -136,7 +137,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
     return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('tool.call', () => { w.tools++; return { result: {}, text: 'ran' } as never })
-  on('classic.PreToolUse', () => ({}))
+  on('classic.PreToolUse', async () => { await w.beside; return {} })
   on('classic.PostToolUse', () => ({ additionalContext: ['theirs'] }))
   on('classic.PostToolUseFailure', () => ({ additionalContext: ['theirs'] }))
   on('classic.SessionStart', () => ({}))
@@ -245,4 +246,60 @@ test('/clear empties the state of the chat; what was taken out is written there 
   w.state = undefined
   await $.classic.SessionStart({ source: 'clear' })
   expect(w.state).toEqual(TAKEN)
+})
+
+// A hook above that does not wait for the rest aborts what still runs beneath it, as an interrupt does.
+const hasty = {
+  name: 'hasty',
+  register(on: On) {
+    on('tool.call', async ($, e: any, next) => {
+      if (!e.command?.startsWith('stopped')) return next(e)
+      void next(e)
+      await $.clock.sleep(e.command === 'stopped too' ? 60 : 50)
+      return { result: {}, text: 'stopped' } as never
+    })
+  },
+}
+const pause = () => new Promise<void>(ok => setTimeout(ok, 20))
+
+test('an interrupt ends the helper: nobody answers that question, others waiting ask the own command, the next call starts a new one', { plugins: [hasty] }, async ($, on) => {
+  const w = world(on, body => { if (body.tool_input.command === 'next') return said(0, '') })
+  const calls = [bash($, 'stopped'), bash($, 'stopped too')]
+  const other = $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'other' }, tool_response: 'long', tool_use_id: 't1' })
+  while (w.sent < 3) await pause()
+  let go = () => {}
+  w.env = new Promise(ok => { go = ok })
+  await w.clock.advance(50)
+  await w.clock.advance(10) // the interrupt of the second one comes a moment later, as in Claude Code
+  go()
+  expect(await other).toEqual({ block: 'own command says no', additionalContext: ['theirs'] })
+  await Promise.all(calls)
+  expect(w.given.map(b => b.tool_input.command)).toEqual(['other'])
+  expect(w.killed).toEqual(['SIGKILL'])
+  expect((await bash($, 'next')).text).toBe('ran')
+  expect(w.opened.length).toBe(2)
+})
+
+test('an interrupt before the question went out asks nobody, one after the answer leaves the helper alone', { plugins: [hasty] }, async ($, on) => {
+  const asked: string[] = []
+  const w = world(on, body => { asked.push(body.tool_input.command); return said(0, '') })
+  const stopIn = async (gate: 'info' | 'starting' | 'beside') => {
+    let go = () => {}
+    w[gate] = new Promise(ok => { go = ok })
+    const call = bash($, `stopped ${gate}`)
+    await pause()
+    await w.clock.advance(50)
+    await call
+    go()
+    await pause()
+  }
+  await stopIn('info')
+  expect(w.opened.length).toBe(0)
+  await stopIn('starting')
+  await bash($, 'next')
+  const { length } = w.opened
+  await stopIn('beside')
+  await bash($, 'last')
+  expect(asked).toEqual(['next', 'stopped beside', 'last'])
+  expect([w.given, w.killed, w.opened.length]).toEqual([[], [], length])
 })
