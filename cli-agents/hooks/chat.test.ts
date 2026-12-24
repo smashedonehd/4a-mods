@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Row } from '../types'
 
-import { chatOf, isLongerThan, lengthOf, timeOf } from './chat'
+import { chatOf, isLongerThan, lengthOf, settle, timeOf } from './chat'
 
 const at = (minute: number) => `2026-12-19T10:${String(minute).padStart(2, '0')}:00.000Z`
 const brief: Row = { kind: 'prompt', id: 'u0', at: at(0), text: 'Paint the shed.', by: 'chat', from: 'Garden plans' }
@@ -57,18 +57,44 @@ test("chat: what was sent from the pane is the person's, and stands where it was
   expect(shape([brief, { ...call('c1'), at: at(1) }, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'c1(Bash: c1>-)', 'person:Go on. waits', 'b*'])
 })
 
-test('chat: what was not delivered stands last, in the order it was sent, and is never what the worker read', () => {
-  const failed = (text: string, minute: number) => ({ to: 'w', text, at: at(minute), reason: 'nobody there' })
-  const rows = [brief, says('a', 1), { ...brief, id: 'u1', at: at(4), text: 'Go on.' }, says('b', 5)]
+const failed = (text: string, minute: number) => ({ to: 'w', text, at: at(minute), reason: 'nobody there' })
+const read = (id: string, minute: number, text = 'Go on.'): Row => ({ ...brief, id, at: at(minute), text })
+
+test('chat: what was not delivered stands last, in the order it was sent', () => {
+  // The same words read before it was sent are another message
+  const rows = [brief, says('a', 1), read('u1', 1), says('b', 5)]
   const sent = [failed('And the door?', 3), failed('Go on.', 2), { to: 'w', text: 'And the roof?', at: at(3) }]
-  const others = ['brief:Paint the shed.', 'a*', 'person:And the roof? waits', 'chat:Go on.', 'b*']
+  const others = ['brief:Paint the shed.', 'a*', 'chat:Go on.', 'person:And the roof? waits', 'b*']
   expect(shape(rows, sent)).toEqual([...others, 'person:Go on.', 'person:And the door?'])
-  // Not dropped as read long ago either
-  expect(shape(rows, [failed('Go on.', 0)], true)).toEqual(['brief:Paint the shed.', 'a*', 'chat:Go on.', 'b*', 'person:Go on.'])
+  // It was not read, so a long transcript does not drop it
+  expect(shape(rows, [failed('Go on.', 2)], true).at(-1)).toBe('person:Go on.')
   // Cut as it is drawn, whole to be sent again
   const long = failed(` ${'x'.repeat(5000)}`, 6)
   const last = chatOf(rows, [long]).at(-1)
   expect(last?.kind === 'in' && [last.text.length, last.failed?.text.length, lengthOf(last)]).toEqual([4002, 5001, 4014])
+})
+
+test('chat: what was not delivered and is read after all is the message the worker read, once', () => {
+  const inside = (...of: Parameters<typeof chatOf>) => chatOf(...of).flatMap(x => (x.kind === 'in' && !x.isBrief ? [`${x.key} ${x.by}${x.isWaiting ? ' waits' : x.failed ? ' failed' : ''}`] : []))
+  expect(inside([brief, read('u1', 3)], [failed(' Go on. ', 2)])).toEqual(['u1 person'])
+  // A long one, as its row is cut
+  expect(inside([brief, read('u1', 3, `${'x'.repeat(4000)} …`)], [failed('x'.repeat(5000), 2)])).toEqual(['u1 person'])
+  // Of two with the same words the older goes, whichever was delivered and whichever was known first
+  const delivered = (minute: number) => ({ to: 'w', text: 'Go on.', at: at(minute) })
+  expect(inside([brief, read('u1', 5)], [delivered(3), failed('Go on.', 2)])).toEqual([`sent-${at(3)} person waits`, 'u1 person'])
+  expect(inside([brief, read('u1', 5)], [failed('Go on.', 3), delivered(2)])).toEqual(['u1 person', `sent-${at(3)} person failed`])
+  // One read and dropped long ago is not the older of the two
+  expect(inside([brief, says('b', 4), read('u1', 6)], [delivered(2), failed('Go on.', 5)], true)).toEqual(['u1 person'])
+  // One not delivered was not read then, however long ago
+  expect(inside([brief, says('b', 4), read('u1', 6)], [failed('Go on.', 2), delivered(5)], true)).toEqual([`sent-${at(5)} person waits`, 'u1 person'])
+  // Alone it still says whose the row is: sent as the oldest work kept was under way
+  expect(inside([brief, says('b', 4), read('u1', 6)], [delivered(2)], true)).toEqual(['u1 person'])
+})
+
+test('chat: once read, one not delivered is kept as one that was, only at its own worker', () => {
+  const [door, late, other] = [failed('x'.repeat(5000), 2), failed('Go on.', 4), { ...failed('Go on.', 2), to: 'other' }]
+  const rows = [brief, read('u1', 3, `${'x'.repeat(4000)} …`), read('u2', 3)]
+  expect(settle(rows, [door, late, other], 'w')).toEqual([{ to: 'w', text: `${'x'.repeat(4000)} …`, at: at(2) }, late, other])
 })
 
 test('chat: rows an older version kept, with no ids and times, still make one', () => {

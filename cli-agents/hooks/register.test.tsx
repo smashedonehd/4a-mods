@@ -1103,15 +1103,15 @@ test('chat: a sent message is known once it is read: a long one, one with a note
 })
 
 test('chat: a message not delivered stands last in the chat, with the reason and one button under it', async ($, on) => {
-  const { clock, settings, append } = world(on, [run], asked('Paint the shed.') + line('Yes.'))
+  const { clock, settings, append, state } = world(on, [run], asked('Paint the shed.') + line('Yes.'))
   await openChat($, clock)
   settings.isAway = true
   for (const surface of ['desktop', 'terminal'] as const) {
     const isDesktop = surface === 'desktop'
     const ui = await $.ui.mount({ ...PANE, surface })
     await write(ui, clock, ' And\x1b the door? ')
-    // What the worker says since stands before it, and the same words read by it are another message
-    append(said(surface, 9, 'And the door?', { origin: { kind: 'human' } }) + line(`${surface} later.`))
+    // What the worker says since stands before it, and the same words read before are another message
+    append(said(surface, 0, 'And the door?', { origin: { kind: 'human' } }) + line(`${surface} later.`))
     await clock.advance(1000)
     const end = isDesktop ? ['You · T', 'You · T · not delivered'] : ['▶ You · T', '● Agent', '▶ You · T · not delivered']
     expect((await headsOf(ui)).slice(-end.length)).toEqual(end)
@@ -1121,9 +1121,7 @@ test('chat: a message not delivered stands last in the chat, with the reason and
     const own = (await ui.findAll({ type: 'Box' })).find(b => (b.children as Node[]).some(c => c.props?.key === key))!
     expect((own.children as Node[]).map(textOf).slice(1), surface).toEqual(['And the door?', 'nobody there', 'Send again'])
     expect([own.props.alignItems, (own.children as Node[])[1]?.props?.backgroundColor]).toEqual(isDesktop ? ['flex-end', '#5b3fc4'] : ['stretch', undefined])
-    settings.isAway = false
-    await ui.press({ key })
-    settings.isAway = true
+    state.set('cli-agents/mine', { value: [], version: 99 })
     await ui.unmount()
   }
   Object.assign(settings, { language: 'czech', reason: '\x1b[0m' })
@@ -1195,13 +1193,38 @@ test('chat: failed messages stand in the order they were sent, not in the one th
   expect([await failedOnes(ui), (w.sends.at(-1) as { text: string }).text], 'the other one stays').toEqual([[keys[1]], 'One.'])
 })
 
-test('chat: a failed message shows while a long transcript is still being read', async ($, on) => {
+test('chat: a message not delivered that the worker reads after all is an ordinary one, for good', async ($, on) => {
+  const { clock, settings, append, state, sends } = world(on, [run], asked('Paint the shed.'))
+  await openChat($, clock)
+  settings.isAway = true
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const long = `And the door? ${'x'.repeat(5000)}`
+  await write(ui, clock, long)
+  expect(await headsOf(ui)).toEqual(['▶ Brief', '▶ You · T · not delivered'])
+  const [key = ''] = await failedOnes(ui)
+  append(said('q1', 9, framed(long), fromChat))
+  await clock.advance(1000)
+  // A press on the drawing from before
+  await ui.press({ key })
+  expect(sends.length, 'nothing is sent twice').toBe(1)
+  expect([await headsOf(ui), await failedOnes(ui)]).toEqual([['▶ Brief', '▶ You · T'], []])
+  // Enough to drop its row
+  append(calls('c', Array.from({ length: 150 }, () => ({ text: 'z'.repeat(600) })), '2026-12-19T10:01:00.000Z'))
+  await clock.advance(1000)
+  expect([await headsOf(ui), await failedOnes(ui)]).toEqual([['▶ Brief'], []])
+  expect((state.get('cli-agents/mine')?.value as { text: string }[]).map(m => m.text.length), 'no more of it than of others').toEqual([4002])
+})
+
+test('chat: a message read after all does not look failed while a long transcript is still being read', async ($, on) => {
   const long = Array.from({ length: 34 }, (_, i) => line(`${i} ${'y'.repeat(100_000)}`)).join('')
-  const { clock, state } = world(on, [run], asked('Paint the shed.') + long)
-  state.set('cli-agents/mine', { value: [{ to: W, text: 'And the door?', at: '2026-12-19T10:00:05.000Z', reason: 'nobody there' }], version: 1 })
+  const { clock, state } = world(on, [run], asked('Paint the shed.') + long + said('q', 9, framed('And the door?'), fromChat))
+  const message = { to: W, at: '2026-12-19T10:00:05.000Z', reason: 'nobody there' }
+  state.set('cli-agents/mine', { value: [{ ...message, text: 'And the door?' }, { ...message, text: 'And the roof?' }], version: 1 })
   await openChat($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await headsOf(ui)).toEqual(['Brief', 'You · T · not delivered'])
+  expect(await headsOf(ui)).toEqual(['Brief'])
+  await clock.advance(1000)
+  expect(await headsOf(ui)).toEqual(['Brief', 'You · T', 'You · T · not delivered'])
 })
 
 // The engine's own state, which takes 4,194,304 characters a value

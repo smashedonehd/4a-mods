@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { IconState, Look, PlanStep, Row, Sent, Subject, Worker, WorkerStatus } from '../types'
-import { chatOf, isLongerThan, lengthOf, timeOf } from './chat'
+import { chatOf, isLongerThan, lengthOf, settle, timeOf } from './chat'
 import type { Item } from './chat'
 import { CALM, iconSvg, STYLE_IDS, SUBJECTS } from './icons'
 import { clip, cwdOf, parseChunk, projectOf, TEXT_MAX } from './parse'
@@ -251,6 +251,7 @@ const pull = async ($: EngineInterface, id: string): Promise<boolean> => {
   if (!parsed.rows.length) return isAll
   const isFirst = !f.rows.length
   const all = [...f.rows, ...parsed.rows]
+  if ((await read($, mine)).some(m => m.reason)) await update($, mine, sent => settle(all, sent, id, f.isCut))
   // The brief stays in front. parse.ts has cut it to 4,000 characters, so its place is set aside whole
   const brief = all.find(r => r.kind === 'prompt')
   const floor = Math.max(0, all.length - ROWS_MAX + (brief ? 1 : 0))
@@ -447,7 +448,7 @@ export const register: Register = on => {
     const isCut = isRead && !!follow?.isCut
     const isWhole = isRead && !!follow?.isWhole
     // Until a transcript that is there is read to its end, what was sent earlier would look unread
-    const chat = isRead ? chatOf(allRows, allMine.filter(m => m.to === id && (m.reason || isWhole || !paths.has(id))), isCut) : []
+    const chat = isRead ? chatOf(allRows, isWhole || !paths.has(id) ? allMine.filter(m => m.to === id) : [], isCut) : []
     const isLastStep = shown.status === 'done' && !allSteps.some(p => p.status === 'pending')
     const todo = !isRead ? [] : isLastStep ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
     const isOpen = await read($, isPicking)
@@ -472,11 +473,12 @@ export const register: Register = on => {
         // The person may have gone to another worker meanwhile
         if ((await read($, selected)) === shown.id) scrollTo($, 'end')
       })().catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
-    // Only the press that takes the failed one away sends it, not a second one before the next drawing
+    // Only the press that takes the failed one away sends it: not a second one before the next drawing, nor one that
+    // comes as the worker has just read it after all
     const sendAgain = async ({ text, at }: Sent) => {
       let isThere = false
       await update($, mine, all => {
-        const rest = all.filter(m => m.to !== shown.id || m.at !== at)
+        const rest = all.filter(m => m.to !== shown.id || m.at !== at || !m.reason)
         isThere = rest.length < all.length
         return rest
       })
