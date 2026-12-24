@@ -75,13 +75,14 @@ const ROWS = [
 const SECTIONS = ['# Session Handoff: fix a.ts', '## Where it started', '## Decisions locked + what shipped', '## Key files for next session', '## Running state', '## Verification', '## Deferred + open questions', '## Pick up here']
 const GOOD = SECTIONS.map((h, i) => (i ? `${h}\n- none` : h)).join('\n\n') + '\n\n' + 'Detail. '.repeat(40)
 
-// The pipeline's own calls, answered: the conversation, the disk, the fork
-function pipeline(on: On, fork: unknown, transcript = '') {
+// The pipeline's own calls, answered: the conversation, the disk, the fork, the
+// programs it runs (gh: what `gh` does, every other one fails)
+function pipeline(on: On, fork: unknown, transcript = '', gh?: () => unknown) {
   on('session.messages', () => ({ value: ROWS }) as never)
   // The path as the engine hands it on (a drive in front on Windows)
   on('fs.stat', (_$: never, e: never) => (/[\\/]repo[\\/]src[\\/]a\.ts$/.test((e as { path: string }).path) ? { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } } : /chat\.jsonl$/.test((e as { path: string }).path) ? { value: { kind: 'file', size: new TextEncoder().encode(transcript).length, mtimeMs: 0, isLink: false } } : { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: false } }) as never)
-  on('model.fork', () => ({ value: typeof fork === 'function' ? fork() : fork }) as never)
-  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'no git' } }) as never)
+  on('model.fork', (_$, e: never) => ({ value: typeof fork === 'function' ? fork(e) : fork }) as never)
+  on('process.run', async (_$, e: never) => ({ value: gh && (e as { argv: string[] }).argv[0] === 'gh' ? await gh() : { exitCode: 1, stdout: '', stderr: 'no git' } }) as never)
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
@@ -144,6 +145,26 @@ test("the user's own words follow the handoff, a message sent while Claude worke
   await ui.press({ key: 'ck-ho-clear' } as never)
   await clock.advance(0)
   expect(sent[0]?.endsWith('\n\n- Fix /repo/src/a.ts\n- keep the old name, že jo')).toBe(true)
+  await ui.unmount()
+})
+
+test('the fork is told the state of a pull request; a gh that hangs costs 3 seconds and the state', async ($: Engine, on: On) => {
+  const prompts: string[] = []
+  let gh: () => unknown = () => ({ exitCode: 0, stdout: '{"state":"MERGED","mergedAt":"2026-11-09T01:05:11Z","closedAt":null}\n', stderr: '' })
+  pipeline(on, (e: { prompt: string }) => (prompts.push(e.prompt), { isAnswered: true, text: GOOD, usage: {} }), '', () => gh())
+  const { clock } = await session($, on)
+  await step($)
+  const ui = await $.ui.mount({ plugin: 'cache-keeper', surface: 'desktop', ...BAND })
+  await ui.press({ key: 'ck-ho-start' } as never)
+  await clock.advance(0)
+  expect(prompts[0]).toContain('\n- o/r#3 (MERGED 2026-11-09)\n')
+  gh = () => new Promise(() => {})
+  await ui.press({ key: 'handoff' } as never)
+  await clock.advance(2900)
+  expect(prompts.length).toBe(1)
+  await clock.advance(200)
+  expect(prompts[1]).toContain('\n- o/r#3\n')
+  expect(await ui.find({ type: 'Text', text: /^Handoff ready/ })).toBeTruthy()
   await ui.unmount()
 })
 

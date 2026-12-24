@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, ownWords, messageWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, openItems, ownWords, messageRows, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -550,16 +550,17 @@ async function eachTranscriptPart($, fn) {
   return true
 }
 
-// Every message of the user for the handoff, those of the chats before included.
-// Never rejects: without the transcript file it is what $.session.messages() has.
-async function userWords($, messages) {
+// The user's messages for the handoff as userRows() gives them, the handoff this
+// chat started from included. Never rejects: without the transcript file it is
+// what $.session.messages() has.
+async function userMessages($, messages) {
   try {
     const rows = []
-    if (await eachTranscriptPart($, (text) => void rows.push(...userRows(text)))) return ownWords(rows)
+    if (await eachTranscriptPart($, (text) => void rows.push(...userRows(text)))) return rows
   } catch (err) {
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
   }
-  return messageWords(messages)
+  return messageRows(messages)
 }
 
 // Step 2: the files the conversation used that are still files on disk,
@@ -600,15 +601,32 @@ function forkFailure(r) {
 // What follows a handoff, by strength: an earlier choice holds against a weaker one
 const AFTER_RANK = { '': -1, ask: 0, auto: 1, none: 2, clear: 3 }
 
-// The live agent list, or `none` ([] by default) when the host fails or does
-// not answer in LIVE_TIMEOUT. The guard's timer starts only when the list is
-// not in at once.
-async function listAgentsSoon($, none = []) {
+// What the promise gives, or `none` when it fails or does not answer in
+// LIVE_TIMEOUT. The guard's timer starts only when the answer is not in at once.
+async function soon($, promise, none) {
   let answered = false
-  const list = $.agent.list().catch(() => none).finally(() => (answered = true))
+  const value = promise.catch(() => none).finally(() => (answered = true))
   for (let i = 0; i < 3 && !answered; i++) await null
-  if (answered) return list
-  return Promise.race([list, new Promise((done) => $.clock.after(LIVE_TIMEOUT, () => done(none)))])
+  if (answered) return value
+  return Promise.race([value, new Promise((done) => $.clock.after(LIVE_TIMEOUT, () => done(none)))])
+}
+
+// The live agent list, or `none` ([] by default)
+async function listAgentsSoon($, none = []) {
+  return soon($, $.agent.list(), none)
+}
+
+// A pull request with its state, "o/r#3 (MERGED 2026-01-02)", or as it was when gh
+// gives none. Never rejects.
+async function prWithState($, ref) {
+  try {
+    const argv = prCommand(ref)
+    const r = argv && (await $.process.run(argv, { timeoutMs: LIVE_TIMEOUT }))
+    const state = r && r.exitCode === 0 && prState(r.stdout)
+    return state ? `${ref} (${state})` : ref
+  } catch {
+    return ref
+  }
 }
 
 // Runs the six steps now, or once the running turn ends. after: see P.after.
@@ -640,13 +658,18 @@ async function runPipeline($, after = 'ask') {
     const planP = activePlan($)
     const read = await runStep($, 0, () => readMessages($), (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
     const messages = read.messages
-    const wordsP = userWords($, messages)
+    const rowsP = userMessages($, messages)
     const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
     const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
+    // Asked alongside the next step, each kept as it comes in: a slow one costs only its own state
+    const prs = [...found.prs]
+    const prsP = Promise.all(prs.map(async (ref, i) => void (prs[i] = await prWithState($, ref))))
     // Still at work, their reports arrive in the fresh chat: the handoff names them
     const agents = await runStep($, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
-    const facts = { ...found, agents, plan: await planP }
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, words: await wordsP, files, facts }
+    await soon($, prsP)
+    const facts = { ...found, prs: [...prs], agents, plan: await planP }
+    const rows = await rowsP
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, words: ownWords(rows), openItems: openItems(rows), files, facts }
     const name = await handoffName($)
     const reply = await runStep($, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
