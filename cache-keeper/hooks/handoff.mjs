@@ -61,7 +61,9 @@ const RULES = `Rules:
 8. Never write an API key, token or password; say where it lives instead.
 9. "Pick up here" comes from "User asked" or "Open", never from "My own idea".
 10. Terse and concrete, no emojis, no retrospective. Under 1,500 words.
-11. Cache Keeper adds the user's own messages after your reply, word for word, under "## The user's own words": do not write that section. Write what the messages alone cannot show: what a short answer ("yes", "2") decided, which wish was changed or withdrawn, what is done. If this chat started from a handoff, keep each decision and constraint of it that still holds.`
+11. Cache Keeper adds the user's own messages after your reply, word for word, under "## The user's own words": do not write that section. Write what the messages alone cannot show: what a short answer ("yes", "2") decided, which wish was changed or withdrawn, what is done. If this chat started from a handoff, keep each decision and constraint of it that still holds.
+12. The facts may list the open items of the handoff this chat started from. Every one of them, and every part of an item that lists several, goes to one of two places: it stays in "Deferred + open questions", reworded or updated as needed, or "Decisions locked + what shipped" names it once as closed, with the reason in a few words. A closed one is not in "Deferred + open questions" too: the next handoff would read it as open. "User asked" and "Deferred by rule" close only when done or withdrawn by the user; "Open (needs the user's answer)" only when answered or when it no longer matters; "My own idea" also when the user was told of it and passed over it. The word limit is no reason to leave one out.
+13. A pull request the facts show as MERGED or CLOSED is not open work, whatever the chat said of it last.`
 
 // ---- paths ----------------------------------------------------------------
 
@@ -216,6 +218,23 @@ export function gatherFacts(messages) {
     spawned: [...spawned],
     tools,
   }
+}
+
+// The command that asks GitHub for a pull request's state; null for a reference
+// that is no owner/repo#n
+export function prCommand(ref) {
+  const m = /^([A-Za-z0-9][\w-]*\/(?!\.{1,2}#)[\w.-]+)#(\d+)$/.exec(ref)
+  return m && ['gh', 'pr', 'view', m[2], '--repo', m[1], '--json', 'state,mergedAt,closedAt']
+}
+
+// Its answer as "OPEN", "MERGED 2026-01-02" or "CLOSED 2026-01-02", '' for any
+// other (throws when it is no JSON object): what else a pull request holds is
+// other people's text, not for the prompt
+export function prState(stdout) {
+  const pr = JSON.parse(stdout)
+  if (pr.state === 'OPEN') return 'OPEN'
+  const at = { MERGED: pr.mergedAt, CLOSED: pr.closedAt }[pr.state]
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at) ? `${pr.state} ${at.slice(0, 10)}` : ''
 }
 
 // The subagents still at work whose reports come to the main chat: the live
@@ -407,6 +426,29 @@ function wordsIn(handoff) {
   return { words, rest: i < 0 ? '' : lines.slice(i).join('\n') }
 }
 
+// A message without what was put around it, its line ends as \n
+const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
+const isHandoff = (bare) => bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length))
+
+// "Open (needs the user's answer): none.", not "Open: none of them fits"
+const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*none[\s*.]*$/i
+
+// The open items of the handoff a chat started from, each with its continuation
+// lines, from userRows(): the file on disk may be gone or pruned. One sent again
+// (a rewind) brings its items once.
+export function openItems(rows) {
+  const items = []
+  for (const { text } of rows) {
+    const bare = bareText(text)
+    const section = isHandoff(bare) && /^## Deferred \+ open questions[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(bare)
+    for (const line of section ? section[1].split('\n') : []) {
+      if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
+      else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
+    }
+  }
+  return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
+}
+
 // Every message of the user, oldest first: those the chat's handoff brought, then
 // the chat's own. A row seen twice (a compaction repeats rows) counts once.
 export function ownWords(rows) {
@@ -419,8 +461,8 @@ export function ownWords(rows) {
     seen.add(key)
     // A handoff is not cleaned as a whole: a tag one of its messages names would
     // take the messages after it along
-    const bare = String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
-    const handoff = bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length)) ? wordsIn(bare) : { words: [], rest: bare }
+    const bare = bareText(text)
+    const handoff = isHandoff(bare) ? wordsIn(bare) : { words: [], rest: bare }
     carried.push(...handoff.words)
     const words = ownText(handoff.rest)
     if (words) own.push(words)
@@ -428,9 +470,9 @@ export function ownWords(rows) {
   return [...carried, ...own]
 }
 
-// The same from $.session.messages() rows, for a chat without a transcript file.
+// userRows() from $.session.messages() rows, for a chat without a transcript file.
 // They name no origin, so another plugin's prompt counts here
-export const messageWords = (messages) => ownWords((messages || []).filter((m) => m && m.role === 'user').map((m) => ({ at: '', text: m.text })))
+export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').map((m) => ({ at: '', text: m.text }))
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
@@ -452,12 +494,14 @@ export function wordsSection(all) {
 }
 
 // Plan Keeper's active plan as facts lines: its path and counts, then its open
-// items; [] with none
+// items and a word on its ticks; [] with none
 const planCount = (plan) => `${plan.open} of ${plan.total} items open`
+
+const PLAN_TICKS = 'Plan Keeper ticks the last step by itself when a turn ends, so a ticked last step is not proof that it was done: if it was not, say so.'
 
 export function planLines(plan) {
   if (!plan) return []
-  return [`Active plan (Plan Keeper): ${plan.path}, ${planCount(plan)}`, ...plan.rows.map((r) => '  ' + r)]
+  return [`Active plan (Plan Keeper): ${plan.path}, ${planCount(plan)}`, ...plan.rows.map((r) => '  ' + r), PLAN_TICKS]
 }
 
 // The facts block the fork reads and the draft is built from
@@ -476,10 +520,11 @@ function factsBlock(g) {
     list(g.facts.shells.map(shellLine)),
     'Subagents still running (live agent list; their reports arrive in the fresh chat):',
     list((g.facts.agents || []).map(agentLine)),
-    'Pull requests:',
+    'Pull requests (the state GitHub gave just now, dates in UTC; none given: not known):',
     list(g.facts.prs),
     'Links:',
     list(g.facts.links),
+    ...(g.openItems && g.openItems.length ? ['Open items of the handoff this chat started from (rule 12 says where each goes):', ...g.openItems.map((t, i) => `${i + 1}. ${t}`)] : []),
   ].join('\n')
 }
 
@@ -539,7 +584,7 @@ ${forkPrompt(g)}`
 // The model-free draft, saved before the fork: the facts and the user's own
 // requests in the handoff's sections, so a failed fork still leaves a start
 export function draftText(g) {
-  const asks = (g.words || messageWords(g.rawMessages)).filter((t) => !WORDS_GONE.test(t)).map((t) => clip(t, 300))
+  const asks = (g.words || ownWords(messageRows(g.rawMessages))).filter((t) => !WORDS_GONE.test(t)).map((t) => clip(t, 300))
   const first = asks[0] || 'unknown'
   return `# Session Handoff: draft without the model step (${g.cwd})
 
@@ -565,7 +610,7 @@ ${list([...(g.facts.plan ? [`Plan file: \`${g.facts.plan.path}\` (${planCount(g.
 - none recorded
 
 ## Deferred + open questions
-${list(asks.slice(-10).map((a) => `User asked: ${a}: status unknown`))}
+${list([...(g.openItems || []), ...asks.slice(-10).map((a) => `User asked: ${a}: status unknown`)])}
 - Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
 
 ## Pick up here
