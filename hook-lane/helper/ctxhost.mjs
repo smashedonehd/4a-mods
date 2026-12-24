@@ -1,12 +1,12 @@
 // One resident node process that answers context-mode's hooks, so a tool call starts nothing.
 // It runs the plugin's own hook.mjs, unchanged, each time in a fresh worker thread (like a new process).
-// In: one JSON line { id, body, session } on stdin. Out: one line { id, code, stdout, stderr }, or { id, failed } when the hook could not run.
+// In: one JSON line { id, body, session, cwd } on stdin. Out: one line { id, code, stdout, stderr }, or { id, failed } when the hook could not run.
 // node ctxhost.mjs <path of hook.mjs>
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const hook = pathToFileURL(process.argv[2]).href
-// Windows does not delete a folder some process stands in, and the one this was started in can be a worktree.
+// Between two questions it stands in the root of the drive: Windows does not delete a folder some process stands in, and a chat's folder can be a worktree.
 process.chdir('/')
 // The hook reads descriptor 0 and writes descriptor 1 directly; in a worker both would be the host's own.
 const boot = `
@@ -27,8 +27,6 @@ const shim = { ...fs,
 process.getBuiltinModule = (m) => (m === 'node:fs' || m === 'fs' ? shim : get(m))
 process.stderr.write = (t) => (err.push(String(t)), true)
 process.argv = [process.argv[0], workerData.path, '--agent', 'claude-code']
-// The hook's own process would stand in the chat's folder; 2.2.17 and 2.2.22 look for a relative CONTEXT_MODE_DATA_DIR from there.
-process.cwd = () => JSON.parse(workerData.body).cwd
 process.on('exit', (code) => parentPort.postMessage({ code: process.exitCode ?? code ?? 0, stdout: Buffer.concat(out).toString('utf8'), stderr: err.join('') }))
 import(workerData.hook)
 `
@@ -44,12 +42,15 @@ async function* lines() {
   }
 }
 for await (const line of lines()) {
-  const { id, body, session } = JSON.parse(line)
+  const { id, body, session, cwd } = JSON.parse(line)
   let said
+  // The hook's own process would stand in the folder of its question, and finds a relative CLAUDE_CONFIG_DIR, with the person's deny rules, from there.
+  try { process.chdir(cwd) } catch {} // gone or not given: the root
   const w = new Worker(boot, { eval: true, workerData: { body, hook, path: process.argv[2] },
     env: session ? { ...process.env, CLAUDE_CODE_SESSION_ID: session } : process.env })  // the chat gets a new id after /clear
   w.on('message', (m) => { said = m })
   w.on('error', (e) => { said = { failed: String(e) } })
   await new Promise((done) => w.on('exit', done))
+  process.chdir('/') // before the answer: with it the chat goes on, and may remove the folder
   process.stdout.write(JSON.stringify({ id, ...(said ?? { failed: 'no answer' }) }) + '\n')
 }

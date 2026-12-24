@@ -109,7 +109,7 @@ async function ask($: Engine, root: string, body: object, isOver: () => boolean)
   const id = ++seq
   const answer = new Promise<Said>((ok, no) => waiting.set(id, { ok, no }))
   answer.then(() => { answers++ }, () => {}).finally(() => { if (waiting.size === 0) { quiet?.cancel(); quiet = $.clock.after(IDLE, () => retire($)) } })
-  await $.process.send({ token: mine, text: JSON.stringify({ id, body: JSON.stringify(body), session: (body as any).session_id }) + '\n' })
+  await $.process.send({ token: mine, text: JSON.stringify({ id, body: JSON.stringify(body), session: (body as any).session_id, cwd: (body as any).cwd }) + '\n' })
     .catch((err) => { waiting.get(id)?.no(err); waiting.delete(id); throw err }) // over 4 MiB it does not go through
   return answer
 }

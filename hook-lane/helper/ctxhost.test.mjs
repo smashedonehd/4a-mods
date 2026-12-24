@@ -2,23 +2,26 @@
 // The helper on a made-up hook that reads and writes the way context-mode's does.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HOOK = `
-const { read, writeSync, realpathSync } = process.getBuiltinModule('node:fs')
+const { read, writeSync, existsSync } = process.getBuiltinModule('node:fs')
 const piece = Buffer.alloc(16) // small, so that a body takes several reads
 const parts = []
 for (let n; (n = await new Promise((ok, no) => read(0, piece, 0, piece.length, null, (e, n) => (e ? no(e) : ok(n))))) > 0;) parts.push(Buffer.from(piece.subarray(0, n)))
 const { say, crash, refuse } = JSON.parse(Buffer.concat(parts).toString('utf8'))
 if (crash) throw new Error('made up')
 if (refuse) { process.stderr.write(refuse); process.exitCode = 2 }
-else writeSync(1, Buffer.from(JSON.stringify({ say, session: process.env.CLAUDE_CODE_SESSION_ID, args: process.argv.slice(2), clock: performance.now(), folder: process.cwd(), stands: realpathSync.native('.') })))
+else writeSync(1, Buffer.from(JSON.stringify({ say, session: process.env.CLAUDE_CODE_SESSION_ID, args: process.argv.slice(2), clock: performance.now(), folder: process.cwd(), finds: existsSync('here.txt') })))
 `
 const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'hook-lane-')))
 writeFileSync(join(dir, 'hook.mjs'), HOOK)
+const chat = join(dir, 'chat')
+mkdirSync(chat)
+writeFileSync(join(chat, 'here.txt'), '')
 const helper = spawn(process.execPath, [fileURLToPath(new URL('./ctxhost.mjs', import.meta.url)), 'hook.mjs'], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'] })
 const gone = new Promise((ok) => helper.on('exit', ok))
 const late = setTimeout(() => { console.error('no answer in 20 s'); helper.kill(); process.exitCode = 1 }, 20_000)
@@ -31,9 +34,9 @@ async function* lines() { // not readline: it splits at U+2028 too
   }
 }
 const answers = lines()
-const put = (id, body, session) => helper.stdin.write(JSON.stringify({ id, body: JSON.stringify(body), session }) + '\n')
+const put = (id, body, session, cwd) => helper.stdin.write(JSON.stringify({ id, body: JSON.stringify(body), session, cwd }) + '\n')
 const next = async () => JSON.parse((await answers.next()).value)
-const heard = async () => { const { id, code, stdout } = await next(); const { clock, folder, stands, ...rest } = JSON.parse(stdout); return { id, code, clock, folder, stands, rest } }
+const heard = async () => { const { id, code, stdout } = await next(); const { clock, folder, finds, ...rest } = JSON.parse(stdout); return { id, code, clock, place: [folder, finds], rest } }
 const args = ['--agent', 'claude-code']
 
 try {
@@ -41,6 +44,8 @@ try {
   put(8, { say: 'Příliš žluťoučký kůň' }, 'chat-b')
   const first = await heard(), second = await heard()
   assert.deepEqual([first.id, first.code, first.rest], [7, 0, { say: 'one', session: 'chat-a', args }])
+  const root = [parse(dir).root, false]
+  assert.deepEqual(first.place, root, 'the folder it was started in is left at once: Windows would not delete it')
   assert.deepEqual([second.id, second.code, second.rest], [8, 0, { say: 'Příliš žluťoučký kůň', session: 'chat-b', args }])
 
   put(9, { refuse: 'no, because' })
@@ -57,10 +62,12 @@ try {
   assert.equal(last.rest.say, 'a\u2028b')
   assert.ok(last.clock <= performance.now() - asked, `the clock of a hook starts with its question, not with the helper: ${last.clock}`)
 
-  put(12, { say: 'where', cwd: dir })
-  const { folder, stands } = await heard()
-  assert.equal(folder, dir, 'a hook looks from the folder of its question')
-  assert.equal(stands, parse(dir).root, 'and the helper keeps no folder in use: Windows would not delete it')
+  put(12, { say: 'inside' }, 'chat-a', chat)
+  put(13, { say: 'no folder' })
+  put(14, { say: 'folder gone' }, 'chat-a', join(dir, 'gone'))
+  assert.deepEqual((await heard()).place, [chat, true], 'a hook runs in the folder of its question, relative files included')
+  assert.deepEqual((await heard()).place, root, 'and the helper leaves it with the answer')
+  assert.deepEqual((await heard()).place, root, 'a folder that is gone costs nothing')
 
   helper.stdin.end()
   assert.equal(await gone, 0, 'it ends with its input')
