@@ -499,7 +499,7 @@ test('linked: the sessions it starts in turn are linked to it', async ($, on) =>
   expect(s.store.get(`link/${HOST2}`)).toMatchObject({ parent: 'C', title: 'Nested card' })
 })
 
-// ---- a worker its environment names stays as it was ----
+// ---- a worker its environment names ----
 
 test('env worker: it leaves no links', async ($, on) => {
   const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
@@ -510,13 +510,41 @@ test('env worker: it leaves no links', async ($, on) => {
   expect(s.store.has(`link/${HOST}`)).toBe(false)
 })
 
-test('env worker: a turn’s end closes it only with `claude -p`, and a later turn does not reopen it', async ($, on) => {
+test('env worker: in a terminal it ends with each turn, runs again with the next, and its exit tells no end twice', async ($, on) => {
   const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
   await start($, true)
   await startTurn($)
+  // Its last step stays unreported, as often
+  await call($, { tool: STEP, done: 1, total: 3 })
+  await s.clock.advance(3000)
   await endTurn($)
-  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'running' })
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done', endedAt: T0 + 3000, stepDone: 1 })
+  // The chat has read it
+  s.store.delete('cli/P/W')
+  await s.clock.advance(60_000)
+  expect(s.store.has('cli/P/W')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/W')).toMatchObject({ title: 'Count', status: 'running', startedAt: T0 })
+  expect((s.store.get('cli/P/W') as { endedAt?: number }).endedAt).toBeUndefined()
+  await endTurn($, 'aborted')
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'failed' })
+  s.store.delete('cli/P/W')
+  await $.session.end({ reason: 'other', sessionId: 'W' } as never)
+  expect(s.store.has('cli/P/W')).toBe(false)
+})
+
+test('env worker: closed in the middle of a turn in a terminal its row ends', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
+  await start($, true)
+  await startTurn($)
+  await $.session.end({ reason: 'other', sessionId: 'W' } as never)
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done', endedAt: T0 })
+})
+
+test('env worker: a turn’s end closes a `claude -p`, and a later turn does not reopen it', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
   await start($)
+  await startTurn($)
   await endTurn($)
   await startTurn($)
   expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done' })

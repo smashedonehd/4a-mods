@@ -1791,6 +1791,7 @@ export const register: Register = (on, options) => {
         // Its own children are not this task
         await $.env.set('SAVVY_PROGRESS_TASK', undefined)
         // After a reload the record so far is in the store
+        // shortcut: not once the chat has read a turn's end: reloaded between turns, a worker in a terminal shows again with its next `step`; keep the record in `$.state` if that bites
         const stored = (await $.store.get(w.key)) as CliRecord | undefined
         w.rec = stored ?? cliBlank(await $.clock.now())
         w.isOn = w.isOn || !!cliTask || stored !== undefined
@@ -1974,7 +1975,7 @@ export const register: Register = (on, options) => {
       // A fresh chat that starts with no handoff is on another topic
       keptList = null
       await setPose($, 'think')
-      if (isChat(w)) {
+      if (isChat(w) || isInteractive) {
         const at = await $.clock.now()
         await cliSet($, w, r => ({ ...r, status: 'running', startedAt: r.startedAt || at, endedAt: undefined }))
       }
@@ -1989,8 +1990,8 @@ export const register: Register = (on, options) => {
   // A reported list is not carried over a /clear: the row is then the runs still at work.
   // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
-    // A linked session goes on under a new id after a clear; between turns its end is told already
-    if (w.isOn && (w.rec.isLinked ? w.rec.status === 'running' : e.reason !== 'clear')) {
+    // A linked session goes on under a new id after a clear; between turns its end, or that of a worker in a terminal, is told already
+    if (w.isOn && (w.rec.isLinked || isInteractive ? w.rec.status === 'running' : e.reason !== 'clear')) {
       try {
         const at = await $.clock.now()
         await cliSet($, w, r => (r.status === 'running' ? { ...r, status: 'done', endedAt: at } : r))
@@ -2149,8 +2150,8 @@ export const register: Register = (on, options) => {
         })
     }
     // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short.
-    // So is each turn of a linked session, until the next one starts.
-    if (!agentId && (isChat(w) || (w.isOn && !isInteractive))) {
+    // So is each turn of a linked session or of a worker in a terminal, until the next one starts.
+    if (!agentId && (isChat(w) || w.isOn)) {
       const at = await $.clock.now()
       await cliSet($, w, r => ({ ...r, status: e.reason === 'answer' ? 'done' : 'failed', endedAt: at }))
     }
