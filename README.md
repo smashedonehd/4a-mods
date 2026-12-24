@@ -131,9 +131,10 @@ By [Kurt Buhler](https://github.com/data-goblin), MIT, copied from [data-goblin/
 
 Code Mode runs only in an interactive `claude` in a terminal, never in the Desktop app or a subagent. CLI Agents shows such a terminal session, started as a worker of the chat, the way the chat shows a subagent. Details in [cli-agents/README.md](cli-agents/README.md).
 
-- **Pane** (`/cli-agents`): the chat's CLI workers as cards, with Savvy Progress 1.16.0 or later also the sessions it started in the Desktop app. Press one for its plan and transcript: prompts, Claude's text, each REPL script as code, the tools it called and their results.
+- **Pane** (`/cli-agents`): the chat's CLI workers as cards, with Savvy Progress 1.16.0 or later also the sessions it started in the Desktop app.
+- **Chat** (0.3.0): press a card to open that worker as a chat. What it says and what was sent to it are bubbles headed by who sent them and when, the tool calls between two messages fold to one line, and a card at the end has its steps and plan.
 - **Icons** (0.2.0): each project has an animated icon that fills with its workers' steps and shows whether they work, sleep, are done or failed. Four styles and four subjects to choose from; the terminal draws none.
-- **Message this agent:** a box under the transcript sends the worker a message, as SendMessage does.
+- **Message this agent:** the field at the end of the chat sends the worker a message, as SendMessage does.
 - **From Savvy Progress:** each CLI row in its panel has a `Transcript ›` button that opens the pane on that worker. Needs Savvy Progress 1.9.0 or later.
 - Not a real Background tasks row: the Desktop app draws those only for its own subagents. A terminal worker is started with `SAVVY_PROGRESS_PARENT` set to the chat's id; a session started with `start_session` needs nothing.
 
