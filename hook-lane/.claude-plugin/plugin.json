@@ -1,0 +1,10 @@
+{
+  "name": "hook-lane",
+  "version": "0.1.0",
+  "description": "Answers context-mode's three tool hooks from one held node process instead of starting three programs for each. Steps aside on a context-mode version it was not tested with",
+  "author": {
+    "name": "4AM"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
