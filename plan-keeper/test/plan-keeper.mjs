@@ -1312,7 +1312,7 @@ test('a gone generated plan: a continuation list writes a new one', async () => 
 
 // ---- plans written from the task list
 
-const { djb2, slugOf, planRowSvg, planView } = await import('../hooks/register.mjs?helpers')
+const { djb2, slugOf, planRowSvg, planView, briefTask } = await import('../hooks/register.mjs?helpers')
 const GEN = `${HOME}/.claude/mods-data/plan-keeper/plans/app-${djb2('d:/work/app')}`
 const UP = 'mcp__ccd_turn__update_plan'
 const items = (...texts) => texts.map((content, k) => ({ content, status: k ? 'pending' : 'in_progress' }))
@@ -1556,6 +1556,7 @@ test('a continuation keeps an item ticked by hand though its open step is left o
   await disk.fs.write(path, disk.text(path).replace('- [ ] Beta', '- [x] Beta'))
   await s.call(UP, { items: items('Alpha', 'Delta'), scope: 'continuation' })
   assert.match(disk.text(path), /- \[ \] Alpha\n- \[x\] Beta\n- \[ \] \(left out of a newer task list\) Gamma\n- \[ \] Delta\n$/)
+  assert.deepEqual(s.state.get('removed')[0].items, ['Gamma'])
 })
 
 test('a continuation keeps the line endings of a CRLF plan when it marks an item', async () => {
@@ -2303,6 +2304,7 @@ test('Claude hears of a step left out with the very list that left it out', asyn
   const note = await s.batch()
   assert.match(note, /^Plan Keeper: a newer task list left these open items out\. They stay open in the plan/)
   assert.ok(note.includes(path + ': "Beta", "Gamma"'))
+  assert.match(note, /If its work is done, tick it/)
   assert.equal(await s.batch(), undefined)
 })
 
@@ -2378,6 +2380,9 @@ test('the first prompt another session or a terminal start sent gives goal and t
     [FRAMED, 'unclassified'],
     ['Task (from the session that started this one):\n' + SENT + '.', 'sdk'],
     [PEERED, 'peer', { isMeta: true }],
+    [PEERED, 'peer-send-message'],
+    [SENT + '.\n\nGoal: no change in what it writes.', 'coordinator'],
+    ['Think and answer in English.\n\nGoal: ' + SENT + '.', 'sdk'],
     ['First read the notes.\n\nTask: ' + SENT + '.\nSteps:\n1. x', 'sdk'],
     ['Background (from the session that started this one):\nx\n\nTask:\nAnswer in English.\n\n## Goal\n\n' + SENT + '.', 'sdk'],
   ]) {
@@ -2398,6 +2403,14 @@ test('a brief that is only a word on the language, or names a task in its own wo
   assert.equal((await briefed(['Answer in English.', 'sdk'])).title, 'Brief: Answer in English.')
   assert.equal((await briefed(['Write the README in English. Then ship it.', 'sdk'])).title, 'Brief: Write the README in English. Then ship it.')
   assert.equal((await briefed(['# ' + SENT, 'sdk'])).title, 'Brief: ' + SENT)
+  assert.equal((await briefed(['Think about the lighting in Blender. Then fix it.', 'sdk'])).title, 'Brief: Think about the lighting in Blender. Then fix it.')
+  assert.equal((await briefed(['/review the importer and the exporter', 'sdk'])).title, 'Task list')
+  // The frame is off a message too long to be read to its end
+  assert.ok(briefTask(PEERED.replace(SENT, SENT + '. ' + 'x '.repeat(20000))).startsWith(SENT))
+  // A long text of broken tags takes no time worth naming
+  const at = Date.now()
+  assert.ok(briefTask('<cross-session-message '.repeat(40000)))
+  assert.ok(Date.now() - at < 2000)
 })
 
 test('a message from another session later in a chat is never the goal, with or without one', async () => {
@@ -2412,6 +2425,12 @@ test('a message from another session later in a chat is never the goal, with or 
   assert.equal((await briefed([SENT, 'sdk'], [PEERED.replace(SENT, own), 'peer', { isMeta: true }])).title, 'Brief: ' + SENT)
   // An engine notice before the first prompt is no prompt, and no brief
   assert.equal((await briefed(['Idle', 'unclassified', { isMeta: true }], [SENT, 'sdk'])).title, 'Brief: ' + SENT)
+  // A prompt that comes ahead of the start event was the first one all the same
+  const early = await boot(makeFs({}), { sid: 's1' })
+  await early.prompt(own)
+  await early.start()
+  await early.prompt(PEERED, 'peer')
+  assert.equal(early.state.get('goal').text, own)
   // A chat cleared or resumed was not started by the message
   for (const source of ['clear', 'resume']) {
     const disk = makeFs({})
