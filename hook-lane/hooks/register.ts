@@ -78,6 +78,7 @@ async function listen($: Engine, mine: any) {
     }
   } catch (err) {
     if (token === mine) drop(err as Error)
+    void $.process.close({ token: mine }).catch(() => {}) // nobody reads it any more: without this it lives on until the chat ends
   }
 }
 
@@ -100,10 +101,11 @@ async function helper($: Engine, root: string) {
   return opening
 }
 
-async function ask($: Engine, root: string, body: object): Promise<Said> {
+async function ask($: Engine, root: string, body: object, isOver: () => boolean): Promise<Said> {
   quiet?.cancel()
   if (answers >= MOST) retire($)
   const mine = await helper($, root)
+  if (isOver()) throw new Error('given up meanwhile') // the own command has the question: asked here too, an output would be stored twice
   const id = ++seq
   const answer = new Promise<Said>((ok, no) => waiting.set(id, { ok, no }))
   answer.then(() => { answers++ }, () => {}).finally(() => { if (waiting.size === 0) { quiet?.cancel(); quiet = $.clock.after(IDLE, () => retire($)) } })
@@ -124,6 +126,7 @@ async function decide($: Engine, root: string, body: object, stop: AbortSignal):
   const started = Date.now()
   const tooSlow = new Error('the helper was silent past its limit')
   let timer: any
+  let isOver = false
   // The helper answers one after another, so its silence counts from the last answer: a question waiting its turn is not late.
   const late = new Promise<never>((_, no) => {
     const arm = () => {
@@ -135,7 +138,7 @@ async function decide($: Engine, root: string, body: object, stop: AbortSignal):
   })
   const stopped = new Promise<undefined>((ok) => stop.addEventListener('abort', () => ok(undefined)))
   try {
-    const said = await Promise.race([ask($, root, body), late, stopped])
+    const said = await Promise.race([ask($, root, body, () => isOver), late, stopped])
     if (said?.failed) throw new Error(said.failed)
     if (said?.code === 0 && said.stdout.trim().startsWith('{')) JSON.parse(said.stdout) // broken: asked again below
     return said
@@ -149,6 +152,7 @@ async function decide($: Engine, root: string, body: object, stop: AbortSignal):
     return original($, root, body).catch((why) => { $.ui.log(`hook-lane: the plugin's own command failed too: ${String(why)}`, { to: 'debug' }); return undefined })
   } finally {
     timer?.cancel()
+    isOver = true
   }
 }
 
@@ -238,7 +242,7 @@ export const register: Register = (on) => {
     }
     const [rest, said] = await Promise.all([next(e), decide($, root, body, next.signal)])
     const mine = read1(said, true)
-    // The engine's own words before a command hook's refusal (for the file tools it leaves them out when no other mod is loaded).
+    // The engine's own words before a command hook's refusal (for the file tools it leaves them out unless some mod hooks this event).
     if (mine.deny !== undefined) mine.deny = `PreToolUse:${tool} hook error: ${mine.deny}`
     return join(rest, mine)
   })
