@@ -142,6 +142,17 @@ test('cli: a worker that went quiet too long shows failed, and comes back when i
   expect(await again.find({ text: /Stuck one/ })).toBeDefined()
 })
 
+test('cli: a worker that crashed before the chat first read it shows failed beside one at work', async ($, on) => {
+  const record = { title: 'At work', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  const { clock } = session(on, 'P', {}, { 'cli/P/X': record, 'cli/P/W': { ...record, title: 'Crashed', at: T0 - 31 * 60_000 } })
+  await $.session.start(start as never)
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Running · 1/ })).toBeDefined()
+  expect(await ui.find({ text: /Finished · 1/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('cli: a worker counts its requests from the first, and a -p worker is done at its turn end', async ($, on) => {
   const { store } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P' })
   await $.session.start(start as never)
@@ -172,6 +183,36 @@ test('cli: a parent reloaded after a /clear goes on under its old id, not as a w
   await clock.advance(5000)
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
   expect(await ui.find({ text: /Before clear/ })).toBeDefined()
+})
+
+test('cli: a parent started in a new process after a /clear goes on under its old id', async ($, on) => {
+  const record = { title: 'Before clear', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
+  // The variable went with the old process; the store still names the old id
+  const { clock, set } = session(on, 'N', {}, { 'root/N': { id: 'O', at: T0 }, 'cli/O/W': record })
+  await $.session.start(start as never)
+  expect(set.SAVVY_PROGRESS_PARENT).toBe('O')
+  await clock.advance(5000)
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Before clear/ })).toBeDefined()
+})
+
+test('cli: a variable that names another chat makes a cleared session its worker, under its own id', async ($, on) => {
+  const { store } = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Build the import' }, { 'root/N': { id: 'O', at: T0 } })
+  await $.session.start(start as never)
+  expect([...store.keys()]).toEqual(['root/N', 'cli/P/N'])
+})
+
+for (const [name, root] of [['no id', { at: T0 }], ['an empty id', { id: '', at: T0 }], ['a number for an id', { id: 5, at: T0 }]] as const)
+  test(`cli: a kept record with ${name} leaves the session its own`, async ($, on) => {
+    const { set } = session(on, 'N', {}, { 'root/N': root })
+    await $.session.start(start as never)
+    expect(set.SAVVY_PROGRESS_PARENT).toBe('N')
+  })
+
+test('cli: a reload under the newest id leaves the kept record of an older one', async ($, on) => {
+  const { store } = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'N' }, { 'root/N': { id: 'O', at: T0 - 1000 } })
+  await $.session.start(start as never)
+  expect(store.get('root/N')).toEqual({ id: 'O', at: T0 - 1000 })
 })
 
 // ---- a worker's step ----
