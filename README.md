@@ -39,7 +39,7 @@ claude plugin install next-step@4a-mods
 claude plugin install hook-lane@4a-mods
 ```
 
-Then open a new chat. A mod loads when a chat starts, and `/reload-plugins` does not reload it.
+Chats that are already open load the mods by themselves (Claude Code 2.1.339 or later). If one does not, or on an older version, open a new chat.
 
 **Update:** run `claude plugin marketplace update 4a-mods`, then `claude plugin update <mod>@4a-mods` for each mod you have (`cache-keeper`, `plugin-toggles`, `plan-keeper`, `prompt-translate`, `connector-trim`, `savvy-progress`, `cli-agents`, `next-step`, `hook-lane`), then open a new chat.
 
