@@ -99,7 +99,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   const pieces: (object | Error)[] = []
   let wake = () => {}
   const w = {
-    clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], own: said(2, '', 'own command says no'), tools: 0,
+    clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], killed: [] as string[], own: said(2, '', 'own command says no'), tools: 0,
     state: TAKEN as unknown, closed: 0, starting: undefined as Promise<void> | undefined,
     say(piece: object | Error) { pieces.push(piece); wake() },
   }
@@ -109,7 +109,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
   on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }) as never)
-  on('process.hookEnv', () => ({ value: {} }))
+  on('process.hookEnv', () => ({ value: { FROM: 'the engine' } }))
   on('process.open', async (_$, e) => {
     if (helper instanceof Error) throw helper
     w.opened.push([...e.argv])
@@ -117,8 +117,8 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
     return { value: {} }
   })
   on('process.send', (_$, e) => {
-    const { id, body, session } = JSON.parse(e.text)
-    const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id })
+    const { id, body, session, cwd } = JSON.parse(e.text)
+    const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id, folder: cwd })
     if (answer) w.say({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
     return { value: undefined }
   })
@@ -129,9 +129,10 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
     return { value: piece } as never
   })
   on('process.close', () => { w.closed++; return { value: undefined } })
+  on('process.signal', (_$, e) => { w.killed.push(e.signal); return { value: undefined } })
   on('process.run', (_$, e) => {
     w.ran.push([...e.argv])
-    w.given.push(JSON.parse(e.init?.stdin ?? 'null'))
+    w.given.push({ ...JSON.parse(e.init?.stdin ?? 'null'), env: e.init?.env })
     return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('tool.call', () => { w.tools++; return { result: {}, text: 'ran' } as never })
@@ -139,6 +140,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('classic.PostToolUse', () => ({ additionalContext: ['theirs'] }))
   on('classic.PostToolUseFailure', () => ({ additionalContext: ['theirs'] }))
   on('classic.SessionStart', () => ({}))
+  on('classic.SubagentStart', () => ({}))
   return w
 }
 const bash = ($: Engine, command = 'ls') => $.tool.call({ tool: 'Bash', command }) as Promise<{ isError?: true; text?: string }>
@@ -149,11 +151,13 @@ test('the helper of this mod is asked, and its verdict counts', async ($, on) =>
     asked.push(body)
     return body.hook_event_name === 'PreToolUse' ? said(2, '', 'helper says no') : specific({ updatedToolOutput: 'short', additionalContext: 'mine' })
   })
-  const refused = await bash($)
+  await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+  const refused = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' }) as { isError?: true; text?: string }
   expect(refused.isError).toBe(true)
   expect(refused.text).toContain('PreToolUse:Bash hook error: helper says no')
   expect(await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: 'long', tool_use_id: 't1' })).toEqual({ updatedToolOutput: 'short', additionalContext: ['mine', 'theirs'] })
   expect(asked.map(b => [b.hook_event_name, b.tool_name, b.tool_input, b.session])).toEqual([['PreToolUse', 'Bash', { command: 'ls' }, 's1'], ['PostToolUse', 'Bash', { command: 'ls' }, expect.any(String)]])
+  expect([asked[0].cwd, asked[0].folder, asked[0].agent_id, asked[0].agent_type]).toEqual(['/w', '/w', 'a1', 'Explore'])
   expect(w.opened.length, 'one helper for both').toBe(1)
   expect(w.opened[0]?.[1]).toMatch(/\/helper\/ctxhost\.mjs$/)
   expect(w.opened[0]?.[2]).toBe(`${ROOT}/hook.mjs`)
@@ -181,7 +185,7 @@ test("the plugin's own command is asked when the helper cannot start", async ($,
   const w = world(on, new Error('spawn failed'))
   expect((await bash($)).text).toContain('own command says no')
   expect(w.ran).toEqual([OWN])
-  expect(w.given.map(b => [b.hook_event_name, b.tool_name, b.tool_input]), 'and it gets the question').toEqual([['PreToolUse', 'Bash', { command: 'ls' }]])
+  expect(w.given.map(b => [b.hook_event_name, b.tool_name, b.tool_input, b.env]), 'and it gets the question and the environment').toEqual([['PreToolUse', 'Bash', { command: 'ls' }, { FROM: 'the engine', CLAUDE_PLUGIN_ROOT: ROOT }]])
 })
 
 test('a call that failed is answered too', async ($, on) => {
@@ -215,18 +219,24 @@ test('a helper that cannot be read any more is closed, not left behind', async (
   expect(w.closed).toBe(1)
 })
 
-test('a question given up while the helper starts is not put to it as well', { timeoutMs: 20_000 }, async ($, on) => {
+test('a question given up while the helper starts is not put to it as well, and a helper that hangs is killed', { timeoutMs: 20_000 }, async ($, on) => {
   const asked: string[] = []
-  const w = world(on, body => { asked.push(body.tool_input.command); return said(0, '') })
+  const w = world(on, body => { asked.push(body.tool_input.command); if (body.tool_input.command !== 'hang') return said(0, '') })
   let started = () => {}
   w.starting = new Promise(ok => { started = ok })
-  const first = bash($, 'first')
-  await new Promise<void>(ok => setTimeout(ok, 5_100)) // the limit is counted on Date.now, which a test can neither move nor replace
-  await w.clock.advance(5_000)
-  expect((await first).text).toContain('own command says no')
+  const tooLong = async (command: string) => {
+    const call = bash($, command)
+    await new Promise<void>(ok => setTimeout(ok, 5_100)) // the limit is counted on Date.now, which a test can neither move nor replace
+    await w.clock.advance(5_000)
+    expect((await call).text).toContain('own command says no')
+  }
+  await tooLong('first')
   started()
   expect((await bash($, 'second')).text).toBe('ran')
   expect(asked).toEqual(['second'])
+  expect(w.killed).toEqual([])
+  await tooLong('hang')
+  expect(w.killed).toEqual(['SIGKILL'])
 })
 
 test('/clear empties the state of the chat; what was taken out is written there again', async ($, on) => {
