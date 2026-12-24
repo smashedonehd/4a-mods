@@ -1,5 +1,6 @@
 {
   "lang": "en",
+  "theme": "light",
   "title": "Recipe site: where the chat left the plan",
   "search": "A list of the places where a chat did something other than the user asked, each with the user's words, the evidence and the proposed repair. Also known as an audit of a chat.",
   "wanted": "A small site for family recipes that looks like the old printed cookbook. It has to work on a phone in the kitchen, and every recipe can be printed on one sheet.",
@@ -21,7 +22,8 @@
     "proposed": "Proposed",
     "repairing": "Being repaired",
     "repaired": "Repaired and checked",
-    "needsUser": "Needs your word"
+    "needsUser": "Needs your word",
+    "noPicture": "Picture left out (missing, too large or of another kind):"
   },
   "counts": [
     {
@@ -50,7 +52,15 @@
       "why": "Reference not opened: the scan was never read before or after the change.",
       "evidence": [
         "No call in the transcript opens scans/page-12.png.",
-        "The page today: https://example.com/recipes/plum-cake"
+        "The page today: https://example.com/recipes/plum-cake",
+        {
+          "picture": "scans/page-12.png",
+          "caption": "Page 12 of the scan"
+        },
+        {
+          "picture": "shots/recipe-page.png",
+          "caption": "The recipe page, same width"
+        }
       ],
       "repair": "Open the scan and the page next to each other at the same width, move the ingredients to the left column, compare again.",
       "state": "proposed"
@@ -104,7 +114,8 @@
   ],
   "replaced": [
     {
-      "words": "Put a photo on every recipe. (2026-01-05 10:30)",
+      "words": "Put a photo on every recipe.",
+      "when": "2026-01-05 10:30",
       "by": "No photos, drawings only. (2026-01-06 09:15)"
     }
   ]
