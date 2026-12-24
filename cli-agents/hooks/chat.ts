@@ -1,25 +1,28 @@
 import type { Row, Sent } from '../types'
 
+import { clip, TEXT_MAX } from './parse'
+
 // Makes a chat of a worker's rows: its messages, what was sent to it, and the tool calls
 // between two of them as one piece of work. Pure, so the test drives it.
 
 type Call = { text?: string; result?: Row }
 type Message = { key: string; text: string; at?: string }
 export type Item =
-  | (Message & { kind: 'in'; from?: string; by?: Row['by']; isBrief: boolean; /** Sent, not read yet. */ isWaiting?: boolean })
+  | (Message & { kind: 'in'; from?: string; by?: Row['by']; isBrief: boolean; /** Sent, not read yet. */ isWaiting?: boolean; /** Not delivered: what to send again, whole. */ failed?: Sent })
   | (Message & { kind: 'out'; /** The last before something is sent to it: the newest of these have the icon. */ isLast: boolean })
   | { kind: 'work'; key: string; calls: Call[] }
   | { kind: 'system'; key: string; text: string }
 
 // `sent` holds what the person sent this worker from the pane: it is known by its text, and what
 // the transcript does not have yet stands where it was sent. With `isCut`, what was sent before
-// the oldest message kept has been read, and dropped since.
+// the oldest message kept has been read, and dropped since. What was not delivered is no row of the
+// transcript, whatever its text: it stands after them all.
 export const chatOf = (rows: Row[], sent: Sent[] = [], isCut = false): Item[] => {
   const items: Item[] = []
   const calls = new Map<string, Call>()
   let work: Extract<Item, { kind: 'work' }> | undefined
   const oldest = (isCut && rows.slice(1).find(r => r.at)?.at) || ''
-  const waiting = [...sent]
+  const waiting = sent.filter(s => !s.reason)
   for (const [i, r] of rows.entries()) {
     const key = r.id ?? `r${i}`
     if (r.kind === 'result') {
@@ -45,6 +48,9 @@ export const chatOf = (rows: Row[], sent: Sent[] = [], isCut = false): Item[] =>
     const next = items.findIndex(x => 'at' in x && !!x.at && x.at > at)
     items.splice(next < 0 ? items.length : next, 0, { kind: 'in', key: `sent-${at}`, text, at, by: 'person', isBrief: false, isWaiting: true })
   }
+  for (const s of sent.filter(s => s.reason).sort((a, b) => a.at.localeCompare(b.at))) {
+    items.push({ kind: 'in', key: `sent-${s.at}`, text: clip(s.text.trim(), TEXT_MAX), at: s.at, by: 'person', isBrief: false, failed: s })
+  }
   let hasLast = false
   for (const x of [...items].reverse()) {
     if (x.kind === 'in') hasLast = false
@@ -55,6 +61,10 @@ export const chatOf = (rows: Row[], sent: Sent[] = [], isCut = false): Item[] =>
   }
   return items
 }
+
+// How many characters an item draws at most, opened and without the indents of results
+export const lengthOf = (x: Item): number =>
+  x.kind === 'work' ? x.calls.reduce((n, c) => n + (c.text?.length ?? 0) + (c.result?.text.length ?? 0), 0) : x.text.length + ((x.kind === 'in' && x.failed?.reason?.length) || 0)
 
 // The hour and minute here of a transcript's time; '' without one
 export const timeOf = (at?: string): string => {

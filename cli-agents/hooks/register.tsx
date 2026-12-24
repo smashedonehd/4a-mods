@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { IconState, Look, PlanStep, Row, Subject, Worker, WorkerStatus } from '../types'
-import { chatOf, isLongerThan, timeOf } from './chat'
+import type { IconState, Look, PlanStep, Row, Sent, Subject, Worker, WorkerStatus } from '../types'
+import { chatOf, isLongerThan, lengthOf, timeOf } from './chat'
 import type { Item } from './chat'
 import { CALM, iconSvg, STYLE_IDS, SUBJECTS } from './icons'
 import { clip, cwdOf, parseChunk, projectOf, TEXT_MAX } from './parse'
@@ -27,6 +27,8 @@ const FACES = 4
 const PAGE = 40
 // How many messages sent from the pane are kept, to know them in the transcripts
 const MINE_MAX = 50
+// And how much of those not delivered, whole and as JSON: with the others within the 4,194,304 characters of a state
+const FAILED_MAX = 2_500_000
 // The most one tick reads of a transcript; a larger backlog comes over the next ticks.
 // its base64 answer is exactly 4 MiB, the most fs.read answers
 const READ_MAX = 3 << 20
@@ -39,8 +41,7 @@ const workers = atom({ plugin: 'cli-agents', key: 'workers' } as const, [])
 const selected = atom({ plugin: 'cli-agents', key: 'selected' } as const, '')
 const rows = atom({ plugin: 'cli-agents', key: 'rows' } as const, [])
 const plan = atom({ plugin: 'cli-agents', key: 'plan' } as const, [])
-const sent = atom({ plugin: 'cli-agents', key: 'sent' } as const, '')
-const drafts = atom({ plugin: 'cli-agents', key: 'drafts' } as const, {})
+const cleared = atom({ plugin: 'cli-agents', key: 'cleared' } as const, '')
 const mine = atom({ plugin: 'cli-agents', key: 'mine' } as const, [])
 const opened = atom({ plugin: 'cli-agents', key: 'opened' } as const, [])
 const pages = atom({ plugin: 'cli-agents', key: 'pages' } as const, 1)
@@ -61,15 +62,6 @@ const projects = new Map<string, string>()
 const misses = new Map<string, number>()
 const MISS_MS = 10_000
 let viewVersion = -1
-// Each worker's field, by session id: which of its fields it is, what the person has written and what it says. A state
-// written at each letter would draw the pane as often. `sent`: the text the desktop still says first; `isCleared` once
-// it was asked not to. `failed`: a text to come back
-type Field = { n: number; text: string; says: string; sent?: string; isCleared?: boolean; failed?: string }
-const fields = new Map<string, Field>()
-const wholeOf = ({ failed, text }: Field): string => clip([failed, text].filter(Boolean).join('\n'), Infinity)
-// The desktop's field is cleared once the typing rests for so long, and a failed text comes back, after three times
-// that where something was typed since: a letter typed while the desktop draws the change could be lost
-const REST_MS = 250
 // A tick still reading; the next one skips, so two never read the same bytes.
 let busy = false
 
@@ -284,18 +276,19 @@ const charStart = (bytes: Uint8Array): number => {
   return k > 0 && bytes.length - k < need ? k : bytes.length
 }
 
+// The newest of each kind, so that neither takes the place of the other
+const keepMine = (all: Sent[]): Sent[] => {
+  let delivered = 0
+  let room = FAILED_MAX
+  return [...all].reverse().filter(m => (m.reason ? (room -= JSON.stringify(m).length) >= 0 : delivered++ < MINE_MAX)).reverse()
+}
+
 // At the end the pane keeps up with a growing chat until the person scrolls. So it is sent there
 // when a chat opens and when they write, never for new messages.
 const scrollTo = ($: EngineInterface, to: 'start' | 'end'): void =>
   void $.ui.scroll({ in: PANE, to }).catch(err => $.ui.log(`cli-agents: scroll to ${to}: ${String(err)}`, { to: 'debug' }))
 const select = async ($: EngineInterface, id: string): Promise<void> => {
   await update($, selected, () => id)
-  await update($, sent, () => '')
-  // Drawn anew, its field holds what the person left in it and what came back, not what was once written into it
-  const field = fields.get(id)
-  const text = field ? wholeOf(field) : ''
-  if (field) fields.set(id, { n: field.n, text, says: text })
-  if (id) await update($, drafts, all => ({ ...all, [id]: { n: field?.n ?? all[id]?.n ?? 0, text: text || null } }))
   await update($, isPicking, () => false)
   await update($, opened, () => [])
   await update($, pages, () => 1)
@@ -454,66 +447,43 @@ export const register: Register = on => {
     const isCut = isRead && !!follow?.isCut
     const isWhole = isRead && !!follow?.isWhole
     // Until a transcript that is there is read to its end, what was sent earlier would look unread
-    const chat = isRead ? chatOf(allRows, isWhole || !paths.has(id) ? allMine.filter(m => m.to === id) : [], isCut) : []
+    const chat = isRead ? chatOf(allRows, allMine.filter(m => m.to === id && (m.reason || isWhole || !paths.has(id))), isCut) : []
     const isLastStep = shown.status === 'done' && !allSteps.some(p => p.status === 'pending')
     const todo = !isRead ? [] : isLastStep ? allSteps.map(p => ({ ...p, status: 'completed' as const })) : allSteps
-    const note = await read($, sent)
     const isOpen = await read($, isPicking)
     const open = await read($, opened)
     const shownPages = await read($, pages)
-    const quietly = (work: Promise<unknown>) => void work.catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
-    const { n, text: held, isOut } = (await read($, drafts))[shown.id] ?? { n: 0, text: null }
-    const hold = (text: string | null, at: number, isOut = false) => update($, drafts, all => ({ ...all, [shown.id]: { n: at, text, isOut } }))
-    // Puts a text in a new field: in this one the cursor would stay where it was, in the middle of it. The terminal
-    // remembers its place until it has drawn no field, so there that comes first
-    const renew = (field: Field, text: string) => {
-      fields.set(shown.id, { n: field.n + 1, text, says: field.says })
-      return hold(text, field.n + 1, !Svg && field.text !== '')
-    }
-    if (isOut) quietly($.clock.sleep(30).then(() => hold(fields.get(shown.id)?.text ?? held, n)))
-    const keep = async (field: Field): Promise<unknown> => {
-      const { n: at, text, says, failed } = field
-      const isLast = async (ms = REST_MS) => (await $.clock.sleep(ms), fields.get(shown.id) === field)
-      fields.set(shown.id, field)
-      if (failed !== undefined) {
-        // The desktop had not cleared it yet: it is still there, with what was typed on
-        if (field.sent !== undefined && !field.isCleared && says === failed + text) return fields.set(shown.id, { n: at, text: says, says })
-        return (await isLast((text ? 3 : 1) * REST_MS)) && renew(field, wholeOf(field))
-      }
-      if (field.sent === undefined) return
-      // The desktop is drawing the clear field right now, so the last letter is not in it
-      if (field.isCleared && held !== null) return renew(field, text)
-      if (!field.isCleared && !(await isLast())) return
-      field.isCleared = true
-      await hold(text, at)
-      if (await isLast()) fields.set(shown.id, { n: at, text, says: text })
-    }
-    const readField = (says: string): Field => {
-      const field = fields.get(shown.id) ?? { n, text: '', says: '' }
-      // Typed into the field before, while the new one is on its way
-      if (field.n > n) return { ...field, text: field.text + says.slice(field.says.length), says }
-      if (field.sent !== undefined && says.startsWith(field.sent)) return { ...field, text: says.slice(field.sent.length), says }
-      return { n, text: says, says, failed: field.failed }
-    }
-    const send = async (text: string) => {
-      const at = new Date(await $.clock.now()).toISOString()
-      let problem = ''
-      try {
-        const r = await $.session.send({ to: { sessionId: shown.id }, text })
-        if ('isDelivered' in r && r.isDelivered) await update($, mine, all => [...all, { to: shown.id, text: clip(text.trim(), TEXT_MAX), at }].slice(-MINE_MAX))
-        else problem = s.notDelivered(('reason' in r && r.reason) || s.noReason)
-      } catch (err) {
-        problem = s.notSent(String(err))
-      }
-      // The person may have gone to another worker meanwhile
-      if ((await read($, selected)) === shown.id) {
-        await update($, sent, () => clip(problem, TEXT_MAX))
-        if (!problem) scrollTo($, 'end')
-      }
-      if (problem) {
-        const field = fields.get(shown.id) ?? { n, text: '', says: '' }
-        await keep({ ...field, failed: field.failed === undefined ? text : `${field.failed}\n${text}` })
-      }
+    // The terminal empties a field when its text is sent; the desktop keeps the text until another value is drawn. So ''
+    // is drawn there, gone with the next letter. One typed before that drawing, in about 0.1 s, may be lost
+    const isCleared = !!Svg && (await read($, cleared)) === shown.id
+    // Not waited for: until the handler of a key or a press ends, the terminal holds back what is typed on
+    const send = (text: string): void =>
+      void (async () => {
+        const at = new Date(await $.clock.now()).toISOString()
+        let reason: string | undefined
+        try {
+          const r = await $.session.send({ to: { sessionId: shown.id }, text })
+          if (!('isDelivered' in r && r.isDelivered)) reason = ('reason' in r && r.reason) || ''
+        } catch (err) {
+          reason = String(err)
+        }
+        const message = reason === undefined ? { to: shown.id, text: clip(text.trim(), TEXT_MAX), at } : { to: shown.id, text, at, reason: clip(reason, TEXT_MAX) || s.noReason }
+        await update($, mine, all => keepMine([...all, message]))
+        // The person may have gone to another worker meanwhile
+        if ((await read($, selected)) === shown.id) scrollTo($, 'end')
+      })().catch(err => $.ui.log(`cli-agents: ${String(err)}`, { to: 'debug' }))
+    // Only the press that takes the failed one away sends it, not a second one before the next drawing
+    const sendAgain = async ({ text, at }: Sent) => {
+      let isThere = false
+      await update($, mine, all => {
+        const rest = all.filter(m => m.to !== shown.id || m.at !== at)
+        isThere = rest.length < all.length
+        return rest
+      })
+      if (!isThere) return
+      send(text)
+      // The button goes: who pressed it with the keys would type on into the chat's own prompt
+      await $.ui.focus({ requestId: PANE, key: `message-${shown.id}` })
     }
     const { bodyColumns } = e.props
     const look = lookOf(picks, shown.project)
@@ -574,6 +544,7 @@ export const register: Register = on => {
       </Box>
     )
     const incoming = (m: Extract<Item, { kind: 'in' }>) => {
+      const { failed } = m
       const isYou = m.by === 'person' && !m.isBrief
       const what = m.isBrief ? s.brief : s.incoming
       const who = isYou ? s.you : m.by === 'chat' ? `${what} ${s.chat(m.from)}` : (!m.isBrief && m.from) || what
@@ -581,13 +552,21 @@ export const register: Register = on => {
       const isShort = isLong && !open.includes(m.key)
       return (
         <Box key={m.key} flexDirection="column" alignItems={Svg ? 'flex-end' : 'stretch'} marginLeft={side}>
-          {head('▶', [who, timeOf(m.at), m.isWaiting ? s.unread : ''])}
+          {head('▶', [who, timeOf(m.at), failed ? s.notDelivered : m.isWaiting ? s.unread : ''])}
           <Box {...bubble(isYou ? MINE : QUIET[look.subject])}>
             <Text {...ink} wrap="wrap" maxLines={isShort ? 3 : undefined}>
               {isShort ? clip(m.text, 600) : m.text || s.picture}
             </Text>
           </Box>
           {isLong && <Button key={`whole-${m.key}`} plain dimColor label={isShort ? s.whole(m.isBrief) : s.less} onPress={() => toggle(m.key)} />}
+          {failed && (
+            <Box paddingLeft={Svg ? 0 : 2}>
+              <Text color="error" wrap="wrap">
+                {failed.reason}
+              </Text>
+            </Box>
+          )}
+          {failed && <Button key={`again-${m.key}`} plain label={s.again} onPress={() => sendAgain(failed)} />}
         </Box>
       )
     }
@@ -663,26 +642,17 @@ export const register: Register = on => {
     const field = (
       <Input
         // One a worker, or what is typed for one would stand in the field of the next
-        key={`message-${shown.id}${n ? `-${n}` : ''}`}
-        value={held ?? undefined}
-        // By its code the desktop hands the keys on to it from the field it takes the place of
-        autoFocus={Svg && n ? true : undefined}
-        onInput={value => {
-          const field = readField(value)
-          if (field.n > n) quietly(hold(field.text, field.n))
-          quietly(keep(field))
-        }}
-        // The desktop makes only a field of several lines as wide as its place, and one of a single line cuts a text of more
-        rows={Svg || held?.includes('\n') ? 2 : 1}
+        key={`message-${shown.id}`}
+        value={isCleared ? '' : undefined}
+        onInput={isCleared ? () => update($, cleared, () => '') : undefined}
+        // The desktop makes only a field of several lines as wide as its place
+        rows={Svg ? 2 : 1}
         placeholder={s.message}
         submitLabel={s.send}
-        // The send is not awaited: the terminal empties the field, and takes what is typed on, once this is done
-        onSubmit={async value => {
-          const { text, ...field } = readField(value)
+        onSubmit={async text => {
           if (!text.trim()) return
-          quietly(keep({ n: field.n, text: '', says: Svg ? value : '', sent: Svg ? value : undefined, failed: field.failed }))
-          await hold(null, field.n)
-          quietly(send(text))
+          send(text)
+          if (Svg) await update($, cleared, () => shown.id)
         }}
       />
     )
@@ -740,7 +710,6 @@ export const register: Register = on => {
             ))}
           </Box>
         )}
-        {note && <Text {...ink}>{note}</Text>}
         {/* The field's text follows the theme, so its ground does too */}
         {Svg && (
           <Box {...card('userMessageBackground')} flexDirection="column" paddingX="xs" paddingY="xs">
@@ -752,13 +721,15 @@ export const register: Register = on => {
 
     // The brief stays on top; of the rest the newest that the page and the desktop hold
     const brief = chat.find(m => m.kind === 'in' && m.isBrief)
-    const rest = chat.filter(m => m !== brief)
+    // Apart from the page: as the first drawn, one not delivered would keep out all the worker says next
+    const failed = chat.filter(m => m.kind === 'in' && m.failed)
+    const rest = chat.filter(m => m !== brief && !failed.includes(m))
     // The first drawn stays while newer ones come, up to a page of them, or a person who reads
     // the older ones would lose their place
     const since = rest.findIndex(m => m.key === follow?.since)
     const start = since >= 0 && rest.length - since < PAGE * (shownPages + 1) ? since : Math.max(0, rest.length - PAGE * shownPages)
     if (follow && isRead) follow.since = rest[start]?.key
-    const wanted = rest.slice(start)
+    const wanted = [...rest.slice(start), ...failed]
     const showOlder = () => {
       if (follow) follow.since = undefined
       return update($, pages, n => n + 1)
@@ -766,8 +737,10 @@ export const register: Register = on => {
     const briefing = brief && draw(brief, 0)
     const messages: RenderChildren[] = []
     let room = TREE_MAX - JSON.stringify([top, briefing, end]).length
+    // The rows are within DRAW_MAX by themselves; what was sent and is not among them comes on top
+    let chars = DRAW_MAX - (brief ? lengthOf(brief) : 0)
     for (const item of [...wanted].reverse()) {
-      if (room <= 0) break
+      if (room <= 0 || (chars -= lengthOf(item)) < 0) break
       const drawn = draw(item, room)
       room -= JSON.stringify(drawn).length
       // What the person opened stays all the same, or it could not be shut again
@@ -804,7 +777,7 @@ export const register: Register = on => {
       whole
     ) : (
       <Box flexDirection="column-reverse">
-        {!isOut && field}
+        {field}
         {whole}
       </Box>
     )

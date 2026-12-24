@@ -40,9 +40,9 @@ type Words = {
   plan: string
   message: string
   send: string
-  notDelivered: (reason: string) => string
+  notDelivered: string
   noReason: string
-  notSent: (error: string) => string
+  again: string
 }
 
 export const WORDS: Record<'cs' | 'en', Words> = {
@@ -79,9 +79,9 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     plan: 'Steps',
     message: 'Message this agent',
     send: 'send',
-    notDelivered: reason => `Not delivered: ${reason}`,
+    notDelivered: 'not delivered',
     noReason: 'no reason given',
-    notSent: error => `Not sent: ${error}`,
+    again: 'Send again',
   },
   cs: {
     title: 'CLI agenti',
@@ -121,8 +121,8 @@ export const WORDS: Record<'cs' | 'en', Words> = {
     plan: 'Kroky',
     message: 'Napiš tomuto agentovi',
     send: 'odeslat',
-    notDelivered: reason => `Nedoručeno: ${reason}`,
+    notDelivered: 'nedoručeno',
     noReason: 'důvod chybí',
-    notSent: error => `Neodesláno: ${error}`,
+    again: 'Poslat znovu',
   },
 }

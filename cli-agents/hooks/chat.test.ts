@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Row } from '../types'
 
-import { chatOf, isLongerThan, timeOf } from './chat'
+import { chatOf, isLongerThan, lengthOf, timeOf } from './chat'
 
 const at = (minute: number) => `2026-12-19T10:${String(minute).padStart(2, '0')}:00.000Z`
 const brief: Row = { kind: 'prompt', id: 'u0', at: at(0), text: 'Paint the shed.', by: 'chat', from: 'Garden plans' }
@@ -55,6 +55,20 @@ test("chat: what was sent from the pane is the person's, and stands where it was
   expect(shape([brief, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'b*'])
   // Not so one sent while the oldest work kept was under way, before the first answer kept
   expect(shape([brief, { ...call('c1'), at: at(1) }, says('b', 3)], sent.slice(0, 1), true)).toEqual(['brief:Paint the shed.', 'c1(Bash: c1>-)', 'person:Go on. waits', 'b*'])
+})
+
+test('chat: what was not delivered stands last, in the order it was sent, and is never what the worker read', () => {
+  const failed = (text: string, minute: number) => ({ to: 'w', text, at: at(minute), reason: 'nobody there' })
+  const rows = [brief, says('a', 1), { ...brief, id: 'u1', at: at(4), text: 'Go on.' }, says('b', 5)]
+  const sent = [failed('And the door?', 3), failed('Go on.', 2), { to: 'w', text: 'And the roof?', at: at(3) }]
+  const others = ['brief:Paint the shed.', 'a*', 'person:And the roof? waits', 'chat:Go on.', 'b*']
+  expect(shape(rows, sent)).toEqual([...others, 'person:Go on.', 'person:And the door?'])
+  // Not dropped as read long ago either
+  expect(shape(rows, [failed('Go on.', 0)], true)).toEqual(['brief:Paint the shed.', 'a*', 'chat:Go on.', 'b*', 'person:Go on.'])
+  // Cut as it is drawn, whole to be sent again
+  const long = failed(` ${'x'.repeat(5000)}`, 6)
+  const last = chatOf(rows, [long]).at(-1)
+  expect(last?.kind === 'in' && [last.text.length, last.failed?.text.length, lengthOf(last)]).toEqual([4002, 5001, 4014])
 })
 
 test('chat: rows an older version kept, with no ids and times, still make one', () => {

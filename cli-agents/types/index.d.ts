@@ -41,9 +41,12 @@ export type Row = {
 export type Sent = {
   /** The worker it went to, by session id. */
   to: string
+  /** As a transcript keeps it; whole when it was not delivered, to be sent again. */
   text: string
   /** When, as a transcript writes it (UTC). */
   at: string
+  /** Why it was not delivered; absent when it was. */
+  reason?: string
 }
 
 /** One step of the plan a worker shows under its messages in the Desktop app. */
@@ -72,10 +75,8 @@ declare module 'claude-code' {
       rows: Row[]
       /** The shown worker's plan, [] when it has none. */
       plan: PlanStep[]
-      /** Why the last message to a worker was not delivered; '' when it was. */
-      sent: string
-      /** What is written into a worker's field, by session id; null leaves it as it is. `n` counts the fields it had, `isOut` is while it has none. */
-      drafts: Record<string, { n: number; text: string | null; isOut?: boolean }>
+      /** The worker whose field the desktop is asked to empty, by session id; '' from the next letter on. */
+      cleared: string
       /** The messages sent from the pane, the newest last. */
       mine: Sent[]
       /** What the person opened in the shown worker's chat, by row id; 'plan' for the plan. */
