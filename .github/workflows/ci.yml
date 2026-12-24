@@ -84,6 +84,9 @@ jobs:
       - name: crash-recovery tests
         shell: bash
         run: node savvy-progress/skills/crash-recovery/scan.test.mjs
+      - name: hook-lane helper test
+        shell: bash
+        run: node hook-lane/helper/ctxhost.test.mjs
       - name: Marketplace entries resolve
         shell: bash
         run: |
