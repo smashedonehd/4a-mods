@@ -608,8 +608,9 @@ const stamp = (ms) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`
 }
 
-// Put around a prompt by Claude Code or by an artifact's page, not typed
-const ADDED = /<(system-reminder|artifact-view-context|launch-selected-element)\b[^>]*>[\s\S]*?<\/\1>/g
+// Put around a prompt by Claude Code or by an artifact's page, not typed. A block
+// starts at the last opening tag before its end: one typed earlier is only named
+const ADDED = /<(system-reminder|artifact-view-context|launch-selected-element)\b(?:(?!<\1\b)[\s\S])*?<\/\1>/g
 // At a line's start: one prompt may join several things said in a row
 const CALL_LEAD = /^Spoken on a voice call[^:\n]*:\s*/gm
 // What the person typed or said in a prompt, '' for none
@@ -1553,11 +1554,11 @@ export function register(on, options) {
         // the plan stays as it was
       }
     }
-    const own = ownText(e.text)
-    // Nothing but a wrapper is no prompt; one without any text (an image) is
-    if ((kind === 'composer' || kind === 'bridge') && (own || !e.text)) {
+    if (kind === 'composer' || kind === 'bridge') {
       try {
         await ready($)
+        // '' for an image alone, which is a next prompt like any other
+        const own = ownText(e.text)
         await noteGoal($, own)
         // A slash command (/name, not a path like /home/u/x) is no next prompt
         const typed = !SLASH.test(own)

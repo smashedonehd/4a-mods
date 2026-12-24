@@ -1740,12 +1740,13 @@ test('the goal prompt is what the person typed or said, without what Claude Code
 })
 
 test('a typed prompt that only mentions a wrapper is kept whole', async () => {
-  for (const typed of ['What does the <system-reminder> tag do in a prompt?', 'It was spoken on a voice call: fix the importer today']) {
+  for (const typed of ['What does the <system-reminder> tag do in a prompt?', 'Note: Spoken on a voice call today: fix it']) {
     assert.equal((await planned([typed])).title, typed)
+    assert.equal((await planned([`${typed}\n${REMINDER}`])).title, typed)
   }
 })
 
-test('a short reply or a slash command is one inside a wrapper too, and a wrapper alone is no prompt', async () => {
+test('a short reply or a slash command is one inside a wrapper too, and a wrapper alone is no goal', async () => {
   const goal = 'Make the importer survive a broken row'
   assert.equal((await planned([goal, spoken('Ano')])).title, goal)
   assert.equal((await planned([spoken('Ano')])).title, 'Ano')
@@ -1754,7 +1755,7 @@ test('a short reply or a slash command is one inside a wrapper too, and a wrappe
   assert.equal((await planned([REMINDER])).title, 'Task list')
 })
 
-test('a wrapper alone or around a slash command lets no finished list or plan go; a spoken prompt and one without text do', async () => {
+test('a wrapped slash command lets no finished list or plan go; a spoken prompt and an image alone do', async () => {
   const list = await boot(makeFs({}))
   await list.call(UP, { items: items('One', 'Two') })
   await list.call(UP, { done: [1, 2] })
@@ -1762,16 +1763,25 @@ test('a wrapper alone or around a slash command lets no finished list or plan go
   await plan.begin()
   await plan.call('TodoWrite', done('Ship it'))
   await plan.turnEnd()
-  for (const text of [REMINDER, REMINDER + '/compact']) {
-    await list.prompt(text)
-    await plan.prompt(text)
-    assert.match(flat(await list.band()), /2\/2 tasks/)
-    assert.match(flat(await plan.band()), /plan complete/)
-  }
+  for (const s of [list, plan]) await s.prompt(REMINDER + '/compact')
+  assert.match(flat(await list.band()), /2\/2 tasks/)
+  assert.match(flat(await plan.band()), /plan complete/)
   await list.prompt(spoken('Ano'))
   await plan.prompt('') // an image alone
   assert.equal(await list.band(), null)
   assert.equal(await plan.band(), null)
+})
+
+test('an image alone with a reminder is the next prompt: the finished plan goes and the next list gets its own', async () => {
+  const disk = makeFs({ [CWD + '/docs/plans/one.md']: '- [ ] Ship it\n' })
+  const s = await boot(disk, { sid: 's1' })
+  await s.prompt('carry on with docs/plans/one.md')
+  await s.call('TodoWrite', done('Ship it'))
+  await s.turnEnd()
+  await s.fire('prompt.submit', { text: REMINDER, attachments: [{ kind: 'image' }], origin: { kind: 'composer' } })
+  await s.call(UP, { items: STEPS(), scope: 'new_task' })
+  assert.equal(s.state.get('plan').why, 'generated')
+  assert.match(disk.text(genPath(disk)), /\nGoal: carry on with docs\/plans\/one\.md\n/)
 })
 
 test('a plan file named only in a wrapper is not one the person named', async () => {
