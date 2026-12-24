@@ -33,6 +33,12 @@ test('icons: every style, subject and state is a whole svg of its own', () => {
   expect(problems).toEqual([])
 })
 
+test('icons: one that is done with steps left is filled as far as they were made', () => {
+  const done = (style: (typeof STYLE_IDS)[number], to: number) => iconSvg({ style, subject: 'cabin', state: 'done', from: to, to })
+  for (const style of ['orbs', 'neon', 'signs'] as const) expect(done(style, 0.4), style).toContain('--to:0.4')
+  expect([0.4, 1].map(to => done('blocks', to).includes('class="ghost next"')), 'the parts still to come').toEqual([true, false])
+})
+
 test('icons: the done mark waits for its entrance only when a step was just made', () => {
   for (const [style, mark] of [['signs', 'check'], ['blocks', 'token']] as const) {
     const done = (from: number) => iconSvg({ style, subject: 'cabin', state: 'done', from, to: 1 })

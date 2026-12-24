@@ -669,7 +669,7 @@ async function runPipeline($, after = 'ask') {
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
     const rows = await rowsP
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, words: ownWords(rows), openItems: openItems(rows), files, facts }
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, words: ownWords(rows), openItems: openItems(rows), files, facts }
     const name = await handoffName($)
     const reply = await runStep($, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
