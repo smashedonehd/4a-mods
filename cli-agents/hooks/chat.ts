@@ -1,0 +1,66 @@
+import type { Row, Sent } from '../types'
+
+// Makes a chat of a worker's rows: its messages, what was sent to it, and the tool calls
+// between two of them as one piece of work. Pure, so the test drives it.
+
+type Call = { text?: string; result?: Row }
+type Message = { key: string; text: string; at?: string }
+export type Item =
+  | (Message & { kind: 'in'; from?: string; by?: Row['by']; isBrief: boolean; /** Sent, not read yet. */ isWaiting?: boolean })
+  | (Message & { kind: 'out'; /** The last before something is sent to it: the newest of these have the icon. */ isLast: boolean })
+  | { kind: 'work'; key: string; calls: Call[] }
+  | { kind: 'system'; key: string; text: string }
+
+// `sent` holds what the person sent this worker from the pane: it is known by its text, and what
+// the transcript does not have yet stands where it was sent. With `isCut`, what was sent before
+// the oldest message kept has been read, and dropped since.
+export const chatOf = (rows: Row[], sent: Sent[] = [], isCut = false): Item[] => {
+  const items: Item[] = []
+  const calls = new Map<string, Call>()
+  let work: Extract<Item, { kind: 'work' }> | undefined
+  const oldest = (isCut && rows.slice(1).find(r => r.at)?.at) || ''
+  const waiting = [...sent]
+  for (const [i, r] of rows.entries()) {
+    const key = r.id ?? `r${i}`
+    if (r.kind === 'result') {
+      const call = calls.get(key)
+      if (call && !call.result) call.result = r
+      // Its call is not among the rows: it goes to the newest work, or was cut with its call
+      else work?.calls.push({ result: r })
+    } else if (r.kind === 'tool' || r.kind === 'repl') {
+      if (!work || items.at(-1) !== work) items.push((work = { kind: 'work', key, calls: [] }))
+      const call: Call = { text: r.text }
+      work.calls.push(call)
+      calls.set(key, call)
+    } else if (r.kind === 'prompt') {
+      const mine = waiting.findIndex(s => s.text === r.text && s.at <= (r.at ?? s.at))
+      if (mine >= 0) waiting.splice(mine, 1)
+      items.push({ kind: 'in', key, text: r.text, at: r.at, from: r.from, by: mine >= 0 ? 'person' : r.by, isBrief: !items.some(x => x.kind === 'in') })
+    } else if (r.kind === 'text') items.push({ kind: 'out', key, text: r.text, at: r.at, isLast: false })
+    else items.push({ kind: 'system', key, text: r.text })
+  }
+  for (const { text, at } of waiting) {
+    if (at < oldest) continue
+    const next = items.findIndex(x => 'at' in x && !!x.at && x.at > at)
+    items.splice(next < 0 ? items.length : next, 0, { kind: 'in', key: `sent-${at}`, text, at, by: 'person', isBrief: false, isWaiting: true })
+  }
+  let hasLast = false
+  for (const x of [...items].reverse()) {
+    if (x.kind === 'in') hasLast = false
+    else if (x.kind === 'out') {
+      x.isLast = !hasLast
+      hasLast = true
+    }
+  }
+  return items
+}
+
+// The hour and minute here of a transcript's time; '' without one
+export const timeOf = (at?: string): string => {
+  const d = new Date(at ?? '')
+  return Number.isNaN(d.getTime()) ? '' : d.toTimeString().slice(0, 5)
+}
+
+// Whether a text takes more rows than `rows` where a row holds about `columns` characters
+export const isLongerThan = (rows: number, text: string, columns: number): boolean =>
+  text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / columns)), 0) > rows

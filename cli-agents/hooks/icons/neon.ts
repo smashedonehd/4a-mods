@@ -219,7 +219,7 @@ export const neon: IconStyle = {
         : '')
 
     return (
-      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}" viewBox="0 0 96 96" style="--from:${isQuiet ? to : Math.min(from, to)};--to:${isDone ? 1 : to};${colors}"><defs>${defs}</defs>` +
+      `<svg xmlns="http://www.w3.org/2000/svg" class="${state}" viewBox="0 0 96 96" style="--from:${isQuiet ? to : Math.min(from, to)};--to:${to};${colors}"><defs>${defs}</defs>` +
       `<path d="${sign.back}" fill="url(#back)"/>${sign.seams && `<path d="${sign.seams}" stroke="#0a0f0c" stroke-width="1.4" opacity=".45"/>`}` +
       (isQuiet ? '' : outline(halo)) +
       accents(halo) +
