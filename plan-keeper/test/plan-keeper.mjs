@@ -1718,7 +1718,7 @@ test('a slash command or a handoff pickup is no goal prompt; a bridge prompt is;
 })
 
 // What Claude Code puts around a prompt: here a reminder, and a call's lead-in
-const REMINDER = '<system-reminder>\nThe first line of text after this note came from a voice call: a word may be misheard.\n</system-reminder>\n'
+const REMINDER = '<system-reminder>\nThe first line of text after this note came from a voice call: a word may be misheard.\n<session-mentions>\nnone\n</session-mentions>\n</system-reminder>\n'
 const spoken = (words) => `${REMINDER}\nSpoken on a voice call, by a caller who may not know of the latest messages above: ${words}`
 
 test('the goal prompt is what the person typed or said, without what Claude Code puts around it', async () => {
