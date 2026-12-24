@@ -2521,6 +2521,30 @@ test('no denial: a step in progress, a subagent, tracking off, no plan, a plan w
   assert.equal(await denied(f.s), undefined, 'unreadable')
 })
 
+test('the reminder goes by the live task list: a step just finished is not named, and the file stays unticked', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { items: items('Alpha', 'Beta', 'Gamma') })
+  const path = genPath(disk)
+  await s.call(UP, { done: [1] })
+  const before = disk.text(path)
+  assert.match(await denied(s), /2 of 3 checkbox items open:\n- \[ \] Beta\n- \[ \] Gamma\n/)
+  assert.equal(disk.text(path), before)
+  assert.equal(await denied(s), undefined)
+  // Every step finished: no denial, and the reminder is not spent
+  await s.call(UP, { done: [2, 3] })
+  assert.equal(await denied(s), undefined)
+  await disk.fs.write(path, disk.text(path) + '- [ ] Delta\n')
+  assert.match(await denied(s), /1 of 4 checkbox items open:\n- \[ \] Delta\n/)
+  // An item unticked by hand is open whatever the list says
+  await s.turnEnd()
+  await disk.fs.write(path, disk.text(path).replace('- [x] Alpha', '- [ ] Alpha'))
+  await s.call(UP, { start: 1 })
+  await s.call(UP, { done: [1] })
+  assert.equal(await denied(s), undefined, 'the retry')
+  assert.match(await denied(s), /2 of 4 checkbox items open:\n- \[ \] Alpha\n- \[ \] Delta\n/)
+})
+
 test('a plan put back while tracking is stopped is neither reminded of nor drawn', async () => {
   const s = await boot(small())
   await s.cmd('off')

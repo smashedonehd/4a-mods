@@ -558,7 +558,8 @@ async function reminder($, e) {
   // only one is denied
   armed = false
   const text = await readOr($, plan.path)
-  const o = text !== null && openItems(text)
+  // By the live list: the file is ticked later, and not from here
+  const o = text !== null && openItems(tickPlan(text, unticked()).text)
   if (!o) {
     armed = true
     return null
@@ -936,11 +937,14 @@ async function finishTurn($, e) {
   await saveTasks($)
 }
 
+// The completed steps not yet held against the plan
+const unticked = () => completed().filter((s) => !used.has(norm(s)))
+
 // Ticks the items the newly completed steps name; writes only when one changes
 async function tick($) {
   await ready($)
   if (!plan) return
-  const steps = completed().filter((s) => !used.has(norm(s)))
+  const steps = unticked()
   if (!steps.length) return
   const text = await readOr($, plan.path)
   if (text === null) return // moved or deleted: nothing to tick
