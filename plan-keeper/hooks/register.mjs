@@ -52,11 +52,13 @@ let lastEnd = 'answer' // how the last main turn ended: a cut-off one leaves its
 let used = new Set()
 // Completed steps that named no item of the plan, or more than one
 let unmatched = []
-// The goal prompt of this chat (noteGoal), and the plan items a newer
+// The goal prompt of this chat (noteGoal, noteBrief), and the plan items a newer
 // task list left out, { path, items, said, cleared? } each, oldest first; said:
 // Claude was told, cleared: a chat after a /clear was told too
 let goal = ''
 let carried = false // the goal came over a /clear and no pickup has taken it up
+let brief = false // the goal is what another session or a terminal start sent (briefTask)
+let fresh = false // the chat started and no prompt has come yet: the first one may be a brief
 let removed = []
 // What the person chose for this chat: the band hidden, tracking stopped; when
 // the plan was last ticked, and the finished task list the closing note last
@@ -412,7 +414,7 @@ const saveUsed = ($) => $.state.set(USED_REF, [...used]).catch(() => {})
 const saveUnmatched = ($) => $.state.set(UNMATCHED_REF, unmatched).catch(() => {})
 const saveUi = ($) => $.state.set(PREFS_REF, ui).catch(() => {})
 // The goal and the removals last like the plan: startNote saves them again after a /clear
-const saveGoal = ($) => $.state.set(GOAL_REF, { text: goal, carried }, { lasts: 'transcript' }).catch(() => {})
+const saveGoal = ($) => $.state.set(GOAL_REF, { text: goal, carried, brief, fresh }, { lasts: 'transcript' }).catch(() => {})
 const saveRemoved = ($) => $.state.set(REMOVED_REF, removed, { lasts: 'transcript' }).catch(() => {})
 
 // True at the first SessionStart of a process: a resume or a fork there is
@@ -470,6 +472,8 @@ const kept = async (get) => {
 function takeGoal(v) {
   goal = String((v && v.text) || '')
   carried = !!(v && v.carried)
+  brief = !!(v && v.brief)
+  fresh = !!(v && v.fresh)
 }
 const usable = (v) => (Array.isArray(v) ? v : []).filter((r) => r && typeof r.path === 'string' && Array.isArray(r.items) && r.items.every((s) => typeof s === 'string'))
 
@@ -649,24 +653,69 @@ async function noteGoal($, text) {
   if (!t || SLASH.test(t)) return
   const line = oneLine(t)
   if (goal && !carried && line.length < 40 && line.split(' ').length < 6) return
-  carried = false
+  carried = brief = false
   goal = t.slice(0, GOAL_MAX)
   await saveGoal($)
 }
 
+// What starts a chat without the person typing: another session (the desktop
+// app's start, a message) or `claude -p`. One the engine marks isMeta is a brief
+// only from a session's message: else it is a notice of the engine's own.
+const SESSION_KINDS = ['peer', 'peer-send-message', 'coordinator']
+const isBrief = (kind, e) => SESSION_KINDS.includes(kind) || (['sdk', 'unclassified'].includes(kind) && !e.isMeta)
+// The app's text around what one session hands another
+const PEER = /<cross-session-message\b[^>]*>([\s\S]*?)<\/cross-session-message>/
+const FRAME = /^(?:Task|Background) \(from the session that started this one\):[ \t]*$/m
+const FRAME_TASK = /^Task:[ \t]*$/m
+const FRAME_NOTES = /^Shared notes folder for this group of sessions \([\s\S]*$/m
+// Where a brief names its task itself: a heading it opens with ("## Task"), or "Task: ..." further on
+const TASK_HEAD = /^(?:#+ )?(?:Task|TASK|Goal|GOAL):?[ \t]*\n\s*/
+const TASK_LINE = /^(?:Task|TASK|Goal|GOAL):[ \t]+/m
+// A first sentence on the language alone: "Think and answer in English."
+const LANGUAGE = /^(?:Think|Answer|Reply|Respond|Speak)\b[^.\n]*\bin \p{Lu}\p{L}+\b[^.\n]*\.\s*/u
+
+// The task part of a brief, without what stands around it
+export function briefTask(raw) {
+  const from = (t, mark) => {
+    const m = t.match(mark)
+    return (m && t.slice(m.index + m[0].length).trim()) || t
+  }
+  let t = ownText(raw)
+  const peer = t.match(PEER)
+  if (peer) t = peer[1].trim()
+  if (FRAME.test(t)) t = from(t.replace(FRAME_NOTES, ''), FRAME_TASK).replace(FRAME, '').trim()
+  t = t.replace(LANGUAGE, '') || t
+  return from(from(t, TASK_HEAD), TASK_LINE).replace(/^#+ /, '').trim()
+}
+
+// The first prompt of a chat, when it is a brief, is its goal, marked as one.
+// Whatever comes first, nothing later is: a session's message in a chat at work
+// is not what the chat is for.
+async function noteBrief($, kind, e) {
+  const sent = isBrief(kind, e)
+  if (!fresh || (e.isMeta && !sent)) return
+  fresh = false
+  const t = sent ? briefTask(e.text) : ''
+  if (t && !SLASH.test(t)) {
+    goal = t.slice(0, GOAL_MAX)
+    brief = true
+  }
+  await saveGoal($)
+}
+
 // A generated plan's title: the list's intro, else the goal prompt's first
-// line; never a step's text
-const planTitle = (intro) => clip(oneLine(intro || '') || oneLine(goal.split('\n')[0]) || 'Task list', 100)
+// line, a brief's named as one; never a step's text
+const planTitle = (intro) => clip(oneLine(intro || '') || (brief && goal ? 'Brief: ' : '') + oneLine(goal.split('\n')[0]) || 'Task list', 100)
 
 // A plan file written from a task list: a header naming its folder and
 // session (for whoever opens the file), its title, the goal prompt, the plan
 // it replaces, one item per step
-export function generatedText(steps, { cwd, session, replaces, title, goal }) {
+export function generatedText(steps, { cwd, session, replaces, title, goal, brief }) {
   const head = `<!-- plan-keeper ${JSON.stringify({ v: 1, cwd, session, source: 'task-list' })} -->`
   return [
     head,
     `# ${title}`,
-    ...(goal ? ['', `Goal: ${clip(oneLine(goal), 200)}`] : []),
+    ...(goal ? ['', `Goal: ${brief ? "[from the brief that started this chat, not the user's own words] " : ''}${clip(oneLine(goal), 200)}`] : []),
     ...(replaces ? ['', `Source: ${replaces}`] : []),
     '',
     ...steps.map((x) => `- [${x.status === 'completed' ? 'x' : ' '}] ${stepLine(x.text)}`),
@@ -714,7 +763,7 @@ async function maybeGenerate($, e, prev) {
   const base = join(dir, `${stamp(await $.clock.now())}-${slugOf(title)}${S.sid ? '-' + slugOf(S.sid, 8) : ''}`)
   let path = base + '.md'
   for (let n = 2; await $.fs.exists(path); n++) path = `${base}-${n}.md`
-  const text = generatedText(steps, { cwd: S.cwd, session: S.sid, replaces, title, goal })
+  const text = generatedText(steps, { cwd: S.cwd, session: S.sid, replaces, title, goal, brief })
   if (!(await writeOrToast($, path, text))) return false
   await setPlan($, path, 'generated', { text, ticked: true })
   return true
@@ -1072,6 +1121,8 @@ const WHY = {
 async function startNote($, source, e) {
   await ready($)
   await chatIds($, e)
+  fresh = source === 'startup'
+  if (fresh) await saveGoal($)
   if (source === 'clear') {
     // What the old chat completed ticks before its list goes
     await tick($)
@@ -1588,6 +1639,12 @@ export function register(on, options) {
       } catch {
         // the plan stays as it was
       }
+    }
+    try {
+      await ready($)
+      await noteBrief($, kind, e)
+    } catch {
+      // no goal from a brief
     }
     if (kind === 'composer' || kind === 'bridge') {
       try {

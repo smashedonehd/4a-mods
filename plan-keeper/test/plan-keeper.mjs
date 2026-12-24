@@ -2342,6 +2342,110 @@ test('undo with the plan line deleted by hand puts the item back; an item ticked
   assert.match(disk.text(path), /- \[ \] Alpha\n- \[x\] Gamma\n- \[ \] Beta\n$/)
 })
 
+// ---- the goal of a chat that a brief started
+
+const BRIEF_NOTE = /\n\nGoal: \[from the brief that started this chat, not the user's own words\] (.*)\n\n- \[ \]/
+const SENT = 'Make the importer survive a broken row'
+const FRAMED = [
+  'Task (from the session that started this one):',
+  'Background (from the session that started this one):',
+  'The importer reads one file a day.',
+  '',
+  'Task:',
+  'Think, write progress updates and answer in English.',
+  '',
+  SENT + '.',
+  'It dies on line 7.',
+  '',
+  "Shared notes folder for this group of sessions (outside the repo; read siblings' notes there): C:\\notes\\s1",
+].join('\n')
+const PEERED = `Another Claude session sent a message:\n<cross-session-message from="uds:x" from-session="local_1" from-name="parent">\n${SENT}.\n</cross-session-message>\n\nThis came from another Claude session.`
+// The text of the plan the first list gets in a chat that these prompts went to, [text, origin] each
+async function briefed(...prompts) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.start()
+  for (const [text, origin, more] of prompts) await s.fire('prompt.submit', { text, origin: { kind: origin }, ...more }, { text })
+  await s.call(UP, { items: STEPS() })
+  const text = disk.text(genPath(disk))
+  return { s, disk, text, title: text.match(/^# (.*)$/m)[1], goal: text.match(BRIEF_NOTE)?.[1] }
+}
+
+test('the first prompt another session or a terminal start sent gives goal and title, marked as a brief, its frame off', async () => {
+  for (const [text, kind, more] of [
+    [SENT + '.', 'sdk'],
+    [REMINDER + '\n' + FRAMED, 'sdk'],
+    [FRAMED, 'unclassified'],
+    ['Task (from the session that started this one):\n' + SENT + '.', 'sdk'],
+    [PEERED, 'peer', { isMeta: true }],
+    ['First read the notes.\n\nTask: ' + SENT + '.\nSteps:\n1. x', 'sdk'],
+    ['Background (from the session that started this one):\nx\n\nTask:\nAnswer in English.\n\n## Goal\n\n' + SENT + '.', 'sdk'],
+  ]) {
+    const b = await briefed([text, kind, more])
+    assert.equal(b.title, 'Brief: ' + SENT + '.', text)
+    assert.ok(b.goal?.startsWith(SENT + '.'), b.text)
+    assert.doesNotMatch(b.text, /Shared notes|Background|cross-session|system-reminder|progress updates/)
+  }
+  // The list's intro still names the plan
+  const s = await boot(makeFs({}), { sid: 's1' })
+  await s.start()
+  await s.prompt(SENT, 'sdk')
+  await s.call(UP, { intro: 'Harden the importer', items: items('One') })
+  assert.match(flat(await s.band()), /Harden the importer/)
+})
+
+test('a brief that is only a word on the language, or names a task in its own words, is kept whole', async () => {
+  assert.equal((await briefed(['Answer in English.', 'sdk'])).title, 'Brief: Answer in English.')
+  assert.equal((await briefed(['Write the README in English. Then ship it.', 'sdk'])).title, 'Brief: Write the README in English. Then ship it.')
+  assert.equal((await briefed(['# ' + SENT, 'sdk'])).title, 'Brief: ' + SENT)
+})
+
+test('a message from another session later in a chat is never the goal, with or without one', async () => {
+  const own = 'Rewrite the exporter so that it streams its rows'
+  const first = await briefed([own, 'composer'], [PEERED, 'peer', { isMeta: true }])
+  assert.equal(first.title, own)
+  assert.doesNotMatch(first.text, /from the brief/)
+  for (const [text, kind] of [['/compact', 'composer'], ['', 'composer'], ['Nightly run', 'scheduled-trigger'], ['Handoff.', 'plugin']]) {
+    assert.equal((await briefed([text, kind], [PEERED, 'peer', { isMeta: true }], [SENT, 'sdk'])).title, 'Task list', kind)
+  }
+  // A second brief does not replace the first
+  assert.equal((await briefed([SENT, 'sdk'], [PEERED.replace(SENT, own), 'peer', { isMeta: true }])).title, 'Brief: ' + SENT)
+  // An engine notice before the first prompt is no prompt, and no brief
+  assert.equal((await briefed(['Idle', 'unclassified', { isMeta: true }], [SENT, 'sdk'])).title, 'Brief: ' + SENT)
+  // A chat cleared or resumed was not started by the message
+  for (const source of ['clear', 'resume']) {
+    const disk = makeFs({})
+    const s = await boot(disk, { sid: 's1' })
+    await s.start()
+    await s.start(source)
+    await s.prompt(PEERED, 'peer')
+    await s.call(UP, { items: STEPS() })
+    assert.match(disk.text(genPath(disk)), /\n# Task list\n/, source)
+  }
+})
+
+test("the person's own prompt replaces a brief, a short reply does not; a reload and a /clear keep it marked", async () => {
+  const own = 'Rewrite the exporter so that it streams its rows'
+  const typed = await briefed([SENT, 'sdk'], [own, 'composer'])
+  assert.equal(typed.title, own)
+  assert.match(typed.text, new RegExp('\\nGoal: ' + own + '\\n'))
+  assert.equal((await briefed([SENT, 'sdk'], ['ok, do it', 'composer'])).title, 'Brief: ' + SENT)
+
+  const state = new Map()
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1', state })
+  await s.start()
+  const reloaded = await boot(disk, { sid: 's1', state }) // before the first prompt
+  await reloaded.prompt(SENT, 'sdk')
+  state.clear()
+  await reloaded.start('clear')
+  const again = await boot(disk, { sid: 's1', state })
+  await again.promptFrom('Handoff.', { kind: 'plugin', name: 'cache-keeper' })
+  await again.prompt(PEERED.replace(SENT, own), 'peer')
+  await again.call(UP, { items: STEPS() })
+  assert.equal(disk.text(genPath(disk)).match(BRIEF_NOTE)?.[1], SENT)
+})
+
 // ---- a step that names no single item
 
 const TWINS = '# P\n\n- [ ] Write docs\n- [ ] Write docs\n- [ ] Ship\n'
