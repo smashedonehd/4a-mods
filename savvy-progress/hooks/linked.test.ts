@@ -499,7 +499,7 @@ test('linked: the sessions it starts in turn are linked to it', async ($, on) =>
   expect(s.store.get(`link/${HOST2}`)).toMatchObject({ parent: 'C', title: 'Nested card' })
 })
 
-// ---- a worker its environment names stays as it was ----
+// ---- a worker its environment names ----
 
 test('env worker: it leaves no links', async ($, on) => {
   const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
@@ -510,13 +510,41 @@ test('env worker: it leaves no links', async ($, on) => {
   expect(s.store.has(`link/${HOST}`)).toBe(false)
 })
 
-test('env worker: a turn’s end closes it only with `claude -p`, and a later turn does not reopen it', async ($, on) => {
+test('env worker: in a terminal it ends with each turn, runs again with the next, and its exit tells no end twice', async ($, on) => {
   const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
   await start($, true)
   await startTurn($)
+  // Its last step stays unreported, as often
+  await call($, { tool: STEP, done: 1, total: 3 })
+  await s.clock.advance(3000)
   await endTurn($)
-  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'running' })
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done', endedAt: T0 + 3000, stepDone: 1 })
+  // The chat has read it
+  s.store.delete('cli/P/W')
+  await s.clock.advance(60_000)
+  expect(s.store.has('cli/P/W')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/W')).toMatchObject({ title: 'Count', status: 'running', startedAt: T0 })
+  expect((s.store.get('cli/P/W') as { endedAt?: number }).endedAt).toBeUndefined()
+  await endTurn($, 'aborted')
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'failed' })
+  s.store.delete('cli/P/W')
+  await $.session.end({ reason: 'other', sessionId: 'W' } as never)
+  expect(s.store.has('cli/P/W')).toBe(false)
+})
+
+test('env worker: closed in the middle of a turn in a terminal its row ends', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
+  await start($, true)
+  await startTurn($)
+  await $.session.end({ reason: 'other', sessionId: 'W' } as never)
+  expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done', endedAt: T0 })
+})
+
+test('env worker: a turn’s end closes a `claude -p`, and a later turn does not reopen it', async ($, on) => {
+  const s = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Count' })
   await start($)
+  await startTurn($)
   await endTurn($)
   await startTurn($)
   expect(s.store.get('cli/P/W')).toMatchObject({ status: 'done' })
@@ -565,6 +593,52 @@ test('linked: reloaded in the middle of a turn it goes on beating', async ($, on
   expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', at: T0 + 60_000 })
 })
 
+// The avatar's pose is no proof of a turn: a tool that ran outside one leaves it at work
+test('linked: reloaded between turns with the pose at work, a record that has ended stays ended until its next turn', async ($, on) => {
+  const ended = { ...record, status: 'failed', endedAt: T0 - 1000, tokens: 500 }
+  const s = child(on, { [`link/${HOST}`]: link, 'cli/P/C': ended })
+  await call($, { tool: 'Bash', command: 'ls' })
+  await start($)
+  await s.clock.advance(120_000)
+  expect(s.store.get('cli/P/C')).toEqual(ended)
+  await startTurn($)
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', tokens: 500 })
+  expect((s.store.get('cli/P/C') as { endedAt?: number }).endedAt).toBeUndefined()
+})
+
+test('linked: so does one whose end the chat has read, which leaves no record', async ($, on) => {
+  const s = child(on)
+  await call($, { tool: 'Bash', command: 'ls' })
+  await start($)
+  await s.clock.advance(120_000)
+  expect(s.store.has('cli/P/C')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/C')).toMatchObject({ status: 'running', startedAt: T0 + 120_000 })
+})
+
+test('linked: after a /clear between turns with the pose at work it writes nothing until its next turn', async ($, on) => {
+  const s = child(on)
+  await start($)
+  await startTurn($)
+  await endTurn($)
+  await call($, { tool: 'Bash', command: 'ls' })
+  await clear($, s, 'C2')
+  await s.clock.advance(120_000)
+  expect(s.store.has('cli/P/C2')).toBe(false)
+  await startTurn($)
+  expect(s.store.get('cli/P/C2')).toMatchObject({ status: 'running' })
+})
+
+for (const [name, end] of [['its end', { status: 'done', endedAt: T0 - 1000 }], ['no time of its end', { status: 'done' }], ['an end and running, as 1.17.1 left it', { endedAt: T0 - 1000 }]] as const) test(`linked: a link found late takes a record with ${name} for ended`, async ($, on) => {
+  const ended = { ...record, ...end }
+  const s = child(on, { 'cli/P/C': ended })
+  await start($)
+  await call($, { tool: 'Bash', command: 'ls' })
+  s.store.set(`link/${HOST}`, link)
+  await s.clock.advance(120_000)
+  expect(s.store.get('cli/P/C')).toEqual(ended)
+})
+
 test('linked: linked only after a reload in the middle of its first turn, it counts from then', async ($, on) => {
   const s = child(on, {})
   await start($)
@@ -608,6 +682,43 @@ test('linked: a chat cleared over 30 days ago stays itself over a start and a re
     expect(await call($, { tool: STEP, done: 1, task: 'Itself' })).toMatchObject({ result: 'ignored: only subagents report steps' })
   }
   expect([...s.store]).toEqual([['root/P2', { id: 'P', at: T0 }]])
+})
+
+// Each start of any chat reads them all
+test('linked: a chat cleared again and again keeps one record of its first id, and a reload and a restart still know it', async ($, on) => {
+  const s = session(on, 'P2', { SAVVY_PROGRESS_PARENT: 'P' }, { 'root/P2': { id: 'P', at: T0 }, 'root/Q2': { id: 'Q', at: T0 } })
+  await start($)
+  await clear($, s, 'P3')
+  expect([...s.store.keys()]).toEqual(['root/Q2', 'root/P3'])
+  await clear($, s, 'P4')
+  expect([...s.store.keys()]).toEqual(['root/Q2', 'root/P4'])
+  // A reload keeps the variable, a new process has none
+  for (const parent of ['P', undefined]) {
+    s.env.SAVVY_PROGRESS_PARENT = parent
+    await start($)
+    expect(s.env.SAVVY_PROGRESS_PARENT).toBe('P')
+    expect(await call($, { tool: STEP, done: 1, task: 'Itself' })).toMatchObject({ result: 'ignored: only subagents report steps' })
+  }
+  expect(s.store.get('root/P4')).toEqual({ id: 'P', at: T0 })
+})
+
+test('linked: a clear whose old record cannot be deleted keeps the new one', async ($, on) => {
+  const s = session(on, 'P')
+  await start($)
+  await clear($, s, 'P2')
+  s.isLocked = true
+  await clear($, s, 'P3')
+  expect(s.store.get('root/P3')).toEqual({ id: 'P', at: T0 })
+  s.isLocked = false
+  await clear($, s, 'P4')
+  expect([...s.store.keys()]).toEqual(['root/P2', 'root/P4'])
+})
+
+test('linked: a clear leaves a record that names another id than the chat goes by', async ($, on) => {
+  const s = session(on, 'N', { SAVVY_PROGRESS_PARENT: 'N' }, { 'root/N': { id: 'O', at: T0 } })
+  await start($)
+  await clear($, s, 'N2')
+  expect([...s.store]).toEqual([['root/N', { id: 'O', at: T0 }], ['root/N2', { id: 'N', at: T0 }]])
 })
 
 test('linked: closed in the middle of a turn its row ends', async ($, on) => {

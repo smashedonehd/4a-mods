@@ -481,8 +481,8 @@ export const blocks: IconStyle = {
     const isDone = state === 'done'
     const isFail = state === 'fail'
     const all = Math.max(...model.parts.map(p => p.order))
-    const built = isDone ? all : count(to, all)
-    const before = isDone && from === to ? built : count(from, all)
+    const built = count(to, all)
+    const before = count(from, all)
     const pen = new Pen(state)
     if (model.ghostInk && (built > 1 || state === 'run')) pen.ghostInk = model.ghostInk
 

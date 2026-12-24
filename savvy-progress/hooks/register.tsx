@@ -757,7 +757,8 @@ const CLI_STALE_MS = 30 * 60_000
 // A record no one wrote for this long has lost its parent: any session drops it.
 const CLI_GC_MS = 24 * 3_600_000
 // A /clear gives the session a new id while it keeps the old one for its workers:
-// `root/<new id>` names the old, so a reload after the clear knows itself.
+// `root/<new id>` names the old, so a reload after the clear knows itself. One per chat:
+// the next clear drops it.
 const ROOT_PREFIX = 'root/'
 // shortcut: a lineage with no clear and no start of its chat for this long is dropped by
 // any chat's start; a reload then takes the chat for a worker, a new process takes its
@@ -781,6 +782,22 @@ const CLICKED = /<system-reminder>\nThe user started your proposal \w+ \("(.+)"\
 const MAX_LINKS = 20
 
 const cliBlank = (at: number): CliRecord => ({ title: '', model: '', status: 'running', startedAt: at, at, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 })
+
+// A power loss or a crash during a write can leave the store's file full of zero bytes, or
+// empty, and every call on it then throws. Only such a file is replaced: any other damaged
+// one may still be saved by hand. Called at a start alone, as such a crash ends every session.
+const healStore = async ($: EngineInterface): Promise<void> => {
+  try {
+    await $.store.keys()
+  } catch (err) {
+    const file = /store file "?(.+?\.json)"? is malformed/.exec(String((err as Error)?.message ?? err))?.[1]
+    try {
+      if (file && /^\0*$/.test(await $.fs.read(file))) await $.fs.write(file, '{}')
+    } catch {
+      // The file is out of reach: CLI workers go unseen, the rest works as before
+    }
+  }
+}
 
 // A worker's write; the store's lock may time out, and reporting never breaks the worker's turn.
 const cliWrite = async ($: EngineInterface, key: string, r: CliRecord): Promise<void> => {
@@ -825,7 +842,7 @@ const leaveLinks = async ($: EngineInterface, w: CliWorker, said: RegExp, text: 
 
 // Makes this chat a worker of the chat that left it a link. The variable for what it
 // starts keeps its own id: those workers show in its own panel.
-const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promise<void> => {
+const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string, isStart = false): Promise<void> => {
   if (w.key || !selfId) return
   try {
     const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
@@ -837,13 +854,15 @@ const takeLink = async ($: EngineInterface, w: CliWorker, selfId: string): Promi
     const key = `${CLI_PREFIX}${link.parent}/${await $.session.id()}`
     const stored = (await $.store.get(key)) as CliRecord | undefined
     const model = await $.session.model()
-    const isIdle = (await read($, mainPose)) === 'wait'
+    // A tool that ran outside a turn leaves the pose at work too. So a record that has ended stays ended until the
+    // next turn starts, and so does a missing one at the module's start or a /clear: the chat has read its end
+    const isRunning = (await read($, mainPose)) !== 'wait' && (stored ? stored.status === 'running' && !stored.endedAt : !isStart)
     const at = await $.clock.now()
     // A turn began before the link came: what it did so far is in memory
     const isLate = w.rec.startedAt > 0
     const mine: CliRecord = { ...w.rec, title: link.title, model: w.rec.model || model }
     // Else it goes on from the store. With nothing there in the middle of a turn, whose start this module did not see, it counts from now
-    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isIdle ? 0 : at }), status: isIdle ? 'done' : 'running' }
+    const rec: CliRecord = isLate ? mine : { ...(stored ?? { ...mine, startedAt: isRunning ? at : 0 }), status: isRunning ? 'running' : 'done' }
     w.key = key
     w.isOn = true
     // Between turns it writes nothing, so a stored record a crash left running is not kept alive
@@ -1692,6 +1711,8 @@ export const register: Register = (on, options) => {
   // This session's id; for a CLI worker, its key in the store ('' when it is none)
   // and whether it shows a row yet (it has a task title, or has reported a step).
   let selfId = ''
+  // The store's key of this chat's `root/` record; '' before its first /clear
+  let rootKey = ''
   let cliTask = ''
   const w: CliWorker = { key: '', isOn: false, rec: cliBlank(0) }
   // A linked session was asked for its steps, as a subagent's brief does
@@ -1776,6 +1797,7 @@ export const register: Register = (on, options) => {
       description: 'Turn CLI workers mode on or off: while on, each prompt you type asks Claude to start suitable subagent tasks as CLI Code Mode workers',
     })
 
+    await healStore($)
     try {
       isInteractive = e.isInteractive
       selfId = await $.session.id()
@@ -1791,6 +1813,7 @@ export const register: Register = (on, options) => {
         // Its own children are not this task
         await $.env.set('SAVVY_PROGRESS_TASK', undefined)
         // After a reload the record so far is in the store
+        // shortcut: not once the chat has read a turn's end: reloaded between turns, a worker in a terminal reads ended until its next `step`, counts from zero and has no title but that step's `task`; keep the record in `$.state` if that bites
         const stored = (await $.store.get(w.key)) as CliRecord | undefined
         w.rec = stored ?? cliBlank(await $.clock.now())
         w.isOn = w.isOn || !!cliTask || stored !== undefined
@@ -1798,9 +1821,12 @@ export const register: Register = (on, options) => {
         await cliSet($, w, r => ({ ...r, title: r.title || cliTask || 'CLI worker', model: r.model || model }))
       } else {
         // Its 30 days begin again, or the cleanup below drops it while this chat goes by it
-        if (root?.id === selfId) await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
+        if (root?.id === selfId) {
+          rootKey = `${ROOT_PREFIX}${await $.session.id()}`
+          await $.store.set(rootKey, { id: selfId, at: await $.clock.now() } as never)
+        }
         await cliCollect($)
-        await takeLink($, w, selfId)
+        await takeLink($, w, selfId, true)
       }
     } catch {
       // No id or env here: CLI workers go unseen, the rest works as before
@@ -1974,7 +2000,7 @@ export const register: Register = (on, options) => {
       // A fresh chat that starts with no handoff is on another topic
       keptList = null
       await setPose($, 'think')
-      if (isChat(w)) {
+      if (isChat(w) || isInteractive) {
         const at = await $.clock.now()
         await cliSet($, w, r => ({ ...r, status: 'running', startedAt: r.startedAt || at, endedAt: undefined }))
       }
@@ -1989,8 +2015,8 @@ export const register: Register = (on, options) => {
   // A reported list is not carried over a /clear: the row is then the runs still at work.
   // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
-    // A linked session goes on under a new id after a clear; between turns its end is told already
-    if (w.isOn && (w.rec.isLinked ? w.rec.status === 'running' : e.reason !== 'clear')) {
+    // A linked session goes on under a new id after a clear; between turns its end, or that of a worker in a terminal, is told already
+    if (w.isOn && (w.rec.isLinked || isInteractive ? w.rec.status === 'running' : e.reason !== 'clear')) {
       try {
         const at = await $.clock.now()
         await cliSet($, w, r => (r.status === 'running' ? { ...r, status: 'done', endedAt: at } : r))
@@ -2024,11 +2050,15 @@ export const register: Register = (on, options) => {
       Object.assign(w, { key: '', isOn: false, rec: cliBlank(0) })
       isBriefed = false
       try {
-        await $.store.set(`${ROOT_PREFIX}${await $.session.id()}`, { id: selfId, at: await $.clock.now() } as never)
+        const key = `${ROOT_PREFIX}${await $.session.id()}`
+        await $.store.set(key, { id: selfId, at: await $.clock.now() } as never)
+        const old = rootKey
+        rootKey = key
+        if (old && old !== key) await $.store.delete(old)
       } catch {
-        // A reload after this clear takes the session for a worker
+        // With no new record, a reload after this clear takes the session for a worker; an old one left goes after its 30 days
       }
-      await takeLink($, w, selfId)
+      await takeLink($, w, selfId, true)
     }
 
     // A teammate in a pane of its own runs no loop here, and a dead pane leaves it
@@ -2149,8 +2179,8 @@ export const register: Register = (on, options) => {
         })
     }
     // A `claude -p` worker's one turn is its work: done here, as its exit may cut session.end short.
-    // So is each turn of a linked session, until the next one starts.
-    if (!agentId && (isChat(w) || (w.isOn && !isInteractive))) {
+    // So is each turn of a linked session or of a worker in a terminal, until the next one starts.
+    if (!agentId && (isChat(w) || w.isOn)) {
       const at = await $.clock.now()
       await cliSet($, w, r => ({ ...r, status: e.reason === 'answer' ? 'done' : 'failed', endedAt: at }))
     }

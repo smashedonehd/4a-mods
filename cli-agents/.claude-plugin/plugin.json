@@ -1,7 +1,7 @@
 {
   "name": "cli-agents",
-  "version": "0.2.0",
-  "description": "A pane (/cli-agents) that lists the CLI workers as cards with an animated icon per project, and shows each one's plan and transcript like a subagent's, Code Mode REPL steps included, with a box to message it. Workers come from savvy-progress, whose Transcript button opens them here.",
+  "version": "0.3.0",
+  "description": "A pane (/cli-agents) that lists the CLI workers as cards with an animated icon per project, and opens each one as a chat: its messages and what was sent to it as bubbles, its tool calls folded between them, its steps, and a box to message it. Workers come from savvy-progress, whose Transcript button opens them here.",
   "author": {
     "name": "4AM"
   },
