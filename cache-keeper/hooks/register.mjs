@@ -854,7 +854,7 @@ function continuationHead(plan, goal = '', isArmed = true) {
 }
 
 // The head, its first line saying that the handoff's last n messages of the user are new
-function withLate(head, n) {
+export function withLate(head, n) {
   const late = n > 1 ? `The last ${n} messages under "The user's own words" I sent after this handoff was written: it does not cover them, they are my newest and come first.` : `The last message under "The user's own words" I sent after this handoff was written: it does not cover it, it is my newest and comes first.`
   return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
 }

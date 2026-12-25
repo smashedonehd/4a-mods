@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { withLate } from '../../hooks/register.mjs'
 import { chats, droppedItems, find, history, tell } from './history.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-history-'))
@@ -138,6 +139,14 @@ const after = sentAt(60, [], ['go'])
 after.message.content += '\n\nstart now'
 part('typed', [ask(50, 'go'), after])
 assert.deepEqual(history({ parts: ['typed'], root, outDir }).events.map(e => [e.text, !!e.aloud]), [['go', false], ['start now', false]])
+
+// What the user typed while the handoff was written and cleared stands last among its words: a message like any other, with its reply.
+for (const [n, told] of [[1, [['go', false, 0], ['start now', true, 0], ['and faster', false, 1]]], [2, [['go', false, 0], ['start now', false, 0], ['and faster', false, 1]]]]) {
+  const late = sentAt(60, [], ['go', 'start now', 'and faster'])
+  late.message.content = withLate(late.message.content, n)
+  part('late', [ask(50, 'go'), late, say(61, 'Faster it is.')])
+  assert.deepEqual(history({ parts: ['late'], root, outDir }).events.map(e => [e.text, !!e.carried, replies(e).length]), told)
+}
 
 // A skill typed by name is a message. A handoff's row of it, or of a picture, is the same message again. The picture of another session's brief is none.
 const drawn = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }

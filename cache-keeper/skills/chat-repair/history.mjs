@@ -223,9 +223,11 @@ export function history({ parts, root, outDir }) {
         if (handoff) {
           const [text] = handoff.split("\n## The user's own words\n"), { words } = wordsIn(handoff)
           if (handoffs.at(-1)?.text !== text) handoffs.push({ at, part, items: openItems([w]), text })
-          // It carries the words of the parts before: they matter only when the transcript of one is gone.
+          // The last ones the user typed after it was written, as its first line says (withLate in register.mjs).
+          const [late, many = 1] = /The last (?:(\d+) messages|message) under "The user's own words" I sent after/.exec(handoff.split('\n')[0]) ?? []
+          // The others are of the parts before: they matter only when the transcript of one is gone.
           for (const [i, t] of ownWords([w]).entries()) {
-            const carried = i < words.length
+            const carried = i < words.length - (late ? many : 0)
             if (/^\[Oldest messages left out/.test(t) || (carried && known(norm(t.split(' [... cut ...] ')[0])))) continue
             const e = add({ at, carried, text: t, aloud: !carried && /^Spoken on a voice call/m.test(w.text) })
             if (!carried) last = e
