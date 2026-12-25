@@ -1096,6 +1096,8 @@ async function continueRequest($) {
 // /handoff and a typed /session-handoff: the pipeline starts off the command's
 // hook, or queues itself behind the running turn
 function handoffRequest($, after) {
+  // A second handoff would clear the new chat too
+  if (H.continuing || (after === 'clear' && H.clearDue === true)) return { text: 'Already clearing this chat.' }
   const queued = S.working
   offHook($, () => runPipeline($, after), 50)
   if (queued) return { text: 'The handoff starts when Claude finishes this turn. Watch the card above the prompt.' }

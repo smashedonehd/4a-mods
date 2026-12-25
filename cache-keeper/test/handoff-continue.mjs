@@ -2043,6 +2043,38 @@ await check('continue typed right after a turn that slipped in before the due cl
   assert.deepEqual([clears(), writes()], [1, ['write 2']])
 })
 
+await check('/handoff again as its clear starts: one handoff, one clear; /handoff keep still keeps the chat', async () => {
+  for (const args of ['', 'keep']) {
+    const timers = []
+    const { s, write, clears } = await waiting('/w/again', `again00${args.length}-0`, { timers })
+    const go = async () => {
+      while (timers.length) {
+        await timers.shift()()
+        await settle()
+      }
+    }
+    await s.run('handoff')
+    await go()
+    await write() // in, and its clear is due
+    const { text } = await s.run('handoff', args)
+    if (args) assert.match(text, /This chat stays as it is/)
+    else assert.equal(text, 'Already clearing this chat.')
+    if (args) timers.reverse() // the request comes before the clear
+    await go()
+    assert.deepEqual([clears(), s.prompts.length], args ? [0, 2] : [1, 1])
+  }
+  // Under way from a press: it reads the goal before /clear
+  const { s, write, clears } = await waiting('/w/again', 'again010-0', { transcript: '/t/again010-0.jsonl' })
+  await s.run('handoff', 'keep')
+  await write()
+  const readOn = holdGoalRead(s)
+  await s.press('ck-ho-clear')
+  assert.equal((await s.run('handoff')).text, 'Already clearing this chat.')
+  readOn()
+  await settle()
+  assert.deepEqual([clears(), s.prompts.length], [1, 1])
+})
+
 await check('a new hold in the middle of sending what was held keeps the rest, in order, before what is held next', async () => {
   const { s, write, clears, writes } = await waiting('/w/late6', 'late0070-0')
   await s.run('handoff')
