@@ -62,7 +62,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
 // (reading a part of a file fails), box (the prompt box: true for an empty one that
-// takes a fill, or its draft), onSubmit (awaited with a sent prompt), select (desktop surface), proc
+// takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home
 async function boot(cwd, id, opts = {}) {
@@ -170,7 +170,7 @@ async function boot(cwd, id, opts = {}) {
       if (opts.submitFail) throw new Error('not sent')
       log.push('submit')
       sent.push(p)
-      if (opts.onSubmit) await opts.onSubmit(p)
+      if (opts.onSubmit) return opts.onSubmit(p)
     }, fill: async (f) => (fills.push(f), { isFilled: !!opts.box }), read: async () => ({ text: opts.box === true ? '' : opts.box || '', cursor: 0 }) },
     process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
     ui: {
@@ -1826,6 +1826,39 @@ await check('two reports in the same moment are both held; after a failed send t
   const [, ...after] = s.sent.map((p) => p.text)
   assert.deepEqual(after.filter((x) => !x.startsWith('<')), ['first', 'second', 'typed while it is sent'])
   assert.deepEqual(after.filter((x) => x.startsWith('<')), [wrapped('one'), wrapped('two')])
+})
+
+await check('a handoff that is refused ({ drop }) was not sent: it goes to the prompt box or a toast says where it is, and continue still has it', async () => {
+  for (const box of [true, false]) {
+    const s = await boot('/w/drop1', `drop000${box ? 1 : 2}-0`, { box, onSubmit: () => ({ drop: 'a limit' }) })
+    await s.run('handoff', 'keep')
+    const { log } = await s.run('handoff', 'continue')
+    assert.equal(s.sent.length, 1, 'tried once')
+    assert.ok(s.fills[0].text.startsWith(HANDOFF_LEAD))
+    assert.ok(log.some((l) => (box ? /in the prompt box/ : /could not be sent.* saved at /).test(l)), log.join(' | '))
+    s.opts.onSubmit = undefined
+    await s.run('handoff', 'continue')
+    assert.equal(s.sent.length, 2, 'not marked as used')
+  }
+})
+
+await check('a held message that is refused ({ drop }) goes to the prompt box or a toast, tried once, also when every send is refused', async () => {
+  for (const [i, [box, isAll]] of [[true, false], [false, false], [true, true]].entries()) {
+    let release
+    const gate = new Promise((r) => (release = r))
+    const s = await boot('/w/drop2', `drop001${i}-0`, { box, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+    s.opts.onSubmit = (p) => (isAll || !p.text.startsWith(HANDOFF_LEAD) ? { drop: 'a limit' } : undefined)
+    await s.run('handoff')
+    assert.ok((await peer(s, 'a report'))?.drop)
+    if (isAll) assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+    release()
+    await settle()
+    await settle()
+    const tried = [...(isAll ? ['and also this'] : []), wrapped('a report')]
+    assert.deepEqual(s.sent.slice(1).map((p) => p.text), tried)
+    assert.deepEqual(s.fills.slice(isAll ? 1 : 0), tried.map((text) => ({ text, mode: 'append' })))
+    assert.equal(s.log.filter((l) => (box ? /^toast:A held message is in the prompt box/ : /^toast:A held message could not be sent/).test(l)).length, tried.length)
+  }
 })
 
 // A chat whose writes wait: write() lets the running one finish, and its handoff says

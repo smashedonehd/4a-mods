@@ -282,6 +282,13 @@ function canHold(e) {
 // it goes to the fresh chat. The running turn no longer sees it: the landing
 // note winds that turn down anyway, and the report carries its own context.
 
+// Submits a prompt; throws when it did not enter the chat. A refusal (another mod's
+// hook, a Stop, a host's limit) comes back as { drop: reason }, not as a throw.
+async function submitPrompt($, p) {
+  const r = await $.prompt.submit(p)
+  if (r && r.drop !== undefined) throw new Error(r.drop)
+}
+
 // Sends the held prompts in the order they came, one at a time: sending one waits
 // for the chat to take it, and a handoff asked for meanwhile holds the rest. One that
 // cannot be sent goes to the prompt box rather than being lost. Never throws.
@@ -290,7 +297,7 @@ async function releaseHeld($) {
     const [p] = (await changeHeld($, (list) => list.slice(1))) || []
     if (!p) return
     try {
-      await $.prompt.submit(p)
+      await submitPrompt($, p)
     } catch {
       let filled = false
       try {
@@ -1047,7 +1054,7 @@ async function clearAndSend($) {
   // whole first turn. Reports go after it: nothing but the user's words may stand there
   const mine = ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
   try {
-    await $.prompt.submit({ text: under(withLate(head, mine.length), addWords(body, mine.map((p) => p.text))), asUser: true })
+    await submitPrompt($, { text: under(withLate(head, mine.length), addWords(body, mine.map((p) => p.text))), asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
     await dropLatestHandoff($, fid, latest)
     // H.file stays until now: a failed send keeps this file the chat's own pick
