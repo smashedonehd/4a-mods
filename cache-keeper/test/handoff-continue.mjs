@@ -1369,6 +1369,7 @@ await check("a chat that goes on in a new transcript after a compaction keeps th
       ...cut, interrupted(), typed('the first chat goes on'),
     ],
     [inFolder(id)]: [...header(id, ['clear', 'fork0001-old'], ['launch', null], ['compact', src], ['fork', src], ['launch', 'fork0001-any']), ...cut, typed('go on'), typed('after it')],
+    [inFolder('fork0001-any')]: [typed('the chat that started another one')],
   })
   // Sent, interrupted and sent again: twice, each at a time of its own
   assert.deepEqual(r.words, ['the goal', '- a list\n- of two', 'before the cut', 'sent meanwhile', 'go on', 'go on', 'after it'])
@@ -1435,7 +1436,8 @@ await check('the transcript from before the cut lies in another project folder, 
   const r = await handOffAmong(id, {
     [inFolder(src, '-w-other')]: [...header(src), typed('before the cut'), ...cut],
     [inFolder(src, '-w-third')]: [...header(src), ...cut, typed('the copy only')],
-    [inFolder(id)]: [...header(id, ['compact', src]), ...cut, typed('after it')],
+    // The summary counts as no row, wherever it stands, and the source may be named further down
+    [inFolder(id)]: [...header(id), cut[3], ...cut, derived(id, ['compact', src]), typed('after it')],
   })
   mtimes.delete(inFolder(src, '-w-other'))
   assert.deepEqual(r.words, ['before the cut', 'after it'])
