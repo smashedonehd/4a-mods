@@ -459,7 +459,7 @@ export function userRows(jsonl) {
 
 // The messages a handoff's own section holds, as they were, and what follows the
 // section: text typed after a handoff in the prompt box, a message sent with it
-function wordsIn(handoff) {
+export function wordsIn(handoff) {
   const at = handoff.lastIndexOf('\n' + WORDS_HEADING + '\n')
   const lines = at < 0 ? [] : handoff.slice(at + WORDS_HEADING.length + 2).split('\n')
   const words = []
@@ -474,12 +474,40 @@ function wordsIn(handoff) {
     else break
     i = next + 1
   }
+  // Before 1.19.2 a joined handoff was stored whole as one message. The chat it
+  // started read no other words, so it is always the first
+  const { said, handoff: stored } = handoffIn(words[0], true)
+  if (hasWords(stored)) {
+    const inner = wordsIn(stored)
+    words.splice(0, 1, ...[...inner.words, said.trim(), inner.rest.trim()].filter(Boolean))
+  }
   return { words, rest: i < 0 ? '' : lines.slice(i).join('\n') }
+}
+
+// Whether a handoff behind other text can come apart with no word lost. A cut in the
+// note may have swallowed the start of a message; a heading typed later hides the real one
+function hasWords(handoff) {
+  const [, section, more] = handoff.split(`\n${WORDS_HEADING}\n`)
+  return more === undefined && /^(?:(?!\[\.\.\. cut).)*\n\n- /.test(section)
 }
 
 // A message without what was put around it, its line ends as \n
 const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
 const isHandoff = (bare) => bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length))
+// The same behind other text, where someone may only talk about a handoff
+const HANDOFF_BEHIND = new RegExp(`^${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )`, 'gm')
+
+// A message's handoff and what the user said before it, '' for none. The app joins
+// the lines of a voice call and the handoff sent after them into one row. A handoff
+// behind typed text is a paste and stays part of the message; a stored message lost
+// its call lead, so there the two look alike. Of two the last counts: the user's text
+// may stand between them.
+export function handoffIn(text, isStored = false) {
+  const bare = bareText(text)
+  if (!isStored && isHandoff(bare)) return { said: '', handoff: bare }
+  const at = isStored || bare.startsWith('Spoken on a voice call') ? [...bare.matchAll(HANDOFF_BEHIND)].at(-1)?.index : undefined
+  return { said: bare.slice(0, at), handoff: at === undefined ? '' : bare.slice(at) }
+}
 
 // "Open (needs the user's answer): none.", not "Open: none of them fits"
 const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*none[\s*.]*$/i
@@ -493,8 +521,7 @@ const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*
 export function openItems(rows) {
   const items = []
   for (const { text } of rows) {
-    const bare = bareText(text)
-    for (const line of isHandoff(bare) ? sectionOf(bare, 'Deferred \\+ open questions').split('\n') : []) {
+    for (const line of sectionOf(handoffIn(text).handoff, 'Deferred \\+ open questions').split('\n')) {
       if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
       else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
     }
@@ -510,7 +537,7 @@ const MESSAGES_MAX = 4096 // the most $.session.messages() gives
 const CLEARED = /^<(?:local-command|command-(?:name|message)>\/?clear<)/
 const BRIEF = /^(?:(?:Background|Task) \(from the session that started this one\)|Another Claude session sent|<(?:cross-session|scheduled-task)\b)/
 function chatStart(rows, messages) {
-  const sent = rows.map((r) => bareText(r.text)).find(isHandoff)
+  const sent = rows.map((r) => handoffIn(r.text).handoff).find(Boolean)
   const handoff = sent ? sectionOf(sent, 'Where it started').trim() : ''
   if (sent) return { handoff }
   if ((messages || []).length >= MESSAGES_MAX) return {}
@@ -531,11 +558,11 @@ export function ownWords(rows) {
     seen.add(key)
     // A handoff is not cleaned as a whole: a tag one of its messages names would
     // take the messages after it along
-    const bare = bareText(text)
-    const handoff = isHandoff(bare) ? wordsIn(bare) : { words: [], rest: bare }
-    carried.push(...handoff.words)
-    const words = ownText(handoff.rest)
-    if (words) own.push(words)
+    const { said, handoff } = handoffIn(text)
+    const isWhole = said && !hasWords(handoff)
+    const { words, rest } = wordsIn(isWhole ? '' : handoff)
+    carried.push(...words)
+    own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
   }
   return [...carried, ...own]
 }
