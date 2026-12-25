@@ -521,6 +521,8 @@ const REFUSAL = "The user doesn't want to proceed with this tool use. The tool u
 const refused = (said) => result({ is_error: true, content: REFUSAL + said })
 // Another session's prompt that started a chat
 const BRIEF = '<system-reminder>\nYou are in a worktree.\n</system-reminder>\n\nBackground (from the session that started this one):\nThe shop needs a sitemap.\n\n## Task\n- write sitemap.xml'
+// A skill's message as it is stored, without args when none are given
+const skillText = (name, args) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args === undefined ? '' : `\n<command-args>${args}</command-args>`}`
 // A handoff as it is sent, with these words in its section
 const sentWith = (words, body = '') => `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n${body}\n${wordsSection(words)}`
 const NO_WORDS = sentWith([], '## Pick up here\n- the next step')
@@ -561,7 +563,7 @@ await check("the user's words: a message with a picture says so, one that is onl
     typed([PICTURE, said('like this')]), typed([PICTURE, PICTURE, said('like these'), said('two')]), typed([PICTURE]), typed([PICTURE, reminder]),
     queued([PICTURE, said('meanwhile')]), queued([PICTURE]),
     typed([said('[Image #1] in a terminal'), PICTURE]), typed([said('[Image #2]'), PICTURE]),
-    typed([PICTURE, said('<command-message>x</command-message>\n<command-name>/x</command-name>')]),
+    typed([PICTURE, said(skillText('x'))]),
   ), ['like this (with a picture)', 'like these\ntwo (with a picture)', '(only a picture)', '(only a picture)', 'meanwhile (with a picture)', '(only a picture)', '[Image #1] in a terminal', '[Image #2]', '/x (with a picture)'])
   assert.deepEqual(wordsOf(
     typed([PICTURE], { origin: { kind: 'peer' } }), typed([PICTURE], { isMeta: true }), queued([PICTURE], 'peer'),
@@ -571,24 +573,23 @@ await check("the user's words: a message with a picture says so, one that is onl
 })
 
 await check("the user's words: a skill typed by name stays, with what was typed after it; built-in commands and the handoff's own do not", () => {
-  const skill = (name, args) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args === undefined ? '' : `\n<command-args>${args}</command-args>`}`
   const command = (name, args = '') => `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`
   assert.deepEqual(wordsOf(
-    typed(skill('draw')), typed(skill('kit:draw', '')), typed(skill('kit:draw', 'a cat')), typed(skill('draw', 'a <b> cat\n\n- "red",  not  blue')),
-    typed(skill('kit:session-handoff')), typed(skill('draw', 'a dog'), { origin: undefined }), typed(skill('cache-keeper:chat-repair')), typed(skill('cache-keeper:chat-repair', 'the shop')),
+    typed(skillText('draw')), typed(skillText('kit:draw', '')), typed(skillText('kit:draw', 'a cat')), typed(skillText('draw', 'a <b> cat\n\n- "red",  not  blue')),
+    typed(skillText('kit:session-handoff')), typed(skillText('draw', 'a dog'), { origin: undefined }), typed(skillText('cache-keeper:chat-repair')), typed(skillText('cache-keeper:chat-repair', 'the shop')),
   ), ['/draw', '/kit:draw', '/kit:draw a cat', '/draw a <b> cat\n\n- "red",  not  blue', '/kit:session-handoff', '/draw a dog', '/cache-keeper:chat-repair', '/cache-keeper:chat-repair the shop'])
   assert.deepEqual(wordsOf(
     typed(command('clear')), typed(command('compact')), typed(command('model', 'opus')), typed(command('handoff', 'keep')), typed(command('cache-keeper:session-handoff')),
-    typed(skill('cache-keeper:session-handoff')), typed(skill('session-handoff', 'keep')),
-    typed(skill('draw'), { origin: { kind: 'plugin', name: 'other' } }), typed(skill('draw'), { isMeta: true }),
+    typed(skillText('cache-keeper:session-handoff')), typed(skillText('session-handoff', 'keep')),
+    typed(skillText('draw'), { origin: { kind: 'plugin', name: 'other' } }), typed(skillText('draw'), { isMeta: true }),
   ), [])
   // A sentence after one of those is kept as before, without the command
-  assert.deepEqual(wordsOf(typed(command('goal', 'every test is green')), typed(skill('cache-keeper:session-handoff', 'the tests come first'))), ['every test is green', 'the tests come first'])
+  assert.deepEqual(wordsOf(typed(command('goal', 'every test is green')), typed(skillText('cache-keeper:session-handoff', 'the tests come first'))), ['every test is green', 'the tests come first'])
 })
 
 await check("the user's words without a transcript file: a skill's bare name may be the model's or a plugin's and stays out", () => {
-  const skill = (args) => ({ role: 'user', text: `<command-message>draw</command-message>\n<command-name>/draw</command-name>${args}` })
-  assert.deepEqual(ownWords(messageRows([skill(''), skill('\n<command-args></command-args>'), skill('\n<command-args>a cat, asleep</command-args>'), { role: 'user', text: '/draw' }])), ['/draw a cat, asleep', '/draw'])
+  const skill = (args) => ({ role: 'user', text: skillText('draw', args) })
+  assert.deepEqual(ownWords(messageRows([skill(), skill(''), skill('a cat, asleep'), { role: 'user', text: '/draw' }])), ['/draw a cat, asleep', '/draw'])
 })
 
 await check("the user's words: what the app puts in the place of an answer is not the user's", () => {
@@ -764,7 +765,7 @@ await check('a handoff in a paste is read like one that was sent, the text and t
       assert.deepEqual(of(queued(`shorten this${pasted(form)}`)), [...PASTED_WORDS, 'shorten this'], at + ', sent while Claude works')
       assert.deepEqual(of(typed(`shorten this${pasted('\n ' + form)}`.replace(/\n/g, '\r\n'))), [...PASTED_WORDS, 'shorten this'], at + ', other line ends, a blank start')
       assert.deepEqual(of(typed([PICTURE, said(`<system-reminder>x</system-reminder>${pasted(form.replace(/\n/g, '\r\n'))}`)])), [...PASTED_WORDS, '(only a picture)'], at + ', a picture')
-      assert.deepEqual(of(typed(`<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>${pasted(form)}</command-args>`)), [...PASTED_WORDS, '/draw'], at + ', behind a skill')
+      assert.deepEqual(of(typed(skillText('draw', pasted(form)))), [...PASTED_WORDS, '/draw'], at + ', behind a skill')
       assert.deepEqual(of(typed(`both${pasted(form)}${pasted(form, 'cd34')}${pasted('a log')}`)), [...PASTED_WORDS, `both\n${pasted('a log')}`.trim()], at + ', twice and a log')
     }
   }
@@ -835,7 +836,7 @@ await check('a message of a great many empty lines is read in no time', () => {
 await check("the user's words are the same after five more handoffs, pictures, skills and pasted handoffs among them", () => {
   let words = wordsOf(
     typed(sentWith(['yes', '/draw a cat', '(only a picture)']), byKeeper), typed(sentWith(['yes', '/draw a cat'])), typed([PICTURE, said('like this')]), typed([PICTURE]), typed([said('[Image #1]'), PICTURE]),
-    typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat\n  asleep</command-args>'), typed('yes'), typed('yes'),
+    typed(skillText('draw', 'a cat\n  asleep')), typed('yes'), typed('yes'),
   )
   const first = [...words]
   assert.deepEqual(first, ['yes', '/draw a cat', '(only a picture)', 'like this (with a picture)', '(only a picture)', '[Image #1]', '/draw a cat\n  asleep', 'yes', 'yes'])
@@ -871,6 +872,9 @@ await check("the user's words pass unchanged through two clears, in order, whate
 const sentOpen = (lines, words = ['go']) => sentWith(words, `\n## Decisions locked + what shipped\n- a choice, no open item\n\n## Deferred + open questions\n${lines.join('\n')}\n\n## Pick up here\n- the next step, no open item\n`)
 // What the fork is told of them, '' for no such block
 const earlierItems = (prompt) => (/^Open items of (?:the handoff this chat started from|a handoff sent or pasted into this chat) [^\n]*\n([\s\S]*?)\n\nRules:$/m.exec(prompt) || [])[1] || ''
+// The same handoff, saved at this time of a day
+const savedAs = (time, handoff) => handoff.replace('/x.md', `/h/2026-01-02-${time}-w-1234abcd.md`)
+const startedAt = (handoff, where) => handoff.replace('\n## Decisions', `\n## Where it started\n${where}\n\n## Decisions`)
 // The fork's prompt in a chat whose transcript file holds these rows
 const promptOf = async (id, rows, opts = {}) => {
   files.set(`/t/${id}.jsonl`, rows.join('\n') + '\n')
@@ -918,7 +922,7 @@ await check('a "none" with a word or two around it is no open item, one that say
 })
 
 await check('two handoffs of one chain in a chat give the open items of the newer one, whichever came first; of two chains, both', async () => {
-  const saved = (time, items, words) => sentOpen(items, words).replace('/x.md', `/h/2026-01-02-${time}-w-1234abcd.md`)
+  const saved = (time, items, words) => savedAs(time, sentOpen(items, words))
   const [older, newer] = [saved('1458', ['- User asked: a dark theme, not begun'], ['go']), saved('1741', ['- User asked: a dark theme: half done'], ['go', 'and wider'])]
   assert.equal(earlierItems(await promptOf('open0012-0', [typed(newer, byKeeper), typed(older)])), '1. User asked: a dark theme: half done')
   assert.equal(earlierItems(await promptOf('open0013-0', [typed(older, byKeeper), typed(newer)])), '1. User asked: a dark theme: half done')
@@ -930,7 +934,7 @@ await check('two handoffs of one chain in a chat give the open items of the newe
 
 await check('a handoff is a later one of the chain only when it begins with all the messages of the other: no open item is lost', () => {
   const item = (t) => `- User asked: ${t}`
-  const saved = (time, items, words) => sentOpen(items.map(item), words).replace('/x.md', `/h/2026-01-02-${time}-w-1234abcd.md`).replace('\n## Decisions', '\n## Where it started\nx\n\n## Decisions')
+  const saved = (time, items, words) => startedAt(savedAs(time, sentOpen(items.map(item), words)), 'x')
   const of = (later, earlier) => openItems(userRows([typed(saved('1741', ['a menu'], later), byKeeper), typed(saved('1458', ['a page'], earlier))].join('\n')))
   const both = ['User asked: a menu', 'User asked: a page']
   assert.deepEqual(of(['a shop', 'yes'], ['a shop']), ['User asked: a menu'])
@@ -945,8 +949,8 @@ await check('a handoff is a later one of the chain only when it begins with all 
 })
 
 await check('where a chat started: the handoff in its first message, else its own first message, and the items say where they come from', () => {
-  const sent = sentOpen(['- User asked: a sitemap'], ['of the other chat']).replace('\n## Decisions', '\n## Where it started\nThe shop is new.\n\n## Decisions')
-  const name = typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>')
+  const sent = startedAt(sentOpen(['- User asked: a sitemap'], ['of the other chat']), 'The shop is new.')
+  const name = typed(skillText('draw'))
   const clear = typed('<command-name>/clear</command-name>', { origin: undefined })
   const texts = (rawMessages, ...lines) => {
     const rows = userRows(lines.join('\n'))
@@ -967,7 +971,7 @@ await check('where a chat started: the handoff in its first message, else its ow
 
 await check('a pasted handoff gives its open items, and says where a fresh chat started', async () => {
   const items = ['- User asked: a dark theme: half done']
-  const sent = sentOpen(items).replace('\n## Decisions', '\n## Where it started\nThe shop is new.\n\n## Decisions')
+  const sent = startedAt(sentOpen(items), 'The shop is new.')
   let n = 17
   for (const form of [sent, sent.slice(sent.indexOf('# Session Handoff'))]) {
     assert.equal(earlierItems(await promptOf(`open00${n++}-0`, [typed(`go on${pasted(form)}`)])), '1. User asked: a dark theme: half done')
@@ -1016,7 +1020,7 @@ await check('draft, no earlier handoff and no list: the open list says it could 
 })
 
 await check('draft of a chat that began with a skill\'s name: where it started is the first message that says something', async () => {
-  const skill = typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>')
+  const skill = typed(skillText('draw'))
   assert.equal((await draftOf('drft0012-0', [skill, typed('a cat, asleep')])).start, 'a cat, asleep')
   assert.equal((await draftOf('drft0013-0', [skill])).start, '/draw')
   assert.equal((await draftOf('drft0014-0', [typed(sentOpen([], ['/draw', 'a cat, asleep']), byKeeper)])).start, 'a cat, asleep', 'the handoff does not say it')
@@ -3467,9 +3471,9 @@ await check('an empty chat writes no handoff over one of its folder not sent yet
   await saveAs('/w/empty', 'em000001-0', 'chat EM')
   T += 60e3
   // Only slash commands so far, and Claude did nothing: a handoff asked for right after a restart
-  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'user', text: '<command-message>terse</command-message>\n<command-name>/terse</command-name>', toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'user', text: skillText('terse'), toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
   // A skill with a text is a message
-  files.set('/t/em000003-0.jsonl', typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat</command-args>') + '\n')
+  files.set('/t/em000003-0.jsonl', typed(skillText('draw', 'a cat')) + '\n')
   const drawn = await boot('/w/empty', 'em000003-0', { messages: [messages[2]], transcript: '/t/em000003-0.jsonl' })
   await drawn.run('handoff', 'keep')
   assert.equal(drawn.prompts.length, 1)

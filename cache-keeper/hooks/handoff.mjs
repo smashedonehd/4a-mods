@@ -599,11 +599,15 @@ export function openItems(rows) {
   return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
 }
 
+// What the user typed or said in a row, '' for none
+const wordOf = ({ text, hasPicture }) => ownText(bareText(text), hasPicture)
+const userMessages = (messages) => (messages || []).filter((m) => m && m.role === 'user')
+
 // The first row of a chat that says something: a handoff, another session's brief or a
 // message of the user's that is more than a skill's name
-const firstRow = (rows) => rows.find(({ text, hasPicture }) => {
-  const word = ownText(bareText(text), hasPicture)
-  return handoffIn(text).handoff || (word ? !isSkillName(word) : BRIEF.test(bareText(text).trim()))
+const firstRow = (rows) => rows.find((row) => {
+  const word = wordOf(row)
+  return handoffIn(row.text).handoff || (word ? !isSkillName(word) : BRIEF.test(bareText(row.text).trim()))
 })
 
 // Whether openItems() all come from the handoff the chat started from. One that came
@@ -624,9 +628,9 @@ function chatStart(rows, messages) {
   const start = firstRow(rows)
   const { handoff } = handoffIn(start && start.text)
   if (handoff) return { handoff: sectionOf(handoff, 'Where it started').trim() }
-  const said = start ? ownText(bareText(start.text), start.hasPicture) : ''
+  const said = start ? wordOf(start) : ''
   if ((messages || []).length >= MESSAGES_MAX) return { said }
-  const first = ((messages || []).filter((m) => m && m.role === 'user').map((m) => bareText(m.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
+  const first = (userMessages(messages).map((m) => bareText(m.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
   if (!BRIEF.test(first)) return { said }
   return { brief: first.length > WORDS_MAX ? first.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
 }
@@ -662,7 +666,7 @@ export function ownWords(rows) {
 // userRows() from $.session.messages() rows, for a chat without a transcript file.
 // They name no origin, so another plugin's prompt counts here. A skill's bare name does
 // not: most are run by the model or a plugin
-export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').flatMap((m) => splitPastes({ at: '', text: m.text })).filter(({ text }) => !COMMAND.test(bareText(text).trim()) || !isSkillName(ownText(bareText(text))))
+export const messageRows = (messages) => userMessages(messages).flatMap((m) => splitPastes({ at: '', text: m.text })).filter((row) => !COMMAND.test(bareText(row.text).trim()) || !isSkillName(wordOf(row)))
 
 // A message as a row of the section, which wordsIn() reads back
 const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
