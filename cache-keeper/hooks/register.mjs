@@ -96,7 +96,7 @@ const H = {
   // the handoff is in and this chat clears and continues next; 'stale': a turn
   // ran since, so that handoff is out of date
   clearDue: false,
-  refreshed: false, // the due clear already wrote one fresh handoff of its own
+  refreshed: 0, // fresh handoffs the due clear already wrote
   phase: '', // what clear and continue is doing now, shown on the card
   kept: false, // "Keep chat" was pressed: the band stops offering to clear for this handoff
 }
@@ -186,12 +186,35 @@ function landed($, result) {
 const held = []
 const HELD_REF = { plugin: 'cache-keeper', key: 'held' }
 
-async function saveHeld($) {
+// Changes the held list, in $.state first: a module reloaded meanwhile and the old
+// one share that list, and whoever takes a message out of it sends it. A miss (it
+// changed meanwhile) reads again. Resolves to the list as it was, null when it could
+// not be changed.
+async function changeHeld($, change) {
+  let list
   try {
-    await $.state.set(HELD_REF, held.slice())
+    for (let i = 0; ; i++) {
+      if (i === 3) return null
+      const kept = await $.state.get(HELD_REF)
+      list = Array.isArray(kept.value) ? kept.value : held.slice()
+      const r = await $.state.set(HELD_REF, change(list), { ifVersion: kept.version })
+      if (!r || r.isSet) break
+    }
   } catch {
-    // not kept: a reload forgets them
+    // no state: what this module holds, which a reload forgets
+    list = held.slice()
   }
+  held.splice(0, held.length, ...change(list))
+  return list
+}
+
+// Holds a submitted prompt; false when it could not, and it goes on as it came
+async function hold($, e, fromUser) {
+  const p = fromUser ? { text: e.text, asUser: true } : { text: e.text }
+  if (!(await changeHeld($, (list) => [...list, p]))) return false
+  // The hold ended while it was kept: nothing else would send it on
+  if (!holdsPrompts() && !autoHolds()) offHook($, () => releaseIfFree($))
+  return true
 }
 
 // A reload ends any hold: what the old module held is sent shortly after
@@ -255,27 +278,13 @@ function canHold(e) {
 // it goes to the fresh chat. The running turn no longer sees it: the landing
 // note winds that turn down anyway, and the report carries its own context.
 
-// Sends the held prompts in the order they came; one that cannot be sent goes
-// to the prompt box rather than being lost. Never throws.
+// Sends the held prompts in the order they came, one at a time: sending one waits
+// for the chat to take it, and a handoff asked for meanwhile holds the rest. One that
+// cannot be sent goes to the prompt box rather than being lost. Never throws.
 async function releaseHeld($) {
-  // Claimed in $.state first, so a module reloaded meanwhile and the old one
-  // never both send them: whoever empties the kept list sends what it held. A
-  // miss (a prompt held meanwhile) reads again; local `held` stays until then.
-  let out = null
-  try {
-    for (let i = 0; i < 3 && out === null; i++) {
-      const kept = await $.state.get(HELD_REF)
-      const r = await $.state.set(HELD_REF, [], { ifVersion: kept.version })
-      if (r && !r.isSet) continue
-      out = Array.isArray(kept.value) ? kept.value : held.slice()
-    }
-  } catch {
-    // no state: what this module held
-    out = held.slice()
-  }
-  if (out === null) return
-  held.splice(0)
-  for (const p of out) {
+  while (held.length && !holdsPrompts() && !autoHolds()) {
+    const [p] = (await changeHeld($, (list) => list.slice(1))) || []
+    if (!p) return
     try {
       await $.prompt.submit(p)
     } catch {
@@ -291,10 +300,10 @@ async function releaseHeld($) {
 }
 
 // Every way out of a handoff or a clear ends here: what was held goes on once
-// nothing holds it any more, and the next overtaken clear may write a fresh
-// handoff again
+// nothing holds it any more, and the next overtaken clear may write its fresh
+// handoffs again
 async function settleHold($) {
-  H.refreshed = false
+  H.refreshed = 0
   await releaseIfFree($)
 }
 
@@ -730,9 +739,10 @@ async function runPipeline($, after = 'ask') {
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
-      // Set before anything awaits: the hold must not lapse before the clear
-      H.clearDue = true
-      $.ui.toast(`Handoff saved to ${saved.path}.${lost} Clearing this chat and continuing with it.`, { timeoutMs: 8000 })
+      // Set before anything awaits: the hold must not lapse before the clear. A turn
+      // that ran while it was written is not in it
+      H.clearDue = P.typed ? 'stale' : true
+      if (!P.typed) $.ui.toast(`Handoff saved to ${saved.path}.${lost} Clearing this chat and continuing with it.`, { timeoutMs: 8000 })
       clearAndContinueLater($, 300, true)
     } else {
       if (lost) $.ui.toast('Handoff saved.' + lost, { timeoutMs: 8000 })
@@ -952,22 +962,29 @@ async function clearAndContinue($) {
   // Claimed before the first await: two presses must not both get past the check
   H.continuing = true
   setPhase($, 'checking handoff')
+  let isOvertaken = false
   try {
-    await clearAndSend($)
+    isOvertaken = !!(await clearAndSend($))
   } finally {
     H.continuing = false
-    H.clearDue = false
+    H.clearDue = isOvertaken && 'stale'
     H.phase = ''
     $.ui.invalidate('ui.render')
-    // After the handoff, so the fresh chat reads it first
-    await settleHold($)
+    if (!isOvertaken) {
+      // After the handoff, so the fresh chat reads it first
+      await settleHold($)
+    } else if (!S.working) {
+      // Still inside that turn, turn.complete does this
+      clearAndContinueLater($, 0, true)
+    }
   }
 }
 
 // The clear and the send. Every way out, a throw too, goes through
-// clearAndContinue's finally.
+// clearAndContinue's finally. Resolves to true when a turn came before the clear:
+// nothing is cleared, and that turn needs a fresh handoff.
 async function clearAndSend($) {
-  if (!(await handoffReady($))) return
+  if (!(await handoffReady($))) return !!H.clearDue && S.working
   // Taken before /clear empties H; git reads while the chat clears
   const live = liveState($).catch(() => '')
   // Read before /clear takes the goal off and the chat gets a new transcript
@@ -980,6 +997,8 @@ async function clearAndSend($) {
   const path = H.path
   const fid = H.fid
   const latest = H.file
+  // Reading the above took a while
+  if (!H.fromDisk && (S.working || H.clearDue === 'stale')) return true
   H.mine = true
   setPhase($, 'clearing chat')
   try {
@@ -1151,22 +1170,27 @@ const setAutoHandoff = ($, on) => setAutoSetting($, 'autoHandoff', on)
 const setAutoClear = ($, on) => setAutoSetting($, 'autoClear', on)
 
 // The due clear, once a turn ran since its handoff: sent now, that handoff
-// would leave out what the turn did. One fresh handoff is written for the
-// clear, never a second: overtaken again, the chat stays as it is.
+// would leave out what the turn did. A fresh one is written first, and another when
+// that is overtaken too, up to REFRESH_MAX: then the chat stays as it is, what was
+// held goes on in it, and Clear and continue still writes a fresh one first.
+const REFRESH_MAX = 3
 async function refreshHandoff($) {
   // Waits for this turn: turn.complete calls again
   if (S.working) return clearAndContinue($)
   H.clearDue = false
   if (P.phase === 'working' || P.pending) return
-  if (H.refreshed) {
+  if (H.refreshed >= REFRESH_MAX) {
+    P.typed = true
     $.ui.toast(`Claude worked on again before the chat could clear. The chat stays as it is: type /${names.handoff} for a fresh handoff.`, { timeoutMs: 10000 })
     await settleHold($)
     return
   }
   $.ui.toast('Claude worked on after the handoff, so it is out of date. Writing a fresh one: the chat clears once it is in.', { timeoutMs: 8000 })
   // A failed run's settle resets it; the clear's own settle does after a success
-  H.refreshed = true
+  H.refreshed++
   await runPipeline($, 'clear')
+  // The handoff before it is still the one at hand, and still out of date
+  if (P.phase === 'failed') P.typed = true
 }
 
 // A handoff queued behind the turn or being written
@@ -2225,7 +2249,7 @@ export function register(on, options) {
       // Cleared another way: nothing is due, and what was held goes to this chat
       P.pending = ''
       H.clearDue = false
-      H.refreshed = false
+      H.refreshed = 0
       if (held.length) $.clock.after(300, () => settleHold($))
     }
     try {
@@ -2253,10 +2277,8 @@ export function register(on, options) {
     // clear waits for it. Typed while an auto clear's handoff is written, it
     // waits too: its turn would not be in that handoff.
     const typedHold = fromUser && P.phase === 'working' && countsDown(P.after)
-    if ((holdsPrompts() || (!fromUser && autoHolds()) || typedHold) && canHold(e)) {
+    if ((holdsPrompts() || (!fromUser && autoHolds()) || typedHold) && canHold(e) && (await hold($, e, fromUser))) {
       const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : typedHold ? 'Held while the handoff is written: it is sent in the fresh chat right after it, or here if you press Keep chat.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
-      held.push(fromUser ? { text: e.text, asUser: true } : { text: e.text })
-      await saveHeld($)
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
@@ -2294,9 +2316,7 @@ export function register(on, options) {
       $.ui.invalidate('ui.render')
       // A message typed while the handoff was written is held too: it came
       // first, so this one goes after it
-      if (held.some((p) => p.asUser) && canHold(e)) {
-        held.push({ text: e.text, asUser: true })
-        await saveHeld($)
+      if (held.some((p) => p.asUser) && canHold(e) && (await hold($, e, true))) {
         return { drop: 'Queued by cache-keeper behind a message typed earlier' }
       }
     }
