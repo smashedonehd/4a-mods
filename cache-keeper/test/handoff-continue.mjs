@@ -550,7 +550,7 @@ await check("the user's words: typed, said, sent while Claude works and answered
 await check("the user's words: nothing another session, a plugin, a notification or Claude Code itself wrote", () => {
   assert.deepEqual(wordsOf(
     typed('a peer', { origin: { kind: 'peer' } }), queued('a peer', 'peer'), queued('done', 'task-notification', 'task-notification'), queued('ls', 'human', 'bash'),
-    typed('a plugin', { origin: { kind: 'plugin', name: 'other', asUser: true } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
+    typed('a plugin', { origin: { kind: 'plugin', name: 'other', asUser: true } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }), typed('of the plan pane itself', { origin: { kind: 'plugin', name: 'cc-plugin-plan' } }),
     typed('meta', { isMeta: true }), typed('a subagent', { isSidechain: true }), typed('a summary', { isCompactSummary: true }),
     typed('[Request interrupted by user]'), typed('[Artifact comment sent to Claude]\nSomeone else may have written it'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
     typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'),
@@ -606,13 +606,19 @@ await check("the user's words: what the app puts in the place of an answer is no
   ), ['(asked: How big?) small', '(asked: Which text?) the one with "[User did not answer this question yet"', '(asked: Any?) [No preference]', '(asked: Which two?) a,b'])
 })
 
-await check("the user's words: a message held while a handoff was written, and the reason for refusing a tool call", () => {
+await check("the user's words: a message held while a handoff was written, a comment in the plan pane, and the reason for refusing a tool call", () => {
+  const withField = (content, userFeedback) => JSON.stringify({ ...JSON.parse(result({ is_error: true, content })), toolDenialKind: 'user-rejected', userFeedback })
   assert.deepEqual(wordsOf(
     typed('<system-reminder>x</system-reminder>\nheld meanwhile', byKeeper),
+    typed('On the plan: keep the first step', { origin: { kind: 'plugin', name: 'cc-plugin-plan', asUser: true }, promptSource: 'system', textNotTyped: true }),
+    // Claude Code adds a paragraph of its own, which the field does not have
+    withField(REFUSAL + "one step\nis enough\n\nNote: The user's next message may contain a correction or preference. Pay close attention.", 'one step\nis enough'),
+    withField('Refused in other words: too long', 'too long'), withField(REFUSAL + 'x', '[From the app, not the user: a chat message closed these questions]'),
     refused('not this file\nthe user said: the other one'),
     refused('[From the app, not the user: a chat message closed these questions]'),
     result({ is_error: true, content: 'exit 1: the user said:\nx' }), result({ is_error: true, content: 'exit 1: ' + REFUSAL + 'x' }), result({ content: REFUSAL + 'x' }),
-  ), ['held meanwhile', '(refusing a tool call) not this file\nthe user said: the other one'])
+  ), ['held meanwhile', 'On the plan: keep the first step', '(refusing a tool call) one step\nis enough', '(refusing a tool call) too long', '(refusing a tool call) not this file\nthe user said: the other one'])
+  assert.deepEqual(wordsOf(typed(sentWith(['a wish']), { origin: { kind: 'plugin', name: 'cache-keeper' } })), ['a wish'], 'a handoff that is not marked as the user\'s')
 })
 
 await check("the user's words: what another Claude, a hook, a skill or the app wrote in the user's place stays out", () => {
@@ -1636,10 +1642,11 @@ await check('while older messages are looked for, the card shows the first step 
 // ======================= a chat that goes on in a new transcript with an accepted plan =======================
 
 // The first prompt of a chat whose plan was accepted with "clear context": it names the
-// transcript of the chat before by its path. The time is the one of the press.
-const planned = (old, plan = '# A plan\n\n- [ ] build it', extra = {}) => row({
-  type: 'user', message: { role: 'user', content: `Implement the following plan:\n\n${plan}\n\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: C:\\Users\\u\\.claude\\projects\\-W-Fork\\${old}.jsonl` },
-  origin: { kind: 'auto-continuation' }, planContent: plan, ...extra,
+// transcript of the chat before by its path, and behind that says what the user typed while
+// accepting it. The time is the one of the press.
+const planned = (old, plan = '# A plan\n\n- [ ] build it', { planFeedback = '', folder = 'C:\\Users\\u\\.claude\\projects\\-W-Fork\\', ...extra } = {}) => row({
+  type: 'user', message: { role: 'user', content: `Implement the following plan:\n\n${plan}\n\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: ${folder}${old}.jsonl${planFeedback && `\n\nUser feedback on this plan: ${planFeedback}`}` },
+  origin: { kind: 'auto-continuation' }, planContent: plan, planFeedback, ...extra,
 })
 // What the chat before gets after that prompt
 const left = () => [result({ is_error: true, content: "The user doesn't want to proceed with this tool use. The tool use was rejected." }), interrupted(), typed('the first chat goes on')]
@@ -1647,15 +1654,22 @@ const left = () => [result({ is_error: true, content: "The user doesn't want to 
 await check("a plan accepted with \"clear context\": the words of the chat before it come first, those typed there later do not", async () => {
   const [id, src] = ['plan0001-0', 'plan0001-src']
   const before = [...header(src), typed(pasted(startedAt(sentOpen(['- User asked: a dark theme'], ['the goal']), 'x'))), typed('make a plan'), queued('sent meanwhile')]
-  for (const named of [[], [['clear', src]]]) {
-    const plan = planned(src, `# A plan\n\nread the full transcript at: C:\\x\\plan0001-any.jsonl\n\n- [ ] build it`)
+  const quote = 'read the full transcript at: C:\\x\\plan0001-any.jsonl'
+  const inBlocks = (r) => JSON.stringify({ ...r, message: { role: 'user', content: [said(r.message.content)] } })
+  for (const [named, extra, words] of [
+    [[], {}, []],
+    [[['clear', src]], { planFeedback: 'yes, but in green\nand small' }, ['yes, but in green\nand small']],
+    // What the user typed ends a line as the prompt does
+    [[], { planFeedback: `not as in\n${quote}`, folder: '/home/u/.claude/projects/-w-fork/' }, [`not as in\n${quote}`]],
+  ]) {
+    const plan = JSON.parse(planned(src, `# A plan\n\n${quote}\n\n- [ ] build it`, extra))
     const r = await handOffAmong(id, {
       // In another project folder than the path says, beside a transcript of another chat
-      [inFolder(src, '-w-other')]: [...before, ...left()],
+      [inFolder(src, '-w-other')]: [...before, typed('without a time', { timestamp: undefined }), typed('at the press', { timestamp: plan.timestamp }), ...left()],
       [inFolder('plan0001-any')]: [typed('another chat')],
-      [inFolder(id)]: [...header(id, ...named), plan, typed('go on')],
+      [inFolder(id)]: [...header(id, ...named), named.length ? inBlocks(plan) : JSON.stringify(plan), typed('go on')],
     })
-    assert.deepEqual(r.words, ['the goal', 'make a plan', 'sent meanwhile', 'go on'])
+    assert.deepEqual(r.words, ['the goal', 'make a plan', 'sent meanwhile', 'without a time', 'at the press', ...words, 'go on'])
     isWhole(r)
     assert.deepEqual(r.read, [inFolder(id), inFolder(src, '-w-other')])
     assert.equal(earlierItems(r.s.prompts[0]), '1. User asked: a dark theme')

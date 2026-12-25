@@ -507,11 +507,15 @@ export function userRows(jsonl) {
     const hasPicture = blocks.some((b) => b.type === 'image') && !blocks.some((b) => b.type === 'tool_result')
     // Another session's message, a notification and a plugin's prompt are not the
     // user's. Cache Keeper sends two that are: a message it held while a handoff was
-    // written, and the handoff, which holds the words of the chats before
-    if (!kind || kind === 'human' || (kind === 'plugin' && name === 'cache-keeper' && (asUser || text.startsWith(HANDOFF_LEAD)))) out.push({ at, text, hasPicture })
+    // written, and the handoff, which holds the words of the chats before. Claude Code's
+    // plan pane sends the user's comments
+    if (!kind || kind === 'human' || (kind === 'plugin' && (name === 'cache-keeper' ? asUser || text.startsWith(HANDOFF_LEAD) : name === 'cc-plugin-plan' && asUser))) out.push({ at, text, hasPicture })
+    // Typed while accepting the plan this prompt carries
+    if (row.planFeedback) out.push({ at, text: row.planFeedback })
     for (const b of blocks) {
-      const said = b.type === 'tool_result' && b.is_error && REFUSED.exec(contentText(b.content))
-      if (said && !NOT_TYPED.test(said[1])) out.push({ at, text: `(refusing a tool call) ${said[1]}` })
+      // Older versions write no field; in newer ones a paragraph of Claude Code's own follows in the text
+      const said = b.type === 'tool_result' && b.is_error && (row.userFeedback || (REFUSED.exec(contentText(b.content)) || [])[1])
+      if (said && !NOT_TYPED.test(said)) out.push({ at, text: `(refusing a tool call) ${said}` })
     }
   }
   return out.flatMap(splitPastes)
@@ -528,9 +532,13 @@ export function userRows(jsonl) {
 export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false, isRead: false, isTaken: false })
 
 // The session whose accepted plan a prompt carries, undefined for any other prompt. The plan
-// stands before the path and may quote another one
+// stands before the path and may quote another one, and so may what the user typed, at the end
 const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
-const planFrom = (row) => (row.origin && row.origin.kind === 'auto-continuation' ? [...contentText(row.message && row.message.content).matchAll(PLAN_FROM)].at(-1)?.[1] : undefined)
+function planFrom(row) {
+  if (!row.origin || row.origin.kind !== 'auto-continuation') return undefined
+  const text = contentText(row.message && row.message.content)
+  return [...text.slice(0, text.length - (row.planFeedback || '').length).matchAll(PLAN_FROM)].at(-1)?.[1]
+}
 
 // Whole lines of a transcript, the next ones each time
 export function readInto(t, jsonl) {
