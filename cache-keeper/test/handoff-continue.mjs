@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, HANDOFF_LEAD, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -1456,6 +1456,8 @@ await check('a transcript that names no source, or only itself: the folder is se
   const at = Date.parse(JSON.parse(cut[0]).timestamp)
   const [id, old, quotes, src, late] = ['0', 'old', 'quotes', 'src', 'late'].map((n) => `fork0007-${n}`)
   const own = `\\home\\.claude\\projects\\-w-fork\\${id}.jsonl`
+  const notes = `${PROJECTS}/-w-fork/notes.txt`
+  mtimes.set(notes, at)
   for (const [name, ms] of [[old, at - 1], [quotes, at], [src, at + 1], [late, at + 2]]) mtimes.set(inFolder(name), ms)
   const chat = [...header(id), ...cut, derived(id, ['resume', id]), typed('after it')]
   const r = await handOffAmong(id, {
@@ -1463,7 +1465,7 @@ await check('a transcript that names no source, or only itself: the folder is se
     [inFolder(src)]: [...header(src), typed('before the cut'), ...cut],
     [inFolder(quotes)]: [...header(quotes), typed('look'), result({ content: cut[0] }), typed('seen')],
     [inFolder(old)]: [...header(old), typed('another chat'), ...cut],
-    [`${PROJECTS}/-w-fork/notes.txt`]: ['x'],
+    [notes]: ['x'],
     // The path as Windows gives it, and the same file as the folder lists it
     [own]: chat,
     [inFolder(id)]: chat,
@@ -1804,12 +1806,12 @@ await check('messages that could not be found: the note says so over three clear
   hasGap(a)
   const b = await chat('gaps0002-0', [typed(a.sent, byKeeper), typed('two')])
   hasGap(b, null)
-  const c = await chat('gaps0003-0', [joined('and wider', b.sent), typed('three')])
+  const c = await chat('gaps0003-0', [typed('before it'), joined('and wider', b.sent), typed('three')])
   hasGap(c, null)
   // Found missing again, in a chat that got a handoff which says so
   const d = await chat('gaps0004-0', [...header('gaps0004-0', ['fork', 'gaps0004-src']), ...compaction('cut-31'), typed(`see${pasted(c.sent)}`), typed('four')])
   hasGap(d)
-  assert.deepEqual(d.words, ['one', 'two', 'and wider', 'three', 'see', 'four'])
+  assert.deepEqual(d.words, ['one', 'two', 'before it', 'and wider', 'three', 'see', 'four'])
   assert.match(files.get(drafts().find((k) => k.includes('gaps0003'))), GAP)
   // Without a transcript, from the messages Claude Code gives
   const e = await boot('/w/fork', 'gaps0005-0', { messages: [{ role: 'user', text: d.sent, toolUses: [] }] })
@@ -1834,6 +1836,7 @@ await check("the chat's own transcript cannot be read or is too big: the toast, 
 
 await check('a section that holds the note alone: what is typed behind it, in front of it or with it stays a message of the user', async () => {
   const sent = `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n\n${wordsSection([], true)}`
+  assert.ok(saysGap({ text: sent.trimEnd() }), 'the note ends the text')
   assert.deepEqual(wordsOf(typed(sent, byKeeper), typed('go on')), ['go on'])
   assert.deepEqual(wordsOf(typed(sent + '\n\nstart with the tests\n- a list\n\nand soon')), ['start with the tests\n- a list\n\nand soon'])
   for (const t of ['\nright below it', '\n\n  right below it']) assert.deepEqual(wordsOf(typed(sent + t)), ['right below it'])
