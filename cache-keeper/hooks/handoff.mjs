@@ -537,7 +537,8 @@ const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
 function planFrom(row) {
   if (!row.origin || row.origin.kind !== 'auto-continuation') return undefined
   const text = contentText(row.message && row.message.content)
-  return [...text.slice(0, text.length - (row.planFeedback || '').length).matchAll(PLAN_FROM)].at(-1)?.[1]
+  const typed = row.planFeedback && text.endsWith(row.planFeedback) ? row.planFeedback.length : 0
+  return [...text.slice(0, text.length - typed).matchAll(PLAN_FROM)].at(-1)?.[1]
 }
 
 // Whole lines of a transcript, the next ones each time

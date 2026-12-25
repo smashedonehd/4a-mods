@@ -1658,13 +1658,15 @@ await check("a plan accepted with \"clear context\": the words of the chat befor
   const before = [...header(src), typed(pasted(startedAt(sentOpen(['- User asked: a dark theme'], ['the goal']), 'x'))), typed('make a plan'), queued('sent meanwhile')]
   const quote = 'read the full transcript at: C:\\x\\plan0001-any.jsonl'
   const inBlocks = (r) => JSON.stringify({ ...r, message: { role: 'user', content: [said(r.message.content)] } })
-  for (const [named, extra, words] of [
+  for (const [named, extra, words, isFieldOnly] of [
     [[], {}, []],
     [[['clear', src]], { planFeedback: 'yes, but in green\nand small' }, ['yes, but in green\nand small']],
     // What the user typed ends a line as the prompt does
     [[], { planFeedback: `not as in\n${quote}`, folder: '/home/u/.claude/projects/-w-fork/' }, [`not as in\n${quote}`]],
+    [[], { planFeedback: 'not in the text' }, ['not in the text'], true],
   ]) {
     const plan = JSON.parse(planned(src, `# A plan\n\n${quote}\n\n- [ ] build it`, extra))
+    if (isFieldOnly) plan.message.content = plan.message.content.split('\n\nUser feedback on this plan: ')[0]
     const r = await handOffAmong(id, {
       // In another project folder than the path says, beside a transcript of another chat
       [inFolder(src, '-w-other')]: [...before, typed('without a time', { timestamp: undefined }), typed('at the press', { timestamp: plan.timestamp }), ...left()],
