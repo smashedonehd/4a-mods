@@ -3170,6 +3170,10 @@ await check('a reload keeps keep warm on, with its hours, time, pings and cost, 
   assert.equal(s2.prompts.length, 1, 'the ping went out')
   assert.match(s2.prompts[0], /keep-alive ping/)
   assert.equal(store.get('hb:kw000001-0').pings, 3)
+  // A record of a version that kept no hours
+  store.set('hb:kw000001-0', { ...store.get('hb:kw000001-0'), keepWarmHours: undefined })
+  await boot('/w/kw1', 'kw000001-0', {})
+  assert.equal(store.get('hb:kw000001-0').keepWarmHours, 4, 'the usual hours, not 0')
 })
 
 await check('a turn that ends while the mod reloads does not write keep warm off over the record', async () => {

@@ -2052,6 +2052,7 @@ async function heartbeat($, force) {
 function restoreKeepWarm(was) {
   if (!was || !was.keepWarm || !(was.keepWarmUntil > now) || cacheState({ ...was, keepWarm: false }).kind === 'cold') return
   for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'pings', 'pingUsd', 'lastActivity']) S[k] = was[k] || S[k]
+  S.keepWarmHours ||= settings.keepWarmHours // a record of 1.19.2 has none
   if (was.ttlMin && was.ttlMin !== ttlMin()) Object.assign(S, { ttlMin: was.ttlMin, ttlSource: 'measured' })
 }
 
