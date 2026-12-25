@@ -568,16 +568,16 @@ await check("the user's words: a message with a picture says so, one that is onl
   ), [], "a picture of another session's or of a tool's is not the user's")
 })
 
-await check("the user's words: a skill typed by name stays, with what was typed after it; built-in commands and Cache Keeper's own do not", () => {
+await check("the user's words: a skill typed by name stays, with what was typed after it; built-in commands and the handoff's own do not", () => {
   const skill = (name, args) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args === undefined ? '' : `\n<command-args>${args}</command-args>`}`
   const command = (name, args = '') => `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`
   assert.deepEqual(wordsOf(
     typed(skill('draw')), typed(skill('kit:draw', '')), typed(skill('kit:draw', 'a cat')), typed(skill('draw', 'a <b> cat\n\n- "red",  not  blue')),
-    typed(skill('kit:session-handoff')), typed(skill('draw', 'a dog'), { origin: undefined }),
-  ), ['/draw', '/kit:draw', '/kit:draw a cat', '/draw a <b> cat\n\n- "red",  not  blue', '/kit:session-handoff', '/draw a dog'])
+    typed(skill('kit:session-handoff')), typed(skill('draw', 'a dog'), { origin: undefined }), typed(skill('cache-keeper:chat-repair')), typed(skill('cache-keeper:chat-repair', 'the shop')),
+  ), ['/draw', '/kit:draw', '/kit:draw a cat', '/draw a <b> cat\n\n- "red",  not  blue', '/kit:session-handoff', '/draw a dog', '/cache-keeper:chat-repair', '/cache-keeper:chat-repair the shop'])
   assert.deepEqual(wordsOf(
     typed(command('clear')), typed(command('compact')), typed(command('model', 'opus')), typed(command('handoff', 'keep')), typed(command('cache-keeper:session-handoff')),
-    typed(skill('cache-keeper:session-handoff')), typed(skill('session-handoff', 'keep')), typed(skill('cache-keeper:chat-repair')),
+    typed(skill('cache-keeper:session-handoff')), typed(skill('session-handoff', 'keep')),
     typed(skill('draw'), { origin: { kind: 'plugin', name: 'other' } }), typed(skill('draw'), { isMeta: true }),
   ), [])
   // A sentence after one of those is kept as before, without the command

@@ -397,7 +397,7 @@ const COMMAND = /^<command-(?:name|message)>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
 // A skill's row starts with its message, a built-in or a mod's command's with its name
 const SKILL = /^<command-message>[\s\S]*?<command-name>\/?([^<]+)<\/command-name>/
-const OWN_SKILL = /^(?:cache-keeper:|session-handoff$)/
+const HANDOFF_SKILL = /^(?:cache-keeper:)?session-handoff$/
 // A word that says nothing of what a chat is about: a skill's name alone
 export const isSkillName = (word) => /^\/[^\s/]+$/.test(word)
 // In the user's place in a transcript, but not typed by the user (someone else
@@ -414,14 +414,15 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 
 // What the user typed or said in one message, '' for none: what Claude Code puts
 // around it comes off, a skill gives its name and text, another slash command (and
-// Cache Keeper's own skills, which would pile up) its text when it is a sentence. The
+// the skill that writes the handoff, which would pile up) its text when it is a
+// sentence. The
 // terminal names a picture in the text ([Image #1]), the app does not.
 function ownText(raw, hasPicture = false) {
   let text = raw.replace(ADDED, '').trim().replace(CALL_LEAD, '')
   if (COMMAND.test(text)) {
     const [, skill = ''] = SKILL.exec(text) || []
     text = ((COMMAND_ARGS.exec(text) || [])[1] || '').trim()
-    if (skill && !OWN_SKILL.test(skill)) text = `/${skill} ${text}`.trim()
+    if (skill && !HANDOFF_SKILL.test(skill)) text = `/${skill} ${text}`.trim()
     else if (text.split(/\s+/).length < 3) return ''
   }
   if (NOT_TYPED.test(text)) return ''
