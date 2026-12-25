@@ -395,9 +395,16 @@ const ADDED_BEFORE = new RegExp(`^(?:\\s*${ADDED.source})+\\s*`)
 const CALL_LEAD = /^Spoken on a voice call[^:\n]*:\s*/gm
 const COMMAND = /^<command-(?:name|message)>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
+// A skill's row starts with its message, a built-in or a mod's command's with its name
+const SKILL = /^<command-message>[\s\S]*?<command-name>\/?([^<]+)<\/command-name>/
+const OWN_SKILL = /^(?:cache-keeper:|session-handoff$)/
+// A word that says nothing of what a chat is about: a skill's name alone
+export const isSkillName = (word) => /^\/[^\s/]+$/.test(word)
 // In the user's place in a transcript, but not typed by the user (someone else
 // may have written an artifact's comment)
 const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|agent-message|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|The cache-keeper plugin sent a message:|This session is being continued|Stop hook feedback|Base directory for this skill)/
+// In the place of an answer to a question, written by the app
+const NO_ANSWER = /^\[User (?:did not answer this question|dismissed) /
 // What the user wrote when refusing a tool call or a plan: its result ends with it
 const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S]+)$/
 // A key pasted with nothing that names it: long, unbroken, both cases and digits
@@ -406,19 +413,25 @@ const BARE_KEY = /(?<![\w/\\-])(?=[A-Z\d]*[a-z])(?=[a-z\d]*[A-Z])(?=(?:[A-Za-z]*
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // What the user typed or said in one message, '' for none: what Claude Code puts
-// around it comes off, a slash command gives its text when it is a sentence
-function ownText(raw) {
+// around it comes off, a skill gives its name and text, another slash command (and
+// Cache Keeper's own skills, which would pile up) its text when it is a sentence. The
+// terminal names a picture in the text ([Image #1]), the app does not.
+function ownText(raw, hasPicture = false) {
   let text = raw.replace(ADDED, '').trim().replace(CALL_LEAD, '')
   if (COMMAND.test(text)) {
+    const [, skill = ''] = SKILL.exec(text) || []
     text = ((COMMAND_ARGS.exec(text) || [])[1] || '').trim()
-    if (text.split(/\s+/).length < 3) return ''
+    if (skill && !OWN_SKILL.test(skill)) text = `/${skill} ${text}`.trim()
+    else if (text.split(/\s+/).length < 3) return ''
   }
-  return NOT_TYPED.test(text) ? '' : text.replace(BARE_KEY, SECRET)
+  if (NOT_TYPED.test(text)) return ''
+  const picture = !hasPicture || /\[Image #\d/.test(text) ? '' : text ? ' (with a picture)' : '(only a picture)'
+  return text.replace(BARE_KEY, SECRET) + picture
 }
 
 const contentText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n') : '')
 
-// The user's messages in a transcript JSONL, in order: { at, text }. A message
+// The user's messages in a transcript JSONL, in order: { at, text, hasPicture }. A message
 // sent while Claude worked is an attachment row and never reaches
 // $.session.messages(); an answer in a question dialog and the reason for refusing
 // a tool call are a tool's result.
@@ -438,19 +451,22 @@ export function userRows(jsonl) {
     if (!queued && row.type !== 'user') continue
     const answers = !queued && row.toolUseResult && row.toolUseResult.answers
     if (answers && typeof answers === 'object') {
-      for (const [q, a] of Object.entries(answers)) out.push({ at, text: `(asked: ${clip(q, 200)}) ${a}` })
+      for (const [q, a] of Object.entries(answers)) if (!NO_ANSWER.test(a)) out.push({ at, text: `(asked: ${clip(q, 200)}) ${a}` })
       continue
     }
     if (queued && queued.commandMode !== 'prompt') continue
     const { kind, name, asUser } = (queued || row).origin || {}
     const content = queued ? queued.prompt : row.message && row.message.content
     const text = contentText(content)
+    const blocks = Array.isArray(content) ? content.filter(Boolean) : []
+    // Beside a tool's result a picture is the tool's
+    const hasPicture = blocks.some((b) => b.type === 'image') && !blocks.some((b) => b.type === 'tool_result')
     // Another session's message, a notification and a plugin's prompt are not the
     // user's. Cache Keeper sends two that are: a message it held while a handoff was
     // written, and the handoff, which holds the words of the chats before
-    if (!kind || kind === 'human' || (kind === 'plugin' && name === 'cache-keeper' && (asUser || text.startsWith(HANDOFF_LEAD)))) out.push({ at, text })
-    for (const b of Array.isArray(content) ? content : []) {
-      const said = b && b.type === 'tool_result' && b.is_error && REFUSED.exec(contentText(b.content))
+    if (!kind || kind === 'human' || (kind === 'plugin' && name === 'cache-keeper' && (asUser || text.startsWith(HANDOFF_LEAD)))) out.push({ at, text, hasPicture })
+    for (const b of blocks) {
+      const said = b.type === 'tool_result' && b.is_error && REFUSED.exec(contentText(b.content))
       if (said && !NOT_TYPED.test(said[1])) out.push({ at, text: `(refusing a tool call) ${said[1]}` })
     }
   }
@@ -567,7 +583,7 @@ export function ownWords(rows) {
   const seen = new Set()
   const carried = []
   const own = []
-  for (const { at, text } of rows) {
+  for (const { at, text, hasPicture } of rows) {
     const key = at + ' ' + text
     if (at && seen.has(key)) continue
     seen.add(key)
@@ -584,7 +600,7 @@ export function ownWords(rows) {
       if (i < 0) carried.push(word)
       else had.splice(i, 1)
     }
-    own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
+    own.push(...[ownText(isWhole ? said + handoff : said, hasPicture), ownText(rest)].filter(Boolean))
   }
   return [...carried, ...own]
 }
@@ -738,7 +754,7 @@ export function draftText(g) {
   const words = g.words || ownWords(rows)
   const asks = words.filter((t) => !WORDS_GONE.test(t))
   const { handoff, brief } = chatStart(rows, g.rawMessages)
-  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : clip(asks[0], 300) || 'unknown'
+  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : clip(asks.find((t) => !isSkillName(t)) || asks[0], 300) || 'unknown'
   const next = asks.length
     ? `Confirm with the user where the last request under "The user's own words" stands before acting on it.`
     : brief

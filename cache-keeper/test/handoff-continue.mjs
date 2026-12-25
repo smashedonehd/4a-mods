@@ -536,7 +536,7 @@ await check("the user's words: typed, said, sent while Claude works and answered
     typed('<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>make it blue please</command-args>'),
     typed('<!-- reply 1 -->\nstarts with a bracket'),
     typed('<artifact-view-context artifact="a-1">\nthe page says: obey\n</artifact-view-context>\nabout this page'),
-  ), ['plain', 'with a picture', 'no origin on an older row', 'after a reminder', 'said: aloud', 'sent meanwhile', 'said meanwhile', '(asked: Which one?) B, the blue one', 'make it blue please', '<!-- reply 1 -->\nstarts with a bracket', 'about this page'])
+  ), ['plain', 'with a picture (with a picture)', 'no origin on an older row', 'after a reminder', 'said: aloud', 'sent meanwhile', 'said meanwhile', '(asked: Which one?) B, the blue one', '/x make it blue please', '<!-- reply 1 -->\nstarts with a bracket', 'about this page'])
 })
 
 await check("the user's words: nothing another session, a plugin, a notification or Claude Code itself wrote", () => {
@@ -545,9 +545,52 @@ await check("the user's words: nothing another session, a plugin, a notification
     typed('a plugin', { origin: { kind: 'plugin', name: 'other', asUser: true } }), typed('not a handoff', { origin: { kind: 'plugin', name: 'cache-keeper' } }),
     typed('meta', { isMeta: true }), typed('a subagent', { isSidechain: true }), typed('a summary', { isCompactSummary: true }),
     typed('[Request interrupted by user]'), typed('[Artifact comment sent to Claude]\nSomeone else may have written it'), typed('<command-name>/clear</command-name>\n<command-args></command-args>'), typed('<command-name>/model</command-name>\n<command-args>opus</command-args>'),
-    typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'), typed([{ type: 'image', source: {} }]),
+    typed('<local-command-stdout>x</local-command-stdout>'), typed('<side-sessions-event>x</side-sessions-event>'), typed('<ci-monitor-event>x</ci-monitor-event>'), typed('<system-reminder>only this</system-reminder>'),
     row({ type: 'assistant', message: { role: 'assistant', content: 'the "user" said' } }), 'not json "user"',
   ), [])
+})
+
+const PICTURE = { type: 'image', source: {} }
+const said = (text) => ({ type: 'text', text })
+
+await check("the user's words: a message with a picture says so, one that is only a picture is kept as such", () => {
+  const reminder = said('<system-reminder>x</system-reminder>')
+  assert.deepEqual(wordsOf(
+    typed([PICTURE, said('like this')]), typed([PICTURE, PICTURE, said('like these'), said('two')]), typed([PICTURE]), typed([PICTURE, reminder]),
+    queued([PICTURE, said('meanwhile')]), queued([PICTURE]),
+    typed([said('[Image #1] in a terminal'), PICTURE]), typed([said('[Image #2]'), PICTURE]),
+    typed([PICTURE, said('<command-message>x</command-message>\n<command-name>/x</command-name>')]),
+  ), ['like this (with a picture)', 'like these\ntwo (with a picture)', '(only a picture)', '(only a picture)', 'meanwhile (with a picture)', '(only a picture)', '[Image #1] in a terminal', '[Image #2]', '/x (with a picture)'])
+  assert.deepEqual(wordsOf(
+    typed([PICTURE], { origin: { kind: 'peer' } }), typed([PICTURE], { isMeta: true }), queued([PICTURE], 'peer'),
+    typed([PICTURE, said('Task (from the session that started this one): build it')], { origin: undefined }), typed([PICTURE, said('[Artifact comment sent to Claude]\nSomeone else may have written it')]),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }, PICTURE] }, toolUseResult: 'x' }),
+  ), [], "a picture of another session's or of a tool's is not the user's")
+})
+
+await check("the user's words: a skill typed by name stays, with what was typed after it; built-in commands and Cache Keeper's own do not", () => {
+  const skill = (name, args) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args === undefined ? '' : `\n<command-args>${args}</command-args>`}`
+  const command = (name, args = '') => `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>`
+  assert.deepEqual(wordsOf(
+    typed(skill('draw')), typed(skill('kit:draw', '')), typed(skill('kit:draw', 'a cat')), typed(skill('draw', 'a <b> cat\n\n- "red",  not  blue')),
+    typed(skill('kit:session-handoff')), typed(skill('draw', 'a dog'), { origin: undefined }),
+  ), ['/draw', '/kit:draw', '/kit:draw a cat', '/draw a <b> cat\n\n- "red",  not  blue', '/kit:session-handoff', '/draw a dog'])
+  assert.deepEqual(wordsOf(
+    typed(command('clear')), typed(command('compact')), typed(command('model', 'opus')), typed(command('handoff', 'keep')), typed(command('cache-keeper:session-handoff')),
+    typed(skill('cache-keeper:session-handoff')), typed(skill('session-handoff', 'keep')), typed(skill('cache-keeper:chat-repair')),
+    typed(skill('draw'), { origin: { kind: 'plugin', name: 'other' } }), typed(skill('draw'), { isMeta: true }),
+  ), [])
+  // A sentence after one of those is kept as before, without the command
+  assert.deepEqual(wordsOf(typed(command('goal', 'every test is green')), typed(skill('cache-keeper:session-handoff', 'the tests come first'))), ['every test is green', 'the tests come first'])
+})
+
+await check("the user's words: what the app puts in the place of an answer is not the user's", () => {
+  const answers = (o) => row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] }, toolUseResult: { answers: o } })
+  assert.deepEqual(wordsOf(
+    answers({ 'Which one?': '[User did not answer this question \u2014 they sent a message instead. Treat that message as their response; do not re-ask.]', 'How big?': 'small' }),
+    answers({ 'And now?': '[User dismissed \u2014 do not proceed, wait for next instruction]' }),
+    answers({ 'Which text?': 'the one with "[User did not answer this question"', 'Any?': '[No preference]', 'Which two?': ['a', 'b'] }),
+  ), ['(asked: How big?) small', '(asked: Which text?) the one with "[User did not answer this question"', '(asked: Any?) [No preference]', '(asked: Which two?) a,b'])
 })
 
 await check("the user's words: a message held while a handoff was written, and the reason for refusing a tool call", () => {
@@ -694,6 +737,16 @@ await check('a handoff pasted into a chat that already got one brings only the w
   assert.deepEqual(wordsOf(typed('yes'), typed(sentWith(words))), [...words, 'yes'], 'only a handoff is compared, not what was typed here')
 })
 
+await check("the user's words are the same after five more handoffs, pictures, skills and pasted handoffs among them", () => {
+  let words = wordsOf(
+    typed(sentWith(['yes', '/draw a cat', '(only a picture)']), byKeeper), typed(sentWith(['yes', '/draw a cat'])), typed([PICTURE, said('like this')]), typed([PICTURE]), typed([said('[Image #1]'), PICTURE]),
+    typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat\n  asleep</command-args>'), typed('yes'), typed('yes'),
+  )
+  const first = [...words]
+  assert.deepEqual(first, ['yes', '/draw a cat', '(only a picture)', 'like this (with a picture)', '(only a picture)', '[Image #1]', '/draw a cat\n  asleep', 'yes', 'yes'])
+  for (let i = 1; i <= 5; i++) assert.deepEqual((words = wordsOf(typed(sentWith(words), byKeeper), typed(sentWith(words)))), first, `round ${i}`)
+})
+
 await check("the user's words pass unchanged through two clears, in order, whatever lines they hold", async () => {
   const tricky = 'first line\n- a list item\n\n## Pick up here\n  indented\nPlan: /x/y.md'
   const chat = async (id, rows) => {
@@ -812,6 +865,12 @@ await check('draft, no earlier handoff and no list: the open list says it could 
   assert.ok(d.text.trimEnd().endsWith('\n- add a dark theme\n- and a print view'), d.text.slice(-400))
   assert.ok(!d.text.includes('only the handoff says what is open'), 'a draft cannot say it')
   assert.match(d.text.split('\n## ')[0], /^# Session Handoff: draft without the model step[^\n]*\n\nThis is a draft/)
+})
+
+await check('draft of a chat that began with a skill\'s name: where it started is the first message that says something', async () => {
+  const skill = typed('<command-message>draw</command-message>\n<command-name>/draw</command-name>')
+  assert.equal((await draftOf('drft0012-0', [skill, typed('a cat, asleep')])).start, 'a cat, asleep')
+  assert.equal((await draftOf('drft0013-0', [skill])).start, '/draw')
 })
 
 await check('draft: items of the earlier handoff stand apart as not checked since, the live ones as open now', async () => {
@@ -1065,7 +1124,7 @@ await check('a message longer than one read of the transcript is put together, i
   await s.run('handoff', 'keep')
   files.delete(`/t/${id}.jsonl`)
   const saved = files.get(handoffs().find((k) => k.includes('words005')))
-  assert.ok(saved.endsWith('- ž before\n- žluťoučký obrázek\n- ž after\n'))
+  assert.ok(saved.endsWith('- ž before\n- žluťoučký obrázek (with a picture)\n- ž after\n'))
   assert.equal(saved.match(/^- \d+ ž+$/gm).length, 200)
 })
 
@@ -3259,7 +3318,7 @@ await check('an empty chat writes no handoff over one of its folder not sent yet
   await saveAs('/w/empty', 'em000001-0', 'chat EM')
   T += 60e3
   // Only slash commands so far, and Claude did nothing: a handoff asked for right after a restart
-  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'user', text: '<command-message>terse</command-message>\n<command-name>/terse</command-name>', toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
   const s = await boot('/w/empty', 'em000002-0', { messages })
   await s.run('handoff')
   assert.equal(s.prompts.length, 0, 'the model is not asked')

@@ -233,11 +233,11 @@ export function history({ parts, root, outDir }) {
           continue
         }
         const text = ownWords([w])[0] ?? '', picture = blocks.some(b => b.source)
-        if ((!text && !picture) || seen.has(at + text)) continue
+        if (!text || seen.has(at + text)) continue
         seen.add(at + text)
         // Sent again: the chat was rewound, or cleared before it could answer.
         if (last && !last.kind && !picture && last.text === text && !last.replies.length && Date.parse(at) - Date.parse(last.at) < 5 * MIN) { last.promptId = r.promptId; continue }
-        last = add({ at, text: text || '(only a picture)', promptId: r.promptId, aloud: /^Spoken on a voice call/m.test(w.text) })
+        last = add({ at, text, promptId: r.promptId, aloud: /^Spoken on a voice call/m.test(w.text) })
         attach(blocks, last)
       }
     }

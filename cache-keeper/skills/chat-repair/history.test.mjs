@@ -97,8 +97,8 @@ assert.deepEqual(chat.parts, ['one', 'leads', 'missing', 'two', 'zero', 'three']
 
 const h = history({ parts: chat.parts, root, outDir })
 assert.deepEqual(h.events.map(e => e.text), [
-  'make the table like in the old program', 'yes and the filters on the left', 'without the first line', 'Make it wider. And green.', 'like this',
-  '(asked: Which colour?) blue', 'The user said: > also a diary', 'too dark\nfor me', 'too dark\nfor me', '(only a picture)', 'and this one', '(refusing a tool call) not that file', 'look', 'look', 'yes', 'oh yes please', 'yes', 'yes', 'words of the lost part', 'go on', 'last wish',
+  'make the table like in the old program', 'yes and the filters on the left', 'without the first line', 'Make it wider. And green.', 'like this (with a picture)',
+  '(asked: Which colour?) blue', 'The user said: > also a diary', 'too dark\nfor me', 'too dark\nfor me', '(only a picture)', 'and this one (with a picture)', '(refusing a tool call) not that file', 'look', 'look (with a picture)', 'yes', 'oh yes please', 'yes', 'yes', 'words of the lost part', 'go on', 'last wish',
 ])
 assert.deepEqual(h.events.filter(e => e.kind).map(e => e.kind), ['spoken', 'spoken', 'chat', 'comment', 'comment', 'spoken'])
 const event = text => h.events.find(e => e.text === text)
@@ -107,7 +107,7 @@ assert.deepEqual(replies(event('make the table like in the old program')), ['The
 assert.deepEqual([event('yes and the filters on the left').kind === 'spoken', event('yes and the filters on the left').heard, event('yes and the filters on the left').at], [true, 'Shall it have filters?', at(4)])
 assert.equal(event('Make it wider. And green.').aloud, true)
 assert.deepEqual(event('Make it wider. And green.').files, [])
-const pic = event('like this')
+const pic = event('like this (with a picture)')
 assert.deepEqual(fs.readFileSync(pic.files[0]), png)
 assert.equal(pic.files[1], '/tmp/gone/1.png (its path then)')
 assert.equal(pic.files.length, 2)
@@ -120,7 +120,7 @@ assert.deepEqual([event('too dark\nfor me').from, event('too dark\nfor me').wher
 const second = h.events.filter(e => e.kind === 'comment')[1]
 assert.deepEqual([second.where, second.replies, second.made], ['', [], ['pull request https://github.com/o/r/pull/10', 'commit 1a2b3c4 fix: short']])
 assert.deepEqual([...second.opened.keys()], ['https://example.com/spec', 'picture from mcp__cad__screenshot', 'screenshot of https://example.com/old-program', 'file:///work/page.html', 'screenshot of file:///work/page.html', 'screenshot of a page'])
-assert.deepEqual(fs.readFileSync(event('and this one').files[0]), png)
+assert.deepEqual(fs.readFileSync(event('and this one (with a picture)').files[0]), png)
 assert.deepEqual(h.events.filter(e => e.text === 'yes' && !e.kind).map(replies), [['And B?'], ['Gone.']])
 assert.equal(event('words of the lost part').carried, true)
 assert.deepEqual(h.dropped.map(d => d.item), ['User asked: export into spreadsheets for accounting'])
@@ -138,6 +138,15 @@ const after = sentAt(60, [], ['go'])
 after.message.content += '\n\nstart now'
 part('typed', [ask(50, 'go'), after])
 assert.deepEqual(history({ parts: ['typed'], root, outDir }).events.map(e => [e.text, !!e.aloud]), [['go', false], ['start now', false]])
+
+// A skill typed by name is a message. A handoff's row of it, or of a picture, is the same message again. The picture of another session's brief is none.
+const drawn = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }
+part('rows', [
+  ask(50, [drawn, { type: 'text', text: 'Task (from the session that started this one): draw it' }], { origin: undefined }),
+  ask(51, [drawn, { type: 'text', text: 'like this' }]), ask(52, '<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat</command-args>'), say(53, 'A cat.'),
+  handoff(60, [], ['like this (with a picture)', '/draw a cat']),
+])
+assert.deepEqual(history({ parts: ['rows'], root, outDir }).events.map(e => [e.text, e.files.length, replies(e)]), [['like this (with a picture)', 1, []], ['/draw a cat', 0, ['A cat.']]])
 
 // The files: whole messages, none over the limit, and only those of this run. The summary stays short.
 put(path.join(outDir, 'history-09.md'), 'Chat local_1\nold')
