@@ -1721,6 +1721,26 @@ await check('a plan, a compaction in a new transcript and a plan again: the word
     else assert.ok(r.read.includes(inFolder('plan0003-any')))
     for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
   }
+  // The search may take a minute in all, not a minute a transcript
+  const from = T
+  const slow = await handOffAmong(id, { [inFolder(one)]: first, [inFolder(two)]: second, [inFolder(three)]: [...header(three, ['fork', two]), ...third], [inFolder(id)]: own }, { onRead: (p) => void (p !== inFolder(id) && (T += 40e3)) })
+  T = from
+  assert.deepEqual(slow.words, ['second', 'third', 'fourth'])
+  hasGap(slow, 'the search took over 60 seconds')
+})
+
+await check('two plans in a row with nothing said between them: the search goes on through the chat in the middle', async () => {
+  const [id, two, one] = ['plan0009-0', 'plan0009-2', 'plan0009-1']
+  const first = [...header(one), typed('first'), row({ type: 'assistant', message: { role: 'assistant', content: 'a plan' } })]
+  for (const planFeedback of ['', 'yes, and wider']) {
+    const middle = planned(one, undefined, { planFeedback })
+    assert.equal(userRows(middle).length, planFeedback ? 1 : 0, 'an empty field is no message')
+    const r = await handOffAmong(id, { [inFolder(one)]: [...first, ...left()], [inFolder(two)]: [...header(two), middle, row({ type: 'assistant', message: { role: 'assistant', content: 'another plan' } })], [inFolder(id)]: [...header(id), planned(two), typed('go on')] })
+    assert.deepEqual(r.words, ['first', ...(planFeedback ? [planFeedback] : []), 'go on'])
+    isWhole(r)
+    assert.deepEqual(r.read, [id, two, one].map((n) => inFolder(n)))
+    for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
+  }
 })
 
 await check('the chat before an accepted plan was compacted in its own transcript: all its words, also behind a compaction without an id', async () => {
@@ -1736,16 +1756,19 @@ await check('the chat before an accepted plan is gone, cannot be read to its end
   const [id, src] = ['plan0004-0', 'plan0004-src']
   const long = JSON.stringify({ type: 'data-flow-records', v: 1, records: 'x'.repeat(5 * 1024 * 1024) })
   const old = [typed('of the old chat'), long, typed('and more')]
+  // It goes on from another one itself: what it lacks is not passed over
+  const between = [planned('plan0004-any'), long, typed('and more')]
   const own = [...header(id), planned(src), typed('go on')]
   let parts = 0
-  for (const [rows, opts] of [[null, {}], [old, { onRead: (p) => { if (p === inFolder(src) && parts++) throw new Error('EIO') } }], [left(), {}]]) {
+  const onRead = (p) => { if (p === inFolder(src) && parts++ % 2) throw new Error('EIO') }
+  for (const [rows, opts] of [[null, {}], [old, { onRead }], [between, { onRead }], [left(), {}]]) {
     const r = await handOffAmong(id, { ...(rows && { [inFolder(src)]: rows }), [inFolder(id)]: own, [inFolder('plan0004-any')]: [typed('another chat'), ...left()] }, opts)
     assert.deepEqual(r.words, ['go on'])
     hasGap(r)
     assert.ok(!r.read.includes(inFolder('plan0004-any')), 'the session is known, so no folder is searched')
     files.delete(handoffs().find((k) => k.includes('plan0004')))
   }
-  assert.equal(parts, 2)
+  assert.equal(parts, 4)
 })
 
 await check('chats whose plans name each other, or themselves, end the search', async () => {

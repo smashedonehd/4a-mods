@@ -577,11 +577,12 @@ export function readInto(t, jsonl) {
 }
 
 // The rows of `t` from before a cut, null when `t` is not the transcript that holds them. For a
-// plan `t` is a file of the session it names, which may be cut short: one with nothing in it is none
+// plan `t` is a file of the session it names, which may be cut short: one with nothing in it is
+// none, unless it goes on from another one itself
 export function rowsBefore(cut, t) {
   if (cut.uuid) return t.marks.has(cut.uuid) ? t.rows.slice(0, t.marks.get(cut.uuid)) : null
   const rows = t.isRead ? t.rows.filter((r) => !(r.at > cut.at)) : []
-  return rows.length ? rows : null
+  return rows.length || (t.isRead && t.cut) ? rows : null
 }
 
 // The messages a handoff's own section holds, as they were, and what follows the
