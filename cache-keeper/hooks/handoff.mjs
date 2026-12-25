@@ -382,6 +382,10 @@ const WORDS_HEADING = "## The user's own words"
 const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
 const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
 const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
+// Behind the note, in its line: hasWords() takes no other shape. Every later handoff says it
+// again, so it names no chat
+const GAP_NOTE = " Messages of the user's may be missing here: a transcript that holds them could not be found or read. Where a wish or a rule may be among them, ask the user."
+const SAYS_GAP = new RegExp(`\\n${WORDS_HEADING}\\n[^\\n]*${GAP_NOTE}(?:\\n|$)`)
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
@@ -503,14 +507,83 @@ export function userRows(jsonl) {
     const hasPicture = blocks.some((b) => b.type === 'image') && !blocks.some((b) => b.type === 'tool_result')
     // Another session's message, a notification and a plugin's prompt are not the
     // user's. Cache Keeper sends two that are: a message it held while a handoff was
-    // written, and the handoff, which holds the words of the chats before
-    if (!kind || kind === 'human' || (kind === 'plugin' && name === 'cache-keeper' && (asUser || text.startsWith(HANDOFF_LEAD)))) out.push({ at, text, hasPicture })
+    // written, and the handoff, which holds the words of the chats before. Claude Code's
+    // plan pane sends the user's comments
+    if (!kind || kind === 'human' || (kind === 'plugin' && (name === 'cache-keeper' ? asUser || text.startsWith(HANDOFF_LEAD) : name === 'cc-plugin-plan' && asUser))) out.push({ at, text, hasPicture })
+    // Typed while accepting the plan this prompt carries
+    if (row.planFeedback) out.push({ at, text: row.planFeedback })
     for (const b of blocks) {
-      const said = b.type === 'tool_result' && b.is_error && REFUSED.exec(contentText(b.content))
-      if (said && !NOT_TYPED.test(said[1])) out.push({ at, text: `(refusing a tool call) ${said[1]}` })
+      // Older versions write no field; in newer ones a paragraph of Claude Code's own follows in the text
+      const said = b.type === 'tool_result' && b.is_error && (row.userFeedback || (REFUSED.exec(contentText(b.content)) || [])[1])
+      if (said && !NOT_TYPED.test(said)) out.push({ at, text: `(refusing a tool call) ${said}` })
     }
   }
   return out.flatMap(splitPastes)
+}
+
+// A transcript as readInto() fills it: the rows of userRows(), `marks` how many of them stand
+// before each compaction in it (by the uuid of its boundary row), `ids` the sessions it may
+// have come from, `isRead` that reading it did not fail, `isTaken` that its rows are in use, and
+// `cut` where it goes on from another one, when it does:
+// - { uuid, at } at a compaction: Claude Code copied only the rows from the boundary on, and
+//   the transcript that has the same boundary holds what the user said before it;
+// - { id, at } with a plan the user accepted with "clear context": its prompt names the
+//   transcript of session `id`, which holds what the user said up to then.
+export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false, isRead: false, isTaken: false })
+
+// The session whose accepted plan a prompt carries, undefined for any other prompt. The plan
+// stands before the path and may quote another one, and so may what the user typed, at the end
+const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
+function planFrom(row) {
+  if (!row.origin || row.origin.kind !== 'auto-continuation') return undefined
+  const text = contentText(row.message && row.message.content)
+  const typed = row.planFeedback && text.endsWith(row.planFeedback) ? row.planFeedback.length : 0
+  return [...text.slice(0, text.length - typed).matchAll(PLAN_FROM)].at(-1)?.[1]
+}
+
+// Whole lines of a transcript, the next ones each time
+export function readInto(t, jsonl) {
+  const lines = jsonl.split('\n')
+  let from = 0
+  const takeRows = (to) => {
+    t.rows.push(...userRows(lines.slice(from, to).join('\n')))
+    from = to
+  }
+  lines.forEach((line, i) => {
+    if (t.hasBegun && !line.includes('"compact_boundary"') && !line.includes('"derived-from"')) return
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!row) return
+    if (row.type === 'derived-from' && Array.isArray(row.sessions)) {
+      t.ids.push(...row.sessions.filter((s) => s && s.id && (s.via === 'fork' || s.via === 'compact')).map((s) => s.id))
+    } else if (row.type === 'system' && row.subtype === 'compact_boundary') {
+      if (!t.hasBegun) t.cut = { uuid: row.uuid, at: row.timestamp }
+      // Claude Code may repeat a boundary further down, also the one a transcript begins at
+      else if (row.uuid && !t.marks.has(row.uuid) && !(t.cut && t.cut.uuid === row.uuid)) {
+        takeRows(i)
+        t.marks.set(row.uuid, t.rows.length)
+      }
+      t.hasBegun = true
+    } else if (!t.hasBegun && (row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary && !row.isMeta && !row.isSidechain) {
+      const id = planFrom(row)
+      if (id) t.cut = { id, at: row.timestamp }
+      t.hasBegun = true
+    }
+  })
+  takeRows(lines.length)
+}
+
+// The rows of `t` from before a cut, null when `t` is not the transcript that holds them. For a
+// plan `t` is a file of the session it names, which may be cut short: one with nothing in it is
+// none, unless it goes on from another one itself
+export function rowsBefore(cut, t) {
+  if (cut.uuid) return t.marks.has(cut.uuid) ? t.rows.slice(0, t.marks.get(cut.uuid)) : null
+  const rows = t.isRead ? t.rows.filter((r) => !(r.at > cut.at)) : []
+  return rows.length || (t.isRead && t.cut) ? rows : null
 }
 
 // The messages a handoff's own section holds, as they were, and what follows the
@@ -519,7 +592,8 @@ export function wordsIn(handoff) {
   const at = handoff.lastIndexOf('\n' + WORDS_HEADING + '\n')
   const lines = at < 0 ? [] : handoff.slice(at + WORDS_HEADING.length + 2).split('\n')
   const words = []
-  let i = lines.findIndex((l) => l.startsWith('- '))
+  // Below the note, which may stand alone (GAP_NOTE): what follows it then was typed there
+  let i = lines.findIndex((l, n) => n > 0 && l)
   while (i >= 0 && i < lines.length) {
     // An empty line of a message holds two spaces, which may be trimmed on the way. No
     // empty line stands between two messages: a dash behind one is other text
@@ -527,7 +601,7 @@ export function wordsIn(handoff) {
     while (lines[next] === '') next++
     const line = lines[next] || ''
     if (next === i && line.startsWith('- ')) words.push(line.slice(2))
-    else if (line.startsWith('  ')) words[words.length - 1] += '\n'.repeat(next - i + 1) + line.slice(2)
+    else if (words.length && line.startsWith('  ')) words[words.length - 1] += '\n'.repeat(next - i + 1) + line.slice(2)
     else break
     i = next + 1
   }
@@ -545,8 +619,9 @@ export function wordsIn(handoff) {
 // note may have swallowed the start of a message; a heading typed later hides the real one
 function hasWords(handoff) {
   const [, section, more] = handoff.split(`\n${WORDS_HEADING}\n`)
-  return more === undefined && /^(?:(?!\[\.\.\. cut).)*\n\n- /.test(section)
+  return more === undefined && HAS_WORDS.test(section)
 }
+const HAS_WORDS = new RegExp(`^(?:(?!\\[\\.\\.\\. cut).)*(?:\\n\\n- |${GAP_NOTE}(?:\\n|$))`)
 
 // A message without what was put around it, its line ends as \n
 const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
@@ -569,6 +644,9 @@ export function handoffIn(text, isStored = false) {
 // "Open (needs the user's answer): none.", "User asked: none open.", not "Open: none of
 // them fits" nor "none open; the merge waits": what says more may be an item
 const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
+
+// Whether a row is a handoff that says messages are missing
+export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
 
 // A section of a handoff, from its first line on, '' for none
 const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
@@ -677,14 +755,16 @@ const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
 // A handoff with messages the user sent after it was written: whole, as the section's
 // last rows, so that the next handoff takes each over as it does the rest
 export function addWords(handoff, words) {
-  const lead = wordsIn(handoff).words.length ? '\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
+  // A section without words has its note alone (GAP_NOTE)
+  const lead = wordsIn(handoff).words.length ? '\n' : handoff.includes(`\n${WORDS_HEADING}\n`) ? '\n\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
   return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
 }
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
-export function wordsSection(all, note = WORDS_NOTE) {
-  if (!all.length) return ''
+// hasGap: messages may be missing, which its note says.
+export function wordsSection(all, hasGap = false, note = WORDS_NOTE) {
+  if (!all.length && !hasGap) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
   const row = (cap) => (t) => wordsRow(t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t)
   const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
@@ -697,7 +777,7 @@ export function wordsSection(all, note = WORDS_NOTE) {
   let from = 0
   while (left > WORDS_MAX) left -= rows[from++].length + 1
   const gone = all.reduce((n, w) => n + Number((WORDS_GONE.exec(w) || [])[1] || 0), from)
-  return [WORDS_HEADING, note, '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
+  return [WORDS_HEADING, note + (hasGap ? GAP_NOTE : ''), '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
 }
 
 // Plan Keeper's active plan as facts lines: its path and counts, then its open
@@ -854,7 +934,7 @@ ${draftOpen(g, asks.length > 0)}
 ## Pick up here
 ${next}
 
-${wordsSection(words, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
+${wordsSection(words, g.hasGap, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
 }
 
 // The fork's reply as the handoff: fences and any preamble before the heading off,
