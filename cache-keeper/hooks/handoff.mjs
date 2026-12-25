@@ -568,11 +568,11 @@ export function readInto(t, jsonl) {
   takeRows(lines.length)
 }
 
-// The rows of `t` from before a cut, null when `t` is not the transcript that holds them. By a
-// session's id only its file is known, not that it is whole: one with nothing in it is none
+// The rows of `t` from before a cut, null when `t` is not the transcript that holds them. For a
+// plan `t` is a file of the session it names, which may be cut short: one with nothing in it is none
 export function rowsBefore(cut, t) {
   if (cut.uuid) return t.marks.has(cut.uuid) ? t.rows.slice(0, t.marks.get(cut.uuid)) : null
-  const rows = t.isRead && t.file.endsWith(`/${cut.id}.jsonl`) ? t.rows.filter((r) => !(r.at > cut.at)) : []
+  const rows = t.isRead ? t.rows.filter((r) => !(r.at > cut.at)) : []
   return rows.length ? rows : null
 }
 
