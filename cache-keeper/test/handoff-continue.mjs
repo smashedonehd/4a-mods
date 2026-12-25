@@ -1345,7 +1345,7 @@ async function handOffAmong(id, transcripts, opts = {}) {
   for (const [path, rows] of Object.entries(transcripts)) files.set(path, rows.join('\n') + '\n')
   const s = await boot('/w/fork', id, opts)
   const { log } = await s.run('handoff', 'keep')
-  for (const path of Object.keys(transcripts)) files.delete(path)
+  for (const path of Object.keys(transcripts)) files.delete(path), mtimes.delete(path)
   const saved = files.get(handoffs().find((k) => k.includes(id.slice(0, 8)))) || ''
   assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
   return { s, saved, words: wordsIn(saved).words, toasts: log.filter((l) => l.startsWith('toast:')), read: [...new Set(s.reads.map((r) => r.path))] }
@@ -1400,15 +1400,14 @@ await check('a transcript that repeats the compaction it begins at further down 
     [inFolder(mid)]: [...header(mid), ...cut, typed('the middle chat only'), ...cut],
     [inFolder(id)]: [...header(id, ...named), ...cut, typed('after it'), ...cut, typed('and more')],
   })
-  mtimes.set(inFolder(mid), T - 1)
   for (const named of [[['fork', src], ['fork', mid]], []]) {
+    mtimes.set(inFolder(mid), T - 1)
     const r = await handOffAmong(id, transcripts(...named))
     assert.deepEqual(r.words, ['before the cut', 'after it', 'and more'])
     isWhole(r)
     assert.deepEqual(r.read, [inFolder(id), inFolder(mid), inFolder(src)])
     for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
   }
-  mtimes.delete(inFolder(mid))
 })
 
 await check('two such cuts in a row: the words of all three transcripts, oldest first, with the sessions named and without', async () => {
@@ -1422,7 +1421,6 @@ await check('two such cuts in a row: the words of all three transcripts, oldest 
       [inFolder(mid)]: [...header(mid, ...(isNamed ? [['fork', src]] : [])), ...one, typed('second'), ...two, typed('the second goes on')],
       [inFolder(id)]: [...header(id, ...(isNamed ? [['fork', src], ['fork', mid]] : [])), ...two, typed('third')],
     })
-    mtimes.delete(inFolder(src))
     assert.deepEqual(r.words, ['the goal', 'first', 'second', 'third'])
     isWhole(r)
     assert.deepEqual([...r.read].sort(), [id, mid, src].map((n) => inFolder(n)).sort())
@@ -1439,7 +1437,6 @@ await check('the transcript from before the cut lies in another project folder, 
     // The summary counts as no row, wherever it stands, and the source may be named further down
     [inFolder(id)]: [...header(id), cut[3], ...cut, derived(id, ['compact', src]), typed('after it')],
   })
-  mtimes.delete(inFolder(src, '-w-other'))
   assert.deepEqual(r.words, ['before the cut', 'after it'])
   isWhole(r)
 })
@@ -1461,7 +1458,6 @@ await check('a transcript that names no source, or only itself: the folder is se
     [own]: chat,
     [inFolder(id)]: chat,
   }, { transcript: own })
-  for (const name of [old, quotes, src, late]) mtimes.delete(inFolder(name))
   assert.deepEqual(r.words, ['before the cut', 'after it'])
   isWhole(r)
   assert.deepEqual(r.read, [own, inFolder(quotes), inFolder(src)])
@@ -1528,7 +1524,6 @@ await check('a source that cannot be read, and a search that takes too long: sai
   mtimes.set(any, T - 1)
   const slow = await handOffAmong(id, { ...transcripts, [inFolder(id)]: [...header(id), ...cut, typed('after it')], [any]: [typed('another chat')] }, { onRead: (p) => p === any && (T += 2 * 60e3) })
   T = from
-  mtimes.delete(any)
   assert.deepEqual(slow.words, ['after it'])
   hasGap(slow, 'the search took over 60 seconds')
 })
