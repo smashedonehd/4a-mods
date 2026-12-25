@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, rowsBefore, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -603,42 +603,46 @@ async function transcriptsOf($, id) {
   return found.sort((a, b) => b.at - a.at)
 }
 
-// The transcripts that may hold what came before the compaction `t` begins at: those of
-// the sessions it names, the last one first, then the ones of its folder written since,
-// the soonest first (older versions name none, a resumed chat may name itself)
-async function* earlierFiles($, t) {
-  for (const id of [...t.ids].reverse()) yield* (await transcriptsOf($, id)).map((f) => f.file)
+// The transcripts that may hold what came before the cut of `t` (see newTranscript): those
+// read already, those of the sessions it names, the last one first, then for a compaction the
+// ones of its folder written since, the soonest first (older versions name none, a resumed
+// chat may name itself)
+async function* earlierFiles($, t, read) {
+  yield* read.keys()
+  const { id, at } = t.cut
+  for (const from of new Set(id ? [id] : [...t.ids].reverse())) yield* (await transcriptsOf($, from)).map((f) => f.file)
+  if (id) return
   const folder = t.file.slice(0, t.file.lastIndexOf('/'))
-  const entries = await $.fs.list(folder).catch(() => [])
-  const since = entries.filter((e) => e.kind === 'file' && e.name.endsWith('.jsonl') && !(e.mtimeMs < Date.parse(t.cut.at)))
+  const since = (await $.fs.list(folder)).filter((e) => e.kind === 'file' && e.name.endsWith('.jsonl') && !(e.mtimeMs < Date.parse(at)))
   yield* since.sort((a, b) => a.mtimeMs - b.mtimeMs).map((e) => `${folder}/${e.name}`)
 }
 
-// The transcript with the rows from before the compaction `t` begins at, read as far as
-// that one. `read` has those read already, by path, and gets the ones read here. Throws
-// when none is found, or past `until`.
+// The transcript with the rows from before the cut of `t`, one of a compaction read as far as
+// that. `read` has those read already, by path, and gets the ones read here. Throws when none
+// is found, or past `until`.
 async function sourceOf($, t, read, until) {
-  const isSource = (other) => other.marks.has(t.cut.uuid)
-  const known = [...read.values()].find(isSource)
-  if (known) return known
-  for await (const file of earlierFiles($, t)) {
-    if (read.has(file)) continue
+  const { cut } = t
+  if (!cut.uuid && !cut.id) throw new Error('the compaction they were before has no id')
+  for await (const file of earlierFiles($, t, read)) {
     if ((await $.clock.now()) > until) throw new Error(`the search took over ${EARLIER_MAX / 1000} seconds`)
-    const other = newTranscript(file)
-    read.set(file, other)
-    try {
-      await eachPart($, file, (await $.fs.stat(file)).size, (text) => (readInto(other, text), isSource(other)))
-    } catch {
-      // cannot be read: another file may have them too
+    const other = read.get(file) || newTranscript(file)
+    if (!read.has(file)) {
+      read.set(file, other)
+      try {
+        await eachPart($, file, (await $.fs.stat(file)).size, (text) => (readInto(other, text), other.marks.has(cut.uuid)))
+        other.isRead = true
+      } catch {
+        // cannot be read: another file may have them too
+      }
     }
-    if (isSource(other)) return other
+    if (!other.isTaken && rowsBefore(cut, other)) return other
   }
-  throw new Error('the transcript that holds them was not found')
+  throw new Error('the transcript with them was not found or cannot be read')
 }
 
-// The rows of a chat with those from before the compaction its transcript begins at in
-// front, through as many transcripts as it takes: { rows, hasGap }. Never rejects: what
-// is not found is said in a toast and, with hasGap, in the handoff.
+// The rows of a chat with those from before the cut its transcript begins with in front,
+// through as many transcripts as it takes: { rows, hasGap }. Never rejects: what is not found
+// is said in a toast and, with hasGap, in the handoff.
 const EARLIER_MAX = 60e3
 async function withEarlier($, own) {
   let rows = own.rows
@@ -646,33 +650,35 @@ async function withEarlier($, own) {
     const read = new Map([[own.file, own]])
     const until = own.cut && (await $.clock.now()) + EARLIER_MAX
     for (let t = own; t.cut; ) {
-      const { uuid } = t.cut
-      t.marks.clear() // taken: no source again, or two that name each other never end
+      const { cut } = t
+      t.isTaken = true // no source again, or two that name each other never end
       t = await sourceOf($, t, read, until)
-      rows = [...t.rows.slice(0, t.marks.get(uuid)), ...rows]
+      rows = [...rowsBefore(cut, t), ...rows]
     }
     return { rows, hasGap: false }
   } catch (err) {
-    $.ui.toast(`Could not find your messages from before a compaction of this chat: ${errText(err)}. The handoff has the later ones and says so.`, { timeoutMs: 15000 })
+    $.ui.toast(`The handoff lacks your older messages: ${errText(err)}.`, { timeoutMs: 15000 })
     return { rows, hasGap: true }
   }
 }
 
 // The user's messages for the handoff as userRows() gives them, the handoff this
-// chat started from included: { rows, hasGap }, see withEarlier(). Never rejects:
-// without the transcript file it is what $.session.messages() has, and a toast says
-// what that lacks.
+// chat started from included: { rows, hasGap, isCut }, see withEarlier(). isCut: the chat goes on from another one, see newTranscript().
+// Never rejects: without the transcript file it is what $.session.messages() has, and a
+// toast says what that lacks.
 async function userMessages($, messages) {
+  const own = newTranscript()
+  let found = { rows: [], hasGap: false }
   try {
-    const own = newTranscript()
     const file = await eachTranscriptPart($, (text) => readInto(own, text))
     own.file = file.replace(/\\/g, '/')
-    if (file) return await withEarlier($, own)
-    if (messages.length) throw new Error('its transcript file was not found')
+    if (file) found = await withEarlier($, own)
+    else if (messages.length) throw new Error('its transcript file was not found')
   } catch (err) {
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
+    found = { rows: messageRows(messages), hasGap: false }
   }
-  return { rows: messageRows(messages), hasGap: false }
+  return { ...found, isCut: !!own.cut }
 }
 
 // Step 2: the files the conversation used that are still files on disk,
@@ -741,13 +747,11 @@ async function prWithState($, ref) {
   }
 }
 
-// No word of the user's but a skill's name, no tool call, no handoff it started from: what such a chat
+// No word of the user's but a skill's name, no tool call, no handoff or other chat it started from: what such a chat
 // writes says nothing, and as the newest it would hide one that was not delivered (a
 // crash in the middle of a clear)
-async function isEmptyChat(messages, rowsP) {
-  if (messages.some((m) => m && m.toolUses && m.toolUses.length)) return false
-  const { rows, hasGap } = await rowsP
-  return !hasGap && !rows.some((r) => handoffIn(r.text).handoff) && ownWords(rows).every(isSkillName)
+function isEmptyChat({ messages, rows, isCut }) {
+  return !isCut && !messages.some((m) => m && m.toolUses && m.toolUses.length) && !rows.some((r) => handoffIn(r.text).handoff) && ownWords(rows).every(isSkillName)
 }
 
 // Runs the six steps now, or once the running turn ends. after: see P.after.
@@ -781,10 +785,12 @@ async function runPipeline($, after = 'ask') {
     now = await $.clock.now()
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
-    const read = await runStep($, 0, () => readMessages($), (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
-    const messages = read.messages
-    const rowsP = userMessages($, messages)
-    if ((await isEmptyChat(messages, rowsP)) && !(await loadLatestHandoff($))) {
+    const read = await runStep($, 0, async () => {
+      const r = await readMessages($)
+      return { ...r, ...(await userMessages($, r.messages)) }
+    }, (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
+    const { messages, rows, hasGap } = read
+    if (isEmptyChat(read) && !(await loadLatestHandoff($))) {
       wasTyped = false // that handoff lacks nothing of such a chat
       throw new Error(`this chat has nothing of its own to hand off, and this folder's last handoff was not sent yet: /${names.handoff} continue sends it`)
     }
@@ -797,7 +803,6 @@ async function runPipeline($, after = 'ask') {
     const agents = await runStep($, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
-    const { rows, hasGap } = await rowsP
     const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: ownWords(rows), openItems: openItems(rows), files, facts }
     const name = await handoffName($)
     const reply = await runStep($, WRITE_STEP, async () => {

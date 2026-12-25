@@ -61,8 +61,9 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // opts: working (a turn runs), fork (prompt -> result or promise), messages
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
-// (reading a part of a file fails: true, or the one path that does), onRead (called with
-// the path of each part read), box (the prompt box: true for an empty one that
+// (reading a part of a file fails: true, or the one path that does), onRead (awaited with
+// the path of each part read), onList (awaited before a folder is listed, with fire and its
+// path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home
@@ -86,7 +87,7 @@ async function boot(cwd, id, opts = {}) {
   const msgs = opts.messages === undefined ? MESSAGES : opts.messages
   const $ = {
     clock: {
-      now: async () => T,
+      now: async () => (T += opts.tick || 0),
       after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
       every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel() {} }),
     },
@@ -97,7 +98,7 @@ async function boot(cwd, id, opts = {}) {
         if (!files.has(p)) throw new Error('ENOENT ' + p)
         if (!o) return files.get(p)
         reads.push({ path: p, ...o })
-        if (opts.onRead) opts.onRead(p)
+        if (opts.onRead) await opts.onRead(p)
         if (opts.readFail === true || opts.readFail === p) throw new Error('EIO ' + p)
         return Buffer.from(files.get(p)).subarray(o.offset || 0, (o.offset || 0) + (o.length ?? Infinity)).toString()
       },
@@ -111,7 +112,7 @@ async function boot(cwd, id, opts = {}) {
         throw new Error('ENOENT ' + p)
       },
       list: async (dir) => {
-        if (opts.onList) await opts.onList(fire)
+        if (opts.onList) await opts.onList(fire, dir)
         const below = [...files.keys()].filter((k) => k.startsWith(dir + '/')).map((k) => k.slice(dir.length + 1))
         return [
           ...below.filter((n) => !n.includes('/')).map((name) => ({ name, kind: 'file', size: 1, mtimeMs: mtimes.get(`${dir}/${name}`) || T, isLink: false })),
@@ -1350,14 +1351,16 @@ async function handOffAmong(id, transcripts, opts = {}) {
   assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
   return { s, saved, words: wordsIn(saved).words, toasts: log.filter((l) => l.startsWith('toast:')), read: [...new Set(s.reads.map((r) => r.path))] }
 }
-const GAP = /^Copied by Cache Keeper [^\n]* The messages from before a compaction of the last chat are missing[^\n]*$/m
+const GAP = /^Copied by Cache Keeper [^\n]* quote Claude\. Messages of the user's may be missing here: a transcript that holds them could not be found or read\. [^\n]*ask the user\.$/m
 const isWhole = ({ saved, toasts }) => {
   assert.deepEqual(toasts, [])
   assert.doesNotMatch(saved, GAP)
 }
-const hasGap = ({ saved, toasts }, why = 'the transcript that holds them was not found') => {
-  assert.deepEqual(toasts, [`toast:Could not find your messages from before a compaction of this chat: ${why}. The handoff has the later ones and says so.`])
+// why: the reason the toast gives, null for no toast
+const hasGap = ({ saved, toasts }, why = 'the transcript with them was not found or cannot be read') => {
+  assert.deepEqual(toasts, why === null ? [] : [`toast:The handoff lacks your older messages: ${why}.`])
   assert.match(saved, GAP)
+  assert.equal(saved.split("Messages of the user's may be missing here").length, 2, 'said once')
 }
 
 await check("a chat that goes on in a new transcript after a compaction keeps the words from before it, the pasted handoff's first", async () => {
@@ -1531,10 +1534,13 @@ await check('a source that cannot be read, and a search that takes too long: sai
 await check('transcripts that name each other as their source end the search', async () => {
   const [one, two] = [compaction('cut-12a'), compaction('cut-12b')]
   const [id, src] = ['fork0012-0', 'fork0012-src']
+  const from = T
+  // The clock goes on, so that a search without an end is a failed test and not a hang
   const r = await handOffAmong(id, {
     [inFolder(id)]: [...header(id, ['fork', id], ['fork', src]), ...one, typed('after it'), ...two],
     [inFolder(src)]: [...header(src, ['fork', src], ['fork', id]), ...two, typed('before the cut'), ...one],
-  })
+  }, { tick: 500 })
+  T = from
   assert.deepEqual(r.words, ['before the cut', 'after it'])
   hasGap(r)
   assert.deepEqual(r.read, [inFolder(id), inFolder(src)])
@@ -1551,6 +1557,180 @@ await check('a chat without a compaction and one compacted in its own transcript
     isWhole(r)
     assert.deepEqual(r.read, [inFolder(id)])
   }
+})
+
+await check('what Claude Code put in front of a compaction is no start of a chat, an answer of Claude is one', async () => {
+  const cut = compaction('cut-15')
+  const [id, mid, src] = ['fork0015-0', 'fork0015-mid', 'fork0015-src']
+  const put = [typed('a caveat', { isMeta: true }), typed('a subagent', { isSidechain: true })]
+  const r = await handOffAmong(id, {
+    [inFolder(src)]: ['null', ...header(src), typed('before the cut'), ...cut],
+    [inFolder(mid)]: [...header(mid), ...put, ...cut, typed('the middle chat only')],
+    [inFolder(id)]: ['null', ...header(id, ['fork', src], ['fork', mid]), ...put, ...cut, typed('after it')],
+  })
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+  // The user's first message was sent while Claude worked
+  const answered = await handOffAmong('fork0016-0', {
+    [inFolder('fork0016-0')]: [...header('fork0016-0', ['fork', src]), row({ type: 'assistant', message: { role: 'assistant', content: 'hi' } }), queued('one'), ...cut, typed('two')],
+    [inFolder(src)]: [typed('before the cut'), ...cut],
+  })
+  assert.deepEqual(answered.words, ['one', 'two'])
+  isWhole(answered)
+  assert.deepEqual(answered.read, [inFolder('fork0016-0')])
+})
+
+await check('a compaction without an id is looked for nowhere: said the same way', async () => {
+  const cut = compaction(undefined)
+  const [id, src] = ['fork0017-0', 'fork0017-src']
+  const r = await handOffAmong(id, { [inFolder(src)]: [typed('another chat'), ...cut], [inFolder(id)]: [...header(id, ['fork', src]), ...cut, typed('after it')] })
+  assert.deepEqual(r.words, ['after it'])
+  hasGap(r, 'the compaction they were before has no id')
+  assert.deepEqual(r.read, [inFolder(id)])
+})
+
+await check('a session named twice is looked for once, and a source is read no further than the compaction', async () => {
+  const cut = compaction('cut-18')
+  const [id, src] = ['fork0018-0', 'fork0018-src']
+  const looked = []
+  const long = JSON.stringify({ type: 'data-flow-records', v: 1, records: 'x'.repeat(5 * 1024 * 1024) })
+  const r = await handOffAmong(id, {
+    [inFolder(src)]: [typed('before the cut'), ...cut, long, typed('the first chat goes on')],
+    [inFolder(id)]: [...header(id, ['compact', src], ['fork', src], ['compact', 'fork0018-gone'], ['fork', 'fork0018-gone']), ...cut, derived(id, ['fork', 'fork0018-gone']), typed('after it')],
+  }, { onList: (_fire, dir) => void (dir === PROJECTS && looked.push(dir)) })
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+  assert.equal(looked.length, 2)
+  assert.deepEqual(r.s.reads.filter((x) => x.path === inFolder(src)).map((x) => x.offset), [0])
+})
+
+await check('a project folder that cannot be listed: said the same way', async () => {
+  const id = 'fork0019-0'
+  const r = await handOffAmong(id, { [inFolder(id)]: [...header(id), ...compaction('cut-19'), typed('after it')] }, { onList: (_fire, dir) => { if (dir.endsWith('/-w-fork')) throw new Error('EPERM') } })
+  assert.deepEqual(r.words, ['after it'])
+  hasGap(r, 'EPERM')
+})
+
+await check('while older messages are looked for, the card shows the first step at work, and its seconds', async () => {
+  const cut = compaction('cut-20')
+  const [id, src] = ['fork0020-0', 'fork0020-src']
+  const [from, ticks] = [T, []]
+  let found
+  files.set(inFolder(src), [typed('before the cut'), ...cut].join('\n'))
+  files.set(inFolder(id), [...header(id, ['fork', src]), ...cut, typed('after it')].join('\n'))
+  const s = await boot('/w/fork', id, { ticks, onRead: (p) => p === inFolder(src) && new Promise((r) => (found = r)) })
+  await s.run('handoff', 'keep')
+  T += 7000
+  ticks.forEach((f) => f())
+  await settle()
+  const step = texts(subtree(await s.render(), 'ck-ho-step-0'))
+  assert.ok(step.includes('Reading the conversation') && step.includes('7 s'), step)
+  found()
+  await settle()
+  T = from
+  for (const p of [inFolder(src), inFolder(id)]) files.delete(p)
+  assert.ok(texts(await s.render()).includes('Handoff ready'))
+})
+
+// ======================= a chat that goes on in a new transcript with an accepted plan =======================
+
+// The first prompt of a chat whose plan was accepted with "clear context": it names the
+// transcript of the chat before by its path. The time is the one of the press.
+const planned = (old, plan = '# A plan\n\n- [ ] build it', extra = {}) => row({
+  type: 'user', message: { role: 'user', content: `Implement the following plan:\n\n${plan}\n\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: C:\\Users\\u\\.claude\\projects\\-W-Fork\\${old}.jsonl` },
+  origin: { kind: 'auto-continuation' }, planContent: plan, ...extra,
+})
+// What the chat before gets after that prompt
+const left = () => [result({ is_error: true, content: "The user doesn't want to proceed with this tool use. The tool use was rejected." }), interrupted(), typed('the first chat goes on')]
+
+await check("a plan accepted with \"clear context\": the words of the chat before it come first, those typed there later do not", async () => {
+  const [id, src] = ['plan0001-0', 'plan0001-src']
+  const before = [...header(src), typed(pasted(startedAt(sentOpen(['- User asked: a dark theme'], ['the goal']), 'x'))), typed('make a plan'), queued('sent meanwhile')]
+  for (const named of [[], [['clear', src]]]) {
+    const plan = planned(src, `# A plan\n\nread the full transcript at: C:\\x\\plan0001-any.jsonl\n\n- [ ] build it`)
+    const r = await handOffAmong(id, {
+      // In another project folder than the path says, beside a transcript of another chat
+      [inFolder(src, '-w-other')]: [...before, ...left()],
+      [inFolder('plan0001-any')]: [typed('another chat')],
+      [inFolder(id)]: [...header(id, ...named), plan, typed('go on')],
+    })
+    assert.deepEqual(r.words, ['the goal', 'make a plan', 'sent meanwhile', 'go on'])
+    isWhole(r)
+    assert.deepEqual(r.read, [inFolder(id), inFolder(src, '-w-other')])
+    assert.equal(earlierItems(r.s.prompts[0]), '1. User asked: a dark theme')
+    for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
+  }
+})
+
+await check('nothing comes over where the user wanted a fresh start: after /clear, a plan typed by the user, and a prompt of that kind further down or without a transcript', async () => {
+  const src = 'plan0002-src'
+  const old = [typed('of the old chat'), ...left()]
+  const cleared = typed('<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>', { origin: undefined })
+  let n = 2
+  for (const [rows, words] of [
+    [[typed('<local-command-caveat>x</local-command-caveat>', { isMeta: true }), cleared, typed('fresh')], ['fresh']],
+    [[cleared, planned(src), typed('fresh')], ['fresh']],
+    [[planned(src, undefined, { isMeta: true }), typed('fresh')], ['fresh']],
+    [[planned(src, undefined, { origin: { kind: 'plugin', name: 'other' } }), typed('fresh')], ['fresh']],
+    [[planned(src).replace('read the full transcript at', 'read'), typed('fresh')], ['fresh']],
+  ]) {
+    const id = `plan00${10 + n++}-0`
+    const r = await handOffAmong(id, { [inFolder(src)]: old, [inFolder(id)]: [...header(id, ['clear', src]), ...rows] })
+    assert.deepEqual(r.words, words)
+    isWhole(r)
+    assert.deepEqual(r.read, [inFolder(id)])
+  }
+})
+
+await check('a plan, a compaction in a new transcript and a plan again: the words of all of them, oldest first', async () => {
+  const [id, three, two, one] = ['plan0003-0', 'plan0003-3', 'plan0003-2', 'plan0003-1']
+  const first = [...header(one), typed('first')]
+  const second = [...header(two, ['clear', one]), planned(one), typed('second')]
+  first.push(...left())
+  const cut = compaction('cut-21')
+  const third = [...header(three, ['compact', two], ['fork', two]), ...cut, typed('third')]
+  second.push(...cut, typed('the second goes on'))
+  const own = [...header(id, ['clear', three]), planned(three), typed('fourth')]
+  const r = await handOffAmong(id, { [inFolder(one)]: first, [inFolder(two)]: second, [inFolder(three)]: [...third, ...left()], [inFolder(id)]: own })
+  assert.deepEqual(r.words, ['first', 'second', 'third', 'fourth'])
+  isWhole(r)
+  assert.deepEqual(r.read, [id, three, two, one].map((n) => inFolder(n)))
+})
+
+await check('the chat before an accepted plan is gone, cannot be read to its end or holds nothing from before it: said the same way', async () => {
+  const [id, src] = ['plan0004-0', 'plan0004-src']
+  const long = JSON.stringify({ type: 'data-flow-records', v: 1, records: 'x'.repeat(5 * 1024 * 1024) })
+  const old = [typed('of the old chat'), long, typed('and more')]
+  const own = [...header(id), planned(src), typed('go on')]
+  let parts = 0
+  for (const [rows, opts] of [[null, {}], [old, { onRead: (p) => { if (p === inFolder(src) && parts++) throw new Error('EIO') } }], [left(), {}]]) {
+    const r = await handOffAmong(id, { ...(rows && { [inFolder(src)]: rows }), [inFolder(id)]: own }, opts)
+    assert.deepEqual(r.words, ['go on'])
+    hasGap(r)
+    files.delete(handoffs().find((k) => k.includes('plan0004')))
+  }
+  assert.equal(parts, 2)
+})
+
+await check('chats whose plans name each other, or themselves, end the search', async () => {
+  const [id, src] = ['plan0005-0', 'plan0005-src']
+  const from = T
+  const later = planned(id)
+  const r = await handOffAmong(id, { [inFolder(src)]: [later, typed('before the plan')], [inFolder(id)]: [planned(src), typed('go on')] }, { tick: 500 })
+  T = from
+  assert.deepEqual(r.words, ['before the plan', 'go on'])
+  hasGap(r)
+  const itself = await handOffAmong('plan0006-0', { [inFolder('plan0006-0')]: [planned('plan0006-0'), typed('go on')] }, { tick: 500 })
+  T = from
+  assert.deepEqual(itself.words, ['go on'])
+  hasGap(itself)
+})
+
+await check('a chat that only got an accepted plan is not taken for an empty one', async () => {
+  const other = await boot('/w/fork', 'planwait-any')
+  await other.run('handoff', 'keep')
+  const r = await handOffAmong('plan0007-0', { [inFolder('plan0007-src')]: [typed('/draw'), ...left()], [inFolder('plan0007-0')]: [planned('plan0007-src')] }, { messages: [{ role: 'user', text: 'Implement the following plan:\n\nx', toolUses: [] }] })
+  assert.ok(r.saved, 'a handoff is written')
 })
 
 // ======================= the pipeline =======================

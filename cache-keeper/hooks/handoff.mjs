@@ -382,8 +382,9 @@ const WORDS_HEADING = "## The user's own words"
 const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
 const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
 const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
-// Behind the note, in its line: hasWords() takes no other shape
-const GAP_NOTE = ' The messages from before a compaction of the last chat are missing: they could not be found. Where a wish or a rule may be among them, ask the user.'
+// Behind the note, in its line: hasWords() takes no other shape. Every later handoff says it
+// again, so it names no chat
+const GAP_NOTE = " Messages of the user's may be missing here: a transcript that holds them could not be found or read. Where a wish or a rule may be among them, ask the user."
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
@@ -516,11 +517,18 @@ export function userRows(jsonl) {
 }
 
 // A transcript as readInto() fills it: the rows of userRows(), `marks` how many of them stand
-// before each compaction in it (by the uuid of its boundary row), `cut` the compaction it
-// begins at: { uuid, at }, and `ids` the sessions it may have come from. When a chat goes on
-// in a new transcript after a compaction, Claude Code copies only the rows from the boundary
-// on, so what the user said before it is in another transcript that has the same boundary.
-export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false })
+// before each compaction in it (by the uuid of its boundary row), `ids` the sessions it may
+// have come from, and `cut` where it goes on from another one, when it does:
+// - { uuid, at } at a compaction: Claude Code copied only the rows from the boundary on, and
+//   the transcript that has the same boundary holds what the user said before it;
+// - { id, at } with a plan the user accepted with "clear context": its prompt names the
+//   transcript of session `id`, which holds what the user said up to then.
+export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false, isRead: false, isTaken: false })
+
+// The session whose accepted plan a prompt carries, undefined for any other prompt. The plan
+// stands before the path and may quote another one
+const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
+const planFrom = (row) => (row.type === 'user' && row.origin && row.origin.kind === 'auto-continuation' ? [...contentText(row.message && row.message.content).matchAll(PLAN_FROM)].at(-1)?.[1] : undefined)
 
 // Whole lines of a transcript, the next ones each time
 export function readInto(t, jsonl) {
@@ -544,14 +552,26 @@ export function readInto(t, jsonl) {
     } else if (row.type === 'system' && row.subtype === 'compact_boundary') {
       if (!t.hasBegun) t.cut = { uuid: row.uuid, at: row.timestamp }
       // Claude Code may repeat a boundary further down, also the one a transcript begins at
-      else if (!t.marks.has(row.uuid) && !(t.cut && t.cut.uuid === row.uuid)) {
+      else if (row.uuid && !t.marks.has(row.uuid) && !(t.cut && t.cut.uuid === row.uuid)) {
         takeRows(i)
         t.marks.set(row.uuid, t.rows.length)
       }
       t.hasBegun = true
-    } else if ((row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary) t.hasBegun = true
+    } else if ((row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary && !row.isMeta && !row.isSidechain) {
+      const id = t.hasBegun ? undefined : planFrom(row)
+      if (id) t.cut = { id, at: row.timestamp }
+      t.hasBegun = true
+    }
   })
   takeRows(lines.length)
+}
+
+// The rows of `t` from before a cut, null when `t` is not the transcript that holds them. By a
+// session's id only its file is known, not that it is whole: one with nothing in it is none
+export function rowsBefore(cut, t) {
+  if (cut.uuid) return t.marks.has(cut.uuid) ? t.rows.slice(0, t.marks.get(cut.uuid)) : null
+  const rows = t.isRead && t.file.endsWith(`/${cut.id}.jsonl`) ? t.rows.filter((r) => !(r.at > cut.at)) : []
+  return rows.length ? rows : null
 }
 
 // The messages a handoff's own section holds, as they were, and what follows the
@@ -718,14 +738,14 @@ const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
 // A handoff with messages the user sent after it was written: whole, as the section's
 // last rows, so that the next handoff takes each over as it does the rest
 export function addWords(handoff, words) {
-  // A section without words has its note alone (hasGap)
+  // A section without words has its note alone (GAP_NOTE)
   const lead = wordsIn(handoff).words.length ? '\n' : handoff.includes(`\n${WORDS_HEADING}\n`) ? '\n\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
   return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
 }
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
-// hasGap: messages are missing that could not be found, which its note says.
+// hasGap: messages may be missing, which its note says.
 export function wordsSection(all, hasGap = false, note = WORDS_NOTE) {
   if (!all.length && !hasGap) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
