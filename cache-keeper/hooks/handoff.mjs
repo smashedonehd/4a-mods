@@ -529,7 +529,7 @@ export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(),
 // The session whose accepted plan a prompt carries, undefined for any other prompt. The plan
 // stands before the path and may quote another one
 const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
-const planFrom = (row) => (row.type === 'user' && row.origin && row.origin.kind === 'auto-continuation' ? [...contentText(row.message && row.message.content).matchAll(PLAN_FROM)].at(-1)?.[1] : undefined)
+const planFrom = (row) => (row.origin && row.origin.kind === 'auto-continuation' ? [...contentText(row.message && row.message.content).matchAll(PLAN_FROM)].at(-1)?.[1] : undefined)
 
 // Whole lines of a transcript, the next ones each time
 export function readInto(t, jsonl) {
@@ -558,8 +558,8 @@ export function readInto(t, jsonl) {
         t.marks.set(row.uuid, t.rows.length)
       }
       t.hasBegun = true
-    } else if ((row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary && !row.isMeta && !row.isSidechain) {
-      const id = t.hasBegun ? undefined : planFrom(row)
+    } else if (!t.hasBegun && (row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary && !row.isMeta && !row.isSidechain) {
+      const id = planFrom(row)
       if (id) t.cut = { id, at: row.timestamp }
       t.hasBegun = true
     }

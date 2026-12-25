@@ -1670,7 +1670,8 @@ await check('nothing comes over where the user wanted a fresh start: after /clea
   let n = 2
   for (const [rows, words] of [
     [[typed('<local-command-caveat>x</local-command-caveat>', { isMeta: true }), cleared, typed('fresh')], ['fresh']],
-    [[cleared, planned(src), typed('fresh')], ['fresh']],
+    // Its line is read again where it holds the name of a compaction's row
+    [[cleared, planned(src, undefined, { x: 'compact_boundary' }), typed('fresh')], ['fresh']],
     [[planned(src, undefined, { isMeta: true }), typed('fresh')], ['fresh']],
     [[planned(src, undefined, { origin: { kind: 'plugin', name: 'other' } }), typed('fresh')], ['fresh']],
     [[planned(src).replace('read the full transcript at', 'read'), typed('fresh')], ['fresh']],
@@ -1689,13 +1690,32 @@ await check('a plan, a compaction in a new transcript and a plan again: the word
   const second = [...header(two, ['clear', one]), planned(one), typed('second')]
   first.push(...left())
   const cut = compaction('cut-21')
-  const third = [...header(three, ['compact', two], ['fork', two]), ...cut, typed('third')]
+  const third = [...cut, typed('third')]
   second.push(...cut, typed('the second goes on'))
   const own = [...header(id, ['clear', three]), planned(three), typed('fourth')]
-  const r = await handOffAmong(id, { [inFolder(one)]: first, [inFolder(two)]: second, [inFolder(three)]: [...third, ...left()], [inFolder(id)]: own })
-  assert.deepEqual(r.words, ['first', 'second', 'third', 'fourth'])
+  third.push(...left())
+  for (const named of [[['compact', two], ['fork', two]], []]) {
+    // Not named, the second one is looked for in the folder, where this one is met first
+    mtimes.set(inFolder('plan0003-any'), T - 1)
+    const r = await handOffAmong(id, {
+      [inFolder('plan0003-any')]: [JSON.stringify({ ...JSON.parse(first.at(-1)), timestamp: '2026-11-10T07:00:00.000Z' })],
+      [inFolder(one)]: first, [inFolder(two)]: second, [inFolder(three)]: [...header(three, ...named), ...third], [inFolder(id)]: own,
+    })
+    assert.deepEqual(r.words, ['first', 'second', 'third', 'fourth'])
+    isWhole(r)
+    if (named.length) assert.deepEqual(r.read, [id, three, two, one].map((n) => inFolder(n)))
+    else assert.ok(r.read.includes(inFolder('plan0003-any')))
+    for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
+  }
+})
+
+await check('the chat before an accepted plan was compacted in its own transcript: all its words, also behind a compaction without an id', async () => {
+  const [id, src] = ['plan0008-0', 'plan0008-src']
+  const long = JSON.stringify({ type: 'data-flow-records', v: 1, records: 'x'.repeat(5 * 1024 * 1024) })
+  const old = [typed('one'), ...compaction('cut-22'), typed('two'), ...compaction(undefined), long, typed('three')]
+  const r = await handOffAmong(id, { [inFolder(src)]: old, [inFolder(id)]: [planned(src), typed('go on')] })
+  assert.deepEqual(r.words, ['one', 'two', 'three', 'go on'])
   isWhole(r)
-  assert.deepEqual(r.read, [id, three, two, one].map((n) => inFolder(n)))
 })
 
 await check('the chat before an accepted plan is gone, cannot be read to its end or holds nothing from before it: said the same way', async () => {
@@ -1705,9 +1725,10 @@ await check('the chat before an accepted plan is gone, cannot be read to its end
   const own = [...header(id), planned(src), typed('go on')]
   let parts = 0
   for (const [rows, opts] of [[null, {}], [old, { onRead: (p) => { if (p === inFolder(src) && parts++) throw new Error('EIO') } }], [left(), {}]]) {
-    const r = await handOffAmong(id, { ...(rows && { [inFolder(src)]: rows }), [inFolder(id)]: own }, opts)
+    const r = await handOffAmong(id, { ...(rows && { [inFolder(src)]: rows }), [inFolder(id)]: own, [inFolder('plan0004-any')]: [typed('another chat'), ...left()] }, opts)
     assert.deepEqual(r.words, ['go on'])
     hasGap(r)
+    assert.ok(!r.read.includes(inFolder('plan0004-any')), 'the session is known, so no folder is searched')
     files.delete(handoffs().find((k) => k.includes('plan0004')))
   }
   assert.equal(parts, 2)
@@ -1778,7 +1799,7 @@ await check('a section that holds the note alone: what is typed behind it, in fr
   const sent = `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n\n${wordsSection([], true)}`
   assert.deepEqual(wordsOf(typed(sent, byKeeper), typed('go on')), ['go on'])
   assert.deepEqual(wordsOf(typed(sent + '\n\nstart with the tests\n- a list\n\nand soon')), ['start with the tests\n- a list\n\nand soon'])
-  assert.deepEqual(wordsOf(typed(sent + '\nright below it')), ['right below it'])
+  for (const t of ['\nright below it', '\n\n  right below it']) assert.deepEqual(wordsOf(typed(sent + t)), ['right below it'])
   // They look like messages added to it: none is lost
   assert.deepEqual(wordsOf(typed(sent + '\n\n- first the menu\n- then the page')), ['first the menu', 'then the page'])
   assert.deepEqual(wordsOf(typed(addWords(sent, ['sent late', 'and\n\nthis']) + '\n\nlast', byKeeper)), ['sent late', 'and\n\nthis', 'last'])

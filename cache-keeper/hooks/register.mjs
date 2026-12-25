@@ -603,12 +603,10 @@ async function transcriptsOf($, id) {
   return found.sort((a, b) => b.at - a.at)
 }
 
-// The transcripts that may hold what came before the cut of `t` (see newTranscript): those
-// read already, those of the sessions it names, the last one first, then for a compaction the
-// ones of its folder written since, the soonest first (older versions name none, a resumed
-// chat may name itself)
-async function* earlierFiles($, t, read) {
-  yield* read.keys()
+// The transcripts that may hold what came before the cut of `t` (see newTranscript): those of
+// the sessions it names, the last one first, then for a compaction the ones of its folder
+// written since, the soonest first (older versions name none, a resumed chat may name itself)
+async function* earlierFiles($, t) {
   const { id, at } = t.cut
   for (const from of new Set(id ? [id] : [...t.ids].reverse())) yield* (await transcriptsOf($, from)).map((f) => f.file)
   if (id) return
@@ -623,7 +621,7 @@ async function* earlierFiles($, t, read) {
 async function sourceOf($, t, read, until) {
   const { cut } = t
   if (!cut.uuid && !cut.id) throw new Error('the compaction they were before has no id')
-  for await (const file of earlierFiles($, t, read)) {
+  for await (const file of earlierFiles($, t)) {
     if ((await $.clock.now()) > until) throw new Error(`the search took over ${EARLIER_MAX / 1000} seconds`)
     const other = read.get(file) || newTranscript(file)
     if (!read.has(file)) {
