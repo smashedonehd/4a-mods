@@ -1899,6 +1899,7 @@ function myHeartbeat() {
     lastActivity: S.lastActivity,
     keepWarm: S.keepWarm,
     keepWarmUntil: S.keepWarmUntil,
+    keepWarmHours: S.keepWarmHours,
     pings: S.pings,
     pingUsd: S.pingUsd,
     costUsd: S.costUsd,
@@ -1952,6 +1953,16 @@ async function heartbeat($, force) {
     // agent list unavailable: keep the last count
   }
   await $.store.set('hb:' + S.id, myHeartbeat())
+}
+
+// A reload (a changed setting is one) starts S over: a running keep-warm goes on
+// from this chat's last heartbeat, with what its next ping is timed by. Not over a
+// cache gone cold meanwhile (a restart after a crash): the ping would rewrite it all
+async function restoreKeepWarm($) {
+  const was = await $.store.get('hb:' + S.id)
+  if (!was || !was.keepWarm || !(was.keepWarmUntil > now) || cacheState({ ...was, keepWarm: false }).kind === 'cold') return
+  for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'pings', 'pingUsd', 'lastActivity']) S[k] = was[k] || S[k]
+  if (was.ttlMin && was.ttlMin !== ttlMin()) Object.assign(S, { ttlMin: was.ttlMin, ttlSource: 'measured' })
 }
 
 async function readFleet($) {
@@ -2159,6 +2170,7 @@ export function register(on, options) {
     names.board = (await registerCommand($, 'board', 'Every local Claude Code session: state, context, cache, cost', '', true)) || names.board
     names.handoff = (await registerCommand($, 'handoff', 'Write a session handoff, then clear this chat and continue with it (/handoff keep: keep the chat, /handoff continue)', '[continue|keep]')) || names.handoff
     $.clock.every(HEARTBEAT_EVERY, () => tick($).catch(() => {}))
+    await restoreKeepWarm($)
     await heartbeat($, true)
     // Old handoffs go once the session is up, off its start
     $.clock.after(15000, () => void pruneHandoffs($))

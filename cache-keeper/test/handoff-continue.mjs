@@ -63,8 +63,8 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
 // (reading a part of a file fails), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), select (desktop surface), proc
-// ($.process), timers (collects $.clock.after), options (userConfig),
-// configDeny, home
+// ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
+// (userConfig), configDeny, home
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   const { register } = await import(`../hooks/register.mjs?boot=${++instance}`)
@@ -87,7 +87,7 @@ async function boot(cwd, id, opts = {}) {
     clock: {
       now: async () => T,
       after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
-      every: () => ({ cancel() {} }),
+      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel() {} }),
     },
     fs: {
       exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(p + '/')),
@@ -2696,6 +2696,66 @@ await check('auto handoff: /cache handoff auto on|off, the offer card\'s toggle,
   assert.match(r.text, /Handoff offer: at 400k/, 'the threshold still parses')
   store.set('settings', { ...OFF })
   await s.run('cache', 'handoff 300k')
+})
+
+// ======================= keep warm across a reload =======================
+
+const PING = { isAnswered: true, text: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: 90000 } }
+
+await check('a reload keeps keep warm on, with its hours, time, pings and cost, and the next ping still goes out', async () => {
+  const s = await boot('/w/kw1', 'kw000001-0', {})
+  await s.step()
+  await s.run('keepwarm', '3')
+  const before = store.get('hb:kw000001-0')
+  store.set('hb:kw000001-0', { ...before, pings: 2, pingUsd: 0.5 })
+  T += 10 * 60e3
+  const ticks = []
+  const s2 = await boot('/w/kw1', 'kw000001-0', { ticks, fork: async () => PING })
+  const kept = store.get('hb:kw000001-0')
+  for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'lastActivity']) assert.equal(kept[k], before[k], k)
+  assert.deepEqual([kept.keepWarm, kept.keepWarmHours, kept.pings, kept.pingUsd], [true, 3, 2, 0.5])
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 0, 'not due yet: the last activity is kept too')
+  T += 45 * 60e3
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 1, 'the ping went out')
+  assert.match(s2.prompts[0], /keep-alive ping/)
+  assert.equal(store.get('hb:kw000001-0').pings, 3)
+})
+
+await check('a reload restores no keep warm that ended, was turned off, whose cache is cold, or belongs to the chat before a /clear', async () => {
+  const on = async (id, hours = '1') => {
+    const s = await boot('/w/kw2', id, {})
+    await s.step()
+    await s.run('keepwarm', hours)
+    return s
+  }
+  await on('kw000002-0')
+  T += 61 * 60e3
+  await boot('/w/kw2', 'kw000002-0', {})
+  assert.equal(store.get('hb:kw000002-0').keepWarm, false, 'its time is over')
+  await on('kw000007-0', '4')
+  T += 2 * HOUR
+  await boot('/w/kw2', 'kw000007-0', {})
+  assert.equal(store.get('hb:kw000007-0').keepWarm, false, 'the cache is cold: a ping would rewrite it')
+  await (await on('kw000003-0')).run('keepwarm', 'off')
+  await boot('/w/kw2', 'kw000003-0', {})
+  assert.equal(store.get('hb:kw000003-0').keepWarm, false, 'turned off')
+  await (await on('kw000004-0')).clearChat('kw000005-0')
+  await boot('/w/kw2', 'kw000005-0', {})
+  assert.equal(store.get('hb:kw000005-0').keepWarm, false, 'another chat')
+})
+
+await check('a reload on the 5-minute cache pings in time for it', async () => {
+  const s = await boot('/w/kw3', 'kw000006-0', {})
+  await s.step()
+  await s.run('keepwarm', '1')
+  store.set('hb:kw000006-0', { ...store.get('hb:kw000006-0'), ttlMin: 5 }) // as measured before the reload
+  const ticks = []
+  const s2 = await boot('/w/kw3', 'kw000006-0', { ticks, fork: async () => PING })
+  T += 4 * 60e3
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 1)
 })
 
 // ======================= the band, live git, pruning =======================
