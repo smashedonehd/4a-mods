@@ -198,7 +198,7 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const kind = due(f, checks) === 'simplify' ? 'simplify' : 'review'
   return (
     `PR #${pr} was not merged. The merge is denied until that is done.\n` +
-    `If you know that the check ran, it was not recorded: the mod was reloaded meanwhile, it ran in a workflow, its prompt did not name the branch${kind === 'review' ? ', or it gave no clear verdict' : ''}. ` +
+    `If you know that the check ran, it was not recorded: the mod was reloaded meanwhile, it ran in a workflow, ${kind === 'review' ? 'it gave no clear verdict, ' : ''}or its prompt did not name the branch. ` +
     `A new agent (${known(kind)}) that goes over it once more${kind === 'review' ? ' and ends with READY or NOT READY' : ''} is recorded.\n` +
     `Only the person can let it be merged as it is, by typing \`/next-step skip ${f.branch}\`. Never ask for that only to save time.`
   )
