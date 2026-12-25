@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, openItems, ownWords, messageRows, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, openItems, ownWords, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -181,8 +181,9 @@ function landed($, result) {
 }
 
 // Prompts that came while the chat was about to clear: a turn they started in
-// this chat would keep /clear from running. They go on after the handoff. Kept
-// in $.state too: the host already dropped them, and a reload must not lose them.
+// this chat would keep /clear from running. The user's go on with the handoff, the
+// others after it. Kept in $.state too: the host already dropped them, and a reload
+// must not lose them.
 const held = []
 const HELD_REF = { plugin: 'cache-keeper', key: 'held' }
 
@@ -825,6 +826,12 @@ function continuationHead(plan, goal = '', isArmed = true) {
   return [head, plan && plan.path && `Plan: ${plan.path}`, goal && `Goal (my /goal from that session, still active; ${isArmed ? 'Cache Keeper sets it again right after this message, so work toward it and do not set it yourself' : 'not set in this chat yet, I set it again with /goal'}): ${goal.split(/\r?\n/).join('\n  ')}`].filter(Boolean).join('\n')
 }
 
+// The head, its first line saying that the handoff's last n messages of the user are new
+function withLate(head, n) {
+  const late = n > 1 ? `The last ${n} messages under "The user's own words" I sent after this handoff was written: it does not cover them, they are my newest and come first.` : `The last message under "The user's own words" I sent after this handoff was written: it does not cover it, it is my newest and comes first.`
+  return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
+}
+
 // The goal (/goal) active in this chat, or '': /clear takes it off, so clear and
 // continue reads it first and sets it again in the fresh chat. Claude Code gives
 // a mod no call for it; the transcript file records it (goalInTranscript). The
@@ -1012,12 +1019,14 @@ async function clearAndSend($) {
   H.fid = ''
   H.fromDisk = false
   P.phase = ''
-  const rest = [await live, body]
-  const under = (first) => [first, ...rest].filter(Boolean).join('\n\n')
-  const text = under(head)
+  const git = await live
+  const under = (first, handoff) => [first, git, handoff].filter(Boolean).join('\n\n')
+  setPhase($, 'sending handoff')
+  // What the user typed meanwhile goes with it: sent on its own it would wait for the
+  // whole first turn. Reports go after it: nothing but the user's words may stand there
+  const mine = ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
   try {
-    setPhase($, 'sending handoff')
-    await $.prompt.submit({ text, asUser: true })
+    await $.prompt.submit({ text: under(withLate(head, mine.length), addWords(body, mine.map((p) => p.text))), asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
     await dropLatestHandoff($, fid, latest)
     // H.file stays until now: a failed send keeps this file the chat's own pick
@@ -1025,10 +1034,11 @@ async function clearAndSend($) {
     // After the handoff: /goal starts Claude working, which needs the handoff read
     if (goal) setGoalAgain($, goal)
   } catch {
-    // Not sent: leave it in the prompt box for one Enter
+    // Not sent: leave it in the prompt box for one Enter, and what went with it held again
+    if (mine.length) await changeHeld($, (list) => [...mine, ...list])
     let filled = false
     try {
-      filled = !!(await $.prompt.fill({ text: under(headUnsent) })).isFilled
+      filled = !!(await $.prompt.fill({ text: under(headUnsent, body) })).isFilled
     } catch {
       filled = false
     }
@@ -2272,13 +2282,13 @@ export function register(on, options) {
     // Typed, not picked: the band's menu shuts so its digits stay out of the way
     if (cacheMenu && fromUser) setCacheMenu($, false)
     // Clear and continue is on its way: a prompt that would start a turn here
-    // (typed while the handoff ran, a notification, a peer) waits and is sent
-    // after the handoff. One that passes (see canHold) starts a turn, and the
+    // (typed while the handoff ran, a notification, a peer) waits and is sent with
+    // the handoff or after it. One that passes (see canHold) starts a turn, and the
     // clear waits for it. Typed while an auto clear's handoff is written, it
     // waits too: its turn would not be in that handoff.
     const typedHold = fromUser && P.phase === 'working' && countsDown(P.after)
     if ((holdsPrompts() || (!fromUser && autoHolds()) || typedHold) && canHold(e) && (await hold($, e, fromUser))) {
-      const why = holdsPrompts() ? 'Held until this chat clears: it is sent after the handoff.' : typedHold ? 'Held while the handoff is written: it is sent in the fresh chat right after it, or here if you press Keep chat.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
+      const why = holdsPrompts() ? `Held until this chat clears: it is sent ${fromUser ? 'with' : 'after'} the handoff.` : typedHold ? 'Held while the handoff is written: it is sent in the fresh chat with it, or here if you press Keep chat.' : 'Held for the auto clear: it is sent after the handoff, or at once if the clear is stopped.'
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }

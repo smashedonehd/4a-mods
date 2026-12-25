@@ -561,7 +561,8 @@ export function ownWords(rows) {
     const { said, handoff } = handoffIn(text)
     const isWhole = said && !hasWords(handoff)
     const { words, rest } = wordsIn(isWhole ? '' : handoff)
-    carried.push(...words)
+    // The last ones may have come with it as they were typed (addWords)
+    carried.push(...words.map(ownText).filter(Boolean))
     own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
   }
   return [...carried, ...own]
@@ -571,12 +572,22 @@ export function ownWords(rows) {
 // They name no origin, so another plugin's prompt counts here
 export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').map((m) => ({ at: '', text: m.text }))
 
+// A message as a row of the section, which wordsIn() reads back
+const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
+
+// A handoff with messages the user sent after it was written: whole, as the section's
+// last rows, so that the next handoff takes each over as it does the rest
+export function addWords(handoff, words) {
+  const lead = wordsIn(handoff).words.length ? '\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
+  return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
+}
+
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
 export function wordsSection(all, note = WORDS_NOTE) {
   if (!all.length) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
-  const row = (cap) => (t) => '- ' + (t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t).replace(/\n/g, '\n  ')
+  const row = (cap) => (t) => wordsRow(t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t)
   const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
   let rows
   for (const cap of [WORDS_MAX, 8000, 4000, 2000, 1000, 500, 300]) {

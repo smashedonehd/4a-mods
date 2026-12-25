@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -1732,7 +1732,7 @@ await check('a new message in the chat that made the handoff marks it used and c
 
 // ======================= hold, stale clear, landing =======================
 
-await check('a message typed while a clearing handoff is written is held and sent after the handoff', async () => {
+await check('a message typed while a clearing handoff is written is held and sent with the handoff', async () => {
   let release
   const gate = new Promise((r) => (release = r))
   const s = await boot('/w/hold', 'hold0001-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
@@ -1742,9 +1742,66 @@ await check('a message typed while a clearing handoff is written is held and sen
   release()
   await settle()
   await settle()
+  assert.equal(s.sent.length, 1)
+  assert.ok(s.sent[0].asUser && s.sent[0].text.startsWith(HANDOFF_LEAD))
+  assert.ok(s.sent[0].text.endsWith(SAVED + '\n- and also this'))
+})
+
+// What the next handoff of the chat that got this first prompt holds as the user's own
+const nextWords = (sent, ...more) => ownWords(userRows([sent, ...more].map((p, i) => JSON.stringify({ type: 'user', timestamp: `2026-11-10T10:00:0${i}.000Z`, origin: { kind: 'plugin', name: 'cache-keeper', ...(p.asUser && { asUser: true }) }, message: { role: 'user', content: p.asUser ? p.text : 'The cache-keeper plugin sent a message:\n' + p.text } })).join('\n')))
+
+await check('held messages go with the handoff: named in its first line, each a message of its own in the next handoff, reports after it', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with1', 'with0001-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  const typed = ['first of all', '- a list\n- of two\n\n  indented\n\nand an end', 'Plan: /tmp/other.md', 'x'.repeat(30000)]
+  const submit = (text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
+  assert.ok((await submit(typed[0]))?.drop)
+  assert.ok((await peer(s, 'a report'))?.drop)
+  for (const t of typed.slice(1)) assert.ok((await submit(t))?.drop)
+  release()
+  await settle()
+  await settle()
   assert.equal(s.sent.length, 2)
-  assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'and also this', asUser: true })
+  assert.deepEqual(s.sent[1], { text: wrapped('a report') })
+  const [first] = s.sent[0].text.split('\n')
+  assert.match(first, /The last 4 messages under "The user's own words" .* newest/)
+  assert.equal(/^Plan: (.+\.md)\s*$/m.test(s.sent[0].text), false, 'no Plan line of its own')
+  const own = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
+  assert.deepEqual(nextWords(...s.sent), [...own, ...typed])
+})
+
+await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with2', 'with0002-0', { messages: MESSAGES.slice(1, 2), fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+  release()
+  await settle()
+  await settle()
+  assert.equal(s.sent.length, 1)
+  assert.ok(!files.get(handoffs().at(-1)).includes("The user's own words"))
+  assert.match(s.sent[0].text.split('\n')[0], /The last message under "The user's own words"/)
+  assert.deepEqual(nextWords(s.sent[0]), ['and also this'])
+})
+
+await check('nothing held: the handoff names no newer message; a failed send lets the held one go on by itself, once', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with3', 'with0003-0', { box: true, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+  s.opts.submitFail = true
+  release()
+  await settle()
+  await settle()
+  assert.deepEqual(s.sent, [])
+  assert.equal(s.fills.length, 2)
+  assert.ok(s.fills[0].text.startsWith(HANDOFF_LEAD) && s.fills[0].text.endsWith(SAVED), 'the handoff as it was')
+  assert.ok(!/newest/.test(s.fills[0].text.split('\n')[0]))
+  assert.deepEqual(s.fills[1], { text: 'and also this', mode: 'append' })
 })
 
 // A chat whose writes wait: write() lets the running one finish, and its handoff says
@@ -2599,7 +2656,7 @@ await check('auto handoff stopped by typing: no new one at the next turn\'s end,
   store.set('settings', { ...OFF })
 })
 
-await check('auto handoff: a message typed while it is written is held, the chat clears, the message follows the handoff', async () => {
+await check('auto handoff: a message typed while it is written is held, the chat clears, the message goes with the handoff', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
   const timers = []
   let release
@@ -2616,8 +2673,8 @@ await check('auto handoff: a message typed while it is written is held, the chat
   await flush(timers)
   assert.ok(cleared(s.log), 'the auto clear went on')
   assert.equal(s.prompts.length, 1, 'one handoff')
-  assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent.at(-1), { text: 'one more thing', asUser: true })
+  assert.equal(s.sent.length, 1)
+  assert.ok(s.sent[0].text.endsWith(SAVED + '\n- one more thing'))
   store.set('settings', { ...OFF })
 })
 
