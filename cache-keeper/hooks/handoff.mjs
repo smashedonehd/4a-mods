@@ -516,13 +516,27 @@ const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]
 // A section of a handoff, from its first line on, '' for none
 const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
 
+// The minute a handoff was saved, from its file's name in the first line, '' for none
+const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) || [])[1] || ''
+
+// Whether a handoff is a later one of the same chain: it holds every message the earlier
+// one has, so that one's open items went into its own, reworded
+function isLater(handoff, earlier) {
+  if (!savedAt(earlier) || savedAt(handoff) <= savedAt(earlier)) return false
+  const { words } = wordsIn(handoff)
+  const before = wordsIn(earlier).words
+  return before.length > 0 && before.every((w) => words.includes(w))
+}
+
 // The open items of the handoff a chat started from, each with its continuation
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
-// (a rewind) brings its items once.
+// (a rewind) brings its items once, an older one the user pasted beside it none.
 export function openItems(rows) {
   const items = []
-  for (const { text } of rows) {
-    for (const line of sectionOf(handoffIn(text).handoff, 'Deferred \\+ open questions').split('\n')) {
+  const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
+  for (const handoff of handoffs) {
+    if (handoffs.some((other) => isLater(other, handoff))) continue
+    for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
       if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
       else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
     }
@@ -562,8 +576,14 @@ export function ownWords(rows) {
     const { said, handoff } = handoffIn(text)
     const isWhole = said && !hasWords(handoff)
     const { words, rest } = wordsIn(isWhole ? '' : handoff)
+    // Of a second handoff, pasted by the user, only what the first does not hold
+    const had = [...carried]
     // The last ones may have come with it as they were typed (addWords)
-    carried.push(...words.map(ownText).filter(Boolean))
+    for (const word of words.map((w) => ownText(w)).filter(Boolean)) {
+      const i = had.indexOf(word)
+      if (i < 0) carried.push(word)
+      else had.splice(i, 1)
+    }
     own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
   }
   return [...carried, ...own]

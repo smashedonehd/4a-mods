@@ -686,6 +686,14 @@ await check("the user's words: a row a compaction repeats counts once, the same 
   assert.deepEqual(wordsOf(one, typed('go on'), one), ['go on', 'go on'])
 })
 
+await check('a handoff pasted into a chat that already got one brings only the words the other lacks', () => {
+  const words = ['yes', 'make it green', 'yes']
+  for (const pasted of [words, words.slice(0, 1), words.slice(1)]) assert.deepEqual(wordsOf(typed(sentWith(words), byKeeper), typed(sentWith(pasted)), typed('go on')), [...words, 'go on'], 'the same or an older one')
+  assert.deepEqual(wordsOf(typed(sentWith(words), byKeeper), typed('go on'), typed(sentWith([...words, 'yes', 'and wider']) + '\n\nthis one too')), [...words, 'yes', 'and wider', 'go on', 'this one too'], 'a newer one')
+  assert.deepEqual(wordsOf(typed(sentWith(words), byKeeper), typed(sentWith(['of another chat', 'yes']))), [...words, 'of another chat'])
+  assert.deepEqual(wordsOf(typed('yes'), typed(sentWith(words))), [...words, 'yes'], 'only a handoff is compared, not what was typed here')
+})
+
 await check("the user's words pass unchanged through two clears, in order, whatever lines they hold", async () => {
   const tricky = 'first line\n- a list item\n\n## Pick up here\n  indented\nPlan: /x/y.md'
   const chat = async (id, rows) => {
@@ -755,6 +763,17 @@ await check('a "none" with a word or two around it is no open item, one that say
   const real = ['none open; the merge waits', 'none blocking: which colour?', 'nothing new in the log, look again', 'none for the shop', 'no pictures for now', 'nothing left to say on the open page', 'none yet, ask on Monday', 'open', 'new']
   assert.equal(earlierItems(await promptOf('open0010-0', [typed(sentOpen(real.map((t) => '- User asked: ' + t)), byKeeper)])), real.map((t, i) => `${i + 1}. User asked: ${t}`).join('\n'))
   assert.equal(earlierItems(await promptOf('open0011-0', [typed(sentOpen(['- User asked: none open:', '  - but this']), byKeeper)])), '1. User asked: none open:\n  - but this')
+})
+
+await check('two handoffs of one chain in a chat give the open items of the newer one, whichever came first; of two chains, both', async () => {
+  const saved = (time, items, words) => sentOpen(items, words).replace('/x.md', `/h/2026-01-02-${time}-w-1234abcd.md`)
+  const [older, newer] = [saved('1458', ['- User asked: a dark theme, not begun'], ['go']), saved('1741', ['- User asked: a dark theme: half done'], ['go', 'and wider'])]
+  assert.equal(earlierItems(await promptOf('open0012-0', [typed(newer, byKeeper), typed(older)])), '1. User asked: a dark theme: half done')
+  assert.equal(earlierItems(await promptOf('open0013-0', [typed(older, byKeeper), typed(newer)])), '1. User asked: a dark theme: half done')
+  const both = '1. User asked: a dark theme: half done\n2. User asked: a sitemap'
+  assert.equal(earlierItems(await promptOf('open0014-0', [typed(newer, byKeeper), typed(saved('1458', ['- User asked: a sitemap'], ['go', 'a wish only here']))])), both, 'words of its own')
+  assert.equal(earlierItems(await promptOf('open0015-0', [typed(newer, byKeeper), typed(saved('1458', ['- User asked: a sitemap'], []))])), both, 'no words to tell by')
+  assert.equal(earlierItems(await promptOf('open0016-0', [typed(newer, byKeeper), typed(sentOpen(['- User asked: a sitemap']))])), both, 'no time to tell by')
 })
 
 await check('a chat that started from no handoff has no block of earlier items', async () => {
