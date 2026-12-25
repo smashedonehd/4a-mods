@@ -519,7 +519,8 @@ export function userRows(jsonl) {
 
 // A transcript as readInto() fills it: the rows of userRows(), `marks` how many of them stand
 // before each compaction in it (by the uuid of its boundary row), `ids` the sessions it may
-// have come from, and `cut` where it goes on from another one, when it does:
+// have come from, `isRead` that reading it did not fail, `isTaken` that its rows are in use, and
+// `cut` where it goes on from another one, when it does:
 // - { uuid, at } at a compaction: Claude Code copied only the rows from the boundary on, and
 //   the transcript that has the same boundary holds what the user said before it;
 // - { id, at } with a plan the user accepted with "clear context": its prompt names the
