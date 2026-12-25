@@ -397,7 +397,7 @@ const COMMAND = /^<command-(?:name|message)>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
 // In the user's place in a transcript, but not typed by the user (someone else
 // may have written an artifact's comment)
-const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|This session is being continued|Stop hook feedback|Base directory for this skill)/
+const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|agent-message|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|The cache-keeper plugin sent a message:|This session is being continued|Stop hook feedback|Base directory for this skill)/
 // What the user wrote when refusing a tool call or a plan: its result ends with it
 const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S]+)$/
 // A key pasted with nothing that names it: long, unbroken, both cases and digits
@@ -561,7 +561,8 @@ export function ownWords(rows) {
     const { said, handoff } = handoffIn(text)
     const isWhole = said && !hasWords(handoff)
     const { words, rest } = wordsIn(isWhole ? '' : handoff)
-    carried.push(...words)
+    // The last ones may have come with it as they were typed (addWords)
+    carried.push(...words.map(ownText).filter(Boolean))
     own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
   }
   return [...carried, ...own]
@@ -571,12 +572,22 @@ export function ownWords(rows) {
 // They name no origin, so another plugin's prompt counts here
 export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').map((m) => ({ at: '', text: m.text }))
 
+// A message as a row of the section, which wordsIn() reads back
+const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
+
+// A handoff with messages the user sent after it was written: whole, as the section's
+// last rows, so that the next handoff takes each over as it does the rest
+export function addWords(handoff, words) {
+  const lead = wordsIn(handoff).words.length ? '\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
+  return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
+}
+
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
 export function wordsSection(all, note = WORDS_NOTE) {
   if (!all.length) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
-  const row = (cap) => (t) => '- ' + (t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t).replace(/\n/g, '\n  ')
+  const row = (cap) => (t) => wordsRow(t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t)
   const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
   let rows
   for (const cap of [WORDS_MAX, 8000, 4000, 2000, 1000, 500, 300]) {

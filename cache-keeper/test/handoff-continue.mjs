@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -62,9 +62,9 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
 // (reading a part of a file fails), box (the prompt box: true for an empty one that
-// takes a fill, or its draft), select (desktop surface), proc
-// ($.process), timers (collects $.clock.after), options (userConfig),
-// configDeny, home
+// takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
+// ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
+// (userConfig), configDeny, home
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   const { register } = await import(`../hooks/register.mjs?boot=${++instance}`)
@@ -87,7 +87,7 @@ async function boot(cwd, id, opts = {}) {
     clock: {
       now: async () => T,
       after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
-      every: () => ({ cancel() {} }),
+      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel() {} }),
     },
     fs: {
       exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(p + '/')),
@@ -108,7 +108,14 @@ async function boot(cwd, id, opts = {}) {
         if (files.has(p) || DISK.includes(p)) return { kind: 'file', size: sizes.get(p) ?? (files.has(p) ? Buffer.byteLength(files.get(p)) : 1), mtimeMs: mtimes.get(p) || T, isLink: false }
         throw new Error('ENOENT ' + p)
       },
-      list: async (dir) => [...files.keys()].filter((k) => k.startsWith(dir + '/') && !k.slice(dir.length + 1).includes('/')).map((k) => ({ name: k.slice(dir.length + 1), kind: 'file', size: 1, mtimeMs: mtimes.get(k) || T, isLink: false })),
+      list: async (dir) => {
+        if (opts.onList) await opts.onList(fire)
+        const below = [...files.keys()].filter((k) => k.startsWith(dir + '/')).map((k) => k.slice(dir.length + 1))
+        return [
+          ...below.filter((n) => !n.includes('/')).map((name) => ({ name, kind: 'file', size: 1, mtimeMs: mtimes.get(`${dir}/${name}`) || T, isLink: false })),
+          ...[...new Set(below.filter((n) => n.includes('/')).map((n) => n.split('/')[0]))].map((name) => ({ name, kind: 'dir', size: 0, mtimeMs: T, isLink: false })),
+        ]
+      },
     },
     env: { get: async (k) => (k === 'USERPROFILE' ? home : '') },
     session: {
@@ -163,6 +170,7 @@ async function boot(cwd, id, opts = {}) {
       if (opts.submitFail) throw new Error('not sent')
       log.push('submit')
       sent.push(p)
+      if (opts.onSubmit) return opts.onSubmit(p)
     }, fill: async (f) => (fills.push(f), { isFilled: !!opts.box }), read: async () => ({ text: opts.box === true ? '' : opts.box || '', cursor: 0 }) },
     process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
     ui: {
@@ -224,7 +232,7 @@ async function boot(cwd, id, opts = {}) {
     id = newId
     await fire('classic.SessionStart', { source: 'clear' })
   }
-  return { fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
+  return { fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
 }
 
 // Every string a drawn tree shows, joined
@@ -259,6 +267,10 @@ const latestKey = () => [...files.keys()].filter((k) => k.includes('/latest-')).
 const handoffs = () => [...files.keys()].filter((k) => k.includes('/handoffs/') && k.endsWith('.md') && !k.endsWith('.draft.md'))
 const drafts = () => [...files.keys()].filter((k) => k.endsWith('.draft.md'))
 const cleared = (log) => log.includes('run:clear')
+// A subagent's report as the engine raises it (seen live): the wrapper that names its
+// sender in the text, isMeta set, the origin's kind alone
+const wrapped = (text) => `<agent-message from="tester">\n${text}\n</agent-message>`
+const peer = (s, text, turnId) => s.fire('prompt.submit', { text: wrapped(text), isMeta: true, wait: false, origin: { kind: 'peer' }, ...(turnId && { turnId }) })
 
 // ======================= pure parts (handoff.mjs) =======================
 
@@ -941,7 +953,7 @@ await check('pull requests: no gh, not signed in, no such one: the bare referenc
     assert.ok(s.ran.some((a) => a[0] === 'gh'), name)
     assert.deepEqual(prsIn(s.prompts[0]), PRS_BARE, name)
     assert.ok(!s.prompts[0].includes('gh auth login'), name)
-    assert.deepEqual(log.filter((l) => l.startsWith('toast:')), [], name)
+    assert.deepEqual(log.filter((l) => l.startsWith('toast:') && !l.includes('transcript file')), [], name)
     assert.ok(texts(await s.render()).includes('Handoff ready'), name)
   }
 })
@@ -1401,14 +1413,14 @@ await check('asked while Claude works: queued, shown, and run when the turn ends
 await check('queued behind a turn: a report carrying that turn\'s id is held and sent after the handoff, not lost to the clear', async () => {
   const s = await boot('/w/q3', 'q0000003-0', { working: true })
   await s.run('handoff')
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 'busy', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 'busy')
   assert.ok(r && r.drop, 'held, though it names the running turn')
   await s.end({ turnId: 'busy' })
   await settle()
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'late report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('late report') })
 })
 
 await check('a press that only asks never cancels a queued clear', async () => {
@@ -1721,7 +1733,7 @@ await check('a new message in the chat that made the handoff marks it used and c
 
 // ======================= hold, stale clear, landing =======================
 
-await check('a message typed while a clearing handoff is written is held and sent after the handoff', async () => {
+await check('a message typed while a clearing handoff is written is held and sent with the handoff', async () => {
   let release
   const gate = new Promise((r) => (release = r))
   const s = await boot('/w/hold', 'hold0001-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
@@ -1731,9 +1743,507 @@ await check('a message typed while a clearing handoff is written is held and sen
   release()
   await settle()
   await settle()
+  assert.equal(s.sent.length, 1)
+  assert.ok(s.sent[0].asUser && s.sent[0].text.startsWith(HANDOFF_LEAD))
+  assert.ok(s.sent[0].text.endsWith(SAVED + '\n- and also this'))
+})
+
+const OWN_WORDS = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
+// What the next handoff of the chat that got this first prompt holds as the user's own
+const nextWords = (sent, ...more) => ownWords(userRows([sent, ...more].map((p, i) => JSON.stringify({ type: 'user', timestamp: `2026-11-10T10:00:0${i}.000Z`, origin: { kind: 'plugin', name: 'cache-keeper', ...(p.asUser && { asUser: true }) }, message: { role: 'user', content: p.asUser ? p.text : 'The cache-keeper plugin sent a message:\n' + p.text } })).join('\n')))
+
+await check('held messages go with the handoff: named in its first line, each a message of its own in the next handoff, reports after it', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with1', 'with0001-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  const words = ['first of all', '- a list\n- of two\n\n  indented\n\nand an end', 'Plan: /tmp/other.md', 'x'.repeat(30000)]
+  const submit = (text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
+  assert.ok((await submit(words[0]))?.drop)
+  assert.ok((await peer(s, 'a report'))?.drop)
+  for (const t of words.slice(1)) assert.ok((await submit(t))?.drop)
+  release()
+  await settle()
+  await settle()
   assert.equal(s.sent.length, 2)
-  assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'and also this', asUser: true })
+  assert.deepEqual(s.sent[1], { text: wrapped('a report') })
+  const [first] = s.sent[0].text.split('\n')
+  assert.match(first, /The last 4 messages under "The user's own words" .* newest/)
+  assert.equal(/^Plan: (.+\.md)\s*$/m.test(s.sent[0].text), false, 'no Plan line of its own')
+  assert.deepEqual(nextWords(...s.sent), [...OWN_WORDS, ...words])
+})
+
+await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with2', 'with0002-0', { messages: MESSAGES.slice(1, 2), fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+  release()
+  await settle()
+  await settle()
+  assert.equal(s.sent.length, 1)
+  assert.ok(!files.get(handoffs().at(-1)).includes("The user's own words"))
+  assert.match(s.sent[0].text.split('\n')[0], /The last message under "The user's own words"/)
+  assert.deepEqual(nextWords(s.sent[0]), ['and also this'])
+})
+
+await check('nothing held: the handoff names no newer message; a failed send lets the held one go on by itself, once', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with3', 'with0003-0', { box: true, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  await s.run('handoff')
+  assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+  s.opts.submitFail = true
+  release()
+  await settle()
+  await settle()
+  assert.deepEqual(s.sent, [])
+  assert.equal(s.fills.length, 2)
+  assert.ok(s.fills[0].text.startsWith(HANDOFF_LEAD) && s.fills[0].text.endsWith(SAVED), 'the handoff as it was')
+  assert.ok(!/newest/.test(s.fills[0].text.split('\n')[0]))
+  assert.deepEqual(s.fills[1], { text: 'and also this', mode: 'append' })
+  // A report that ended up in the box behind the handoff is still not the user's
+  assert.deepEqual(nextWords({ text: s.fills[0].text + '\n' + wrapped('a report'), asUser: true }), OWN_WORDS)
+})
+
+await check('two reports in the same moment are both held; after a failed send the user\'s messages go on in the order typed', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with4', 'with0004-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  const type = (text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
+  await s.run('handoff')
+  await Promise.all([peer(s, 'one'), peer(s, 'two')])
+  for (const text of ['first', 'second']) assert.ok((await type(text))?.drop)
+  s.opts.onSubmit = async (p) => {
+    if (!p.text.startsWith(HANDOFF_LEAD)) return
+    assert.ok((await type('typed while it is sent'))?.drop)
+    throw new Error('not sent')
+  }
+  release()
+  await settle()
+  await settle()
+  const [, ...after] = s.sent.map((p) => p.text)
+  assert.deepEqual(after.filter((x) => !x.startsWith('<')), ['first', 'second', 'typed while it is sent'])
+  assert.deepEqual(after.filter((x) => x.startsWith('<')), [wrapped('one'), wrapped('two')])
+})
+
+await check('a handoff that is refused ({ drop }) was not sent: it goes to the prompt box or a toast says where it is, and continue still has it', async () => {
+  for (const box of [true, false]) {
+    const s = await boot('/w/drop1', `drop000${box ? 1 : 2}-0`, { box, onSubmit: () => ({ drop: 'a limit' }) })
+    await s.run('handoff', 'keep')
+    const { log } = await s.run('handoff', 'continue')
+    assert.equal(s.sent.length, 1, 'tried once')
+    assert.ok(s.fills[0].text.startsWith(HANDOFF_LEAD))
+    assert.ok(log.some((l) => (box ? /in the prompt box/ : /could not be sent.* saved at /).test(l)), log.join(' | '))
+    s.opts.onSubmit = undefined
+    await s.run('handoff', 'continue')
+    assert.equal(s.sent.length, 2, 'not marked as used')
+  }
+})
+
+await check('a held message that is refused ({ drop }) goes to the prompt box or a toast, tried once, also when every send is refused', async () => {
+  for (const [i, [box, isAll]] of [[true, false], [false, false], [true, true]].entries()) {
+    let release
+    const gate = new Promise((r) => (release = r))
+    const s = await boot('/w/drop2', `drop001${i}-0`, { box, fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+    s.opts.onSubmit = (p) => (isAll || !p.text.startsWith(HANDOFF_LEAD) ? { drop: 'a limit' } : undefined)
+    await s.run('handoff')
+    assert.ok((await peer(s, 'a report'))?.drop)
+    if (isAll) assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
+    release()
+    await settle()
+    await settle()
+    const tried = [...(isAll ? ['and also this'] : []), wrapped('a report')]
+    assert.deepEqual(s.sent.slice(1).map((p) => p.text), tried)
+    assert.deepEqual(s.fills.slice(isAll ? 1 : 0), tried.map((text) => ({ text, mode: 'append' })))
+    assert.equal(s.log.filter((l) => (box ? /^toast:A held message is in the prompt box/ : /^toast:A held message could not be sent/).test(l)).length, tried.length)
+  }
+})
+
+// A chat whose writes wait: write() lets the running one finish, and its handoff says
+// which write it was
+const waiting = async (dir, id, opts = {}) => {
+  const open = []
+  const s = await boot(dir, id, { ...opts, fork: () => new Promise((r) => open.push(() => r({ isAnswered: true, text: goodFor(`write ${open.length}`) }))) })
+  const write = async () => {
+    open.at(-1)()
+    await settle()
+    await settle()
+  }
+  // A turn the hold cannot keep out (a hidden prompt that names no sender)
+  const slipIn = async (turnId) => {
+    assert.ok(!(await s.fire('prompt.submit', { text: 'a notice', isMeta: true, wait: false, origin: { kind: 'unclassified' } }))?.drop)
+    await s.fire('turn.start', { turnId })
+  }
+  const clears = () => s.commands.filter((c) => c.command === 'clear').length
+  const writes = () => s.sent.map((p) => (/write \d/.exec(p.text) || [p.text])[0])
+  return { s, write, slipIn, clears, writes }
+}
+
+// The clear reads the transcript for a goal: holds it up there until the returned
+// function is called
+const holdGoalRead = (s) => {
+  let open
+  const gate = new Promise((r) => (open = r))
+  const { stat } = s.fs
+  s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
+  return open
+}
+
+await check('/handoff: a turn that runs while it is written is in the handoff the chat clears with, whenever it ends', async () => {
+  for (const endsFirst of [true, false]) {
+    const { s, write, slipIn, clears, writes } = await waiting('/w/late1', `late00${endsFirst ? 1 : 2}0-0`)
+    await s.run('handoff')
+    await slipIn('t1')
+    if (endsFirst) await s.end({ turnId: 't1' })
+    await write()
+    if (!endsFirst) {
+      assert.equal(s.prompts.length, 1, 'nothing is written inside the turn')
+      await s.end({ turnId: 't1' })
+    }
+    assert.equal(clears(), 0, 'not with the first one')
+    assert.equal(s.prompts.length, 2, 'a fresh one')
+    await write()
+    assert.equal(clears(), 1)
+    assert.deepEqual(writes(), ['write 2'])
+  }
+})
+
+await check('/handoff: a turn in the first write and another in the fresh one: the chat still clears, with a handoff that has both', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late2', 'late0030-0')
+  await s.run('handoff')
+  assert.ok((await peer(s, 'report'))?.drop)
+  for (const t of ['t1', 't2']) {
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
+  assert.equal(clears(), 0)
+  assert.deepEqual(s.sent, [], 'the held report did not go into the old chat')
+  await write()
+  assert.equal(clears(), 1)
+  assert.deepEqual(writes(), ['write 3', wrapped('report')])
+  // The next clear has all its fresh handoffs again
+  await s.run('handoff')
+  await slipIn('t3')
+  await s.end({ turnId: 't3' })
+  await write()
+  await write()
+  assert.equal(clears(), 2)
+})
+
+await check('/handoff: overtaken at every write, it stops after three fresh ones, says so, and sends on what it held, in order', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late3', 'late0040-0')
+  await s.run('handoff')
+  for (const r of ['first', 'second']) assert.ok((await peer(s, r))?.drop)
+  for (const t of ['t1', 't2', 't3', 't4']) {
+    assert.equal(s.sent.length, 0)
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
+  assert.equal(s.prompts.length, 4)
+  assert.equal(clears(), 0)
+  assert.ok(s.log.some((l) => /^toast:Claude worked on again .*The chat stays as it is/.test(l)), s.log.join(' | '))
+  assert.deepEqual(s.sent, [{ text: wrapped('first') }, { text: wrapped('second') }])
+  // The card's button knows that its handoff lacks a turn
+  await s.press('ck-ho-clear')
+  assert.equal(s.prompts.length, 5, 'a fresh one first')
+  await write()
+  assert.equal(clears(), 1)
+  assert.equal(writes().at(-1), 'write 5')
+})
+
+await check('/handoff: at that limit a turn that came after the last write counts too: Clear and continue writes a fresh one first', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late9', 'late0100-0', { transcript: '/t/late0100-0.jsonl' })
+  await s.run('handoff')
+  for (const t of ['t1', 't2', 't3']) {
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
+  const readOn = holdGoalRead(s)
+  await write()
+  await slipIn('t4')
+  readOn()
+  await settle()
+  await s.end({ turnId: 't4' })
+  assert.deepEqual([clears(), s.prompts.length], [0, 4], 'the chat stays')
+  await s.press('ck-ho-clear')
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 5']])
+})
+
+await check('/handoff: a chat cleared another way at that limit has all its fresh handoffs again', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late10', 'late0110-0')
+  await s.run('handoff')
+  for (const t of ['t1', 't2', 't3']) {
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
+  await slipIn('t4')
+  await write()
+  await s.clearChat('late0111-0')
+  await s.end({ turnId: 't4' })
+  assert.equal(clears(), 0)
+  await s.run('handoff')
+  await slipIn('t5')
+  await s.end({ turnId: 't5' })
+  await write()
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 6']])
+})
+
+await check('a turn that starts while the clear reads the goal: the clear waits for it and for a fresh handoff', async () => {
+  // A host that gives the turn no id too
+  for (const turnId of ['t1', undefined]) {
+    const id = `late005${turnId ? 0 : 1}-0`
+    const { s, write, slipIn, clears, writes } = await waiting('/w/late4', id, { transcript: `/t/${id}.jsonl` })
+    await s.run('handoff')
+    const readOn = holdGoalRead(s)
+    await write()
+    assert.equal(clears(), 0)
+    await slipIn(turnId)
+    readOn()
+    await settle()
+    assert.equal(clears(), 0, 'not inside the turn')
+    await s.end({ turnId })
+    await write()
+    assert.equal(clears(), 1)
+    assert.deepEqual(writes(), ['write 2'])
+  }
+})
+
+await check('a short turn inside that reading counts too, also when the clear was a press', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late8', 'late0090-0', { transcript: '/t/late0090-0.jsonl' })
+  await s.run('handoff', 'keep')
+  await write()
+  const readOn = holdGoalRead(s)
+  await s.press('ck-ho-clear')
+  await slipIn('t1')
+  await s.end({ turnId: 't1' })
+  readOn()
+  await settle()
+  assert.equal(clears(), 0)
+  await write()
+  assert.equal(clears(), 1)
+  assert.deepEqual(writes(), ['write 2'])
+})
+
+// A chat with a kept handoff ('write 1') and a turn after it; the second write fails.
+// say(messages): what the chat holds from now on
+const keptThenTurn = async (dir, id) => {
+  let cur = MESSAGES
+  let n = 0
+  const s = await boot(dir, id, { messages: () => cur, fork: async () => (++n === 2 ? { isAnswered: false, reason: 'api-error', status: 500 } : { isAnswered: true, text: goodFor(`write ${n}`) }) })
+  const turn = async (turnId) => {
+    await s.fire('turn.start', { turnId })
+    await s.end({ turnId })
+  }
+  const goOn = async () => {
+    await s.run('handoff', 'continue')
+    await settle()
+    return s.sent.map((p) => /write \d/.exec(p.text)[0])
+  }
+  await s.run('handoff', 'keep')
+  await turn('t1')
+  return { s, turn, goOn, say: (messages) => (cur = messages) }
+}
+
+await check('a fresh handoff that fails leaves the earlier one out of date: continue writes another first', async () => {
+  for (const [i, again] of [(s) => s.press('ck-ho-clear'), (s) => s.run('handoff', 'keep')].entries()) {
+    const { s, goOn } = await keptThenTurn('/w/late5', `late006${i}-0`)
+    await again(s)
+    await settle()
+    assert.match(texts(await s.render()), /did not finish/)
+    assert.deepEqual(await goOn(), ['write 3'])
+  }
+})
+
+await check('a turn that runs during a write that fails is not in the handoff before it either: continue writes a fresh one first', async () => {
+  let n = 0
+  let fail
+  const s = await boot('/w/late13', 'late0160-0', { fork: () => (++n === 2 ? new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error', status: 500 }))) : Promise.resolve({ isAnswered: true, text: goodFor(`write ${n}`) })) })
+  await s.run('handoff', 'keep')
+  await s.run('handoff', 'keep')
+  await s.fire('turn.start', { turnId: 't1' })
+  await s.end({ turnId: 't1' })
+  fail()
+  await settle()
+  await s.run('handoff', 'continue')
+  await settle()
+  assert.equal(s.sent.length, 1)
+  assert.match(s.sent[0].text, /write 3/)
+})
+
+await check('a typed /clear: continue sends the waiting handoff, though a turn ran after it or its fresh one failed; a branch still has that turn', async () => {
+  for (const isFailed of [false, true]) {
+    const { s, goOn, say } = await keptThenTurn('/w/late11', `late012${isFailed ? 1 : 0}-0`)
+    if (isFailed) await s.press('ck-ho-clear')
+    say([])
+    await s.clearChat(`late013${isFailed ? 1 : 0}-0`)
+    assert.deepEqual(await goOn(), ['write 1'])
+  }
+  const { s, goOn } = await keptThenTurn('/w/late11', 'late0140-0')
+  await s.press('ck-ho-clear')
+  await s.fire('classic.SessionStart', { source: 'fork' })
+  assert.deepEqual(await goOn(), ['write 3'])
+})
+
+await check('a typed /clear and a report in the new chat: it has nothing of its own to write, and the next continue sends the waiting handoff', async () => {
+  const { s, turn, goOn, say } = await keptThenTurn('/w/late12', 'late0150-0')
+  say([])
+  await s.clearChat('late0151-0')
+  say([{ role: 'user', text: wrapped('done'), toolUses: [] }, { role: 'assistant', text: 'Noted.', toolUses: [] }])
+  await turn('n1')
+  assert.deepEqual(await goOn(), [])
+  assert.match(texts(await s.render()), /nothing of its own to hand off/)
+  assert.deepEqual(await goOn(), ['write 1'])
+})
+
+await check('clear and continue pressed while a handoff is written joins that write: one clear, with the handoff that has the last turn', async () => {
+  const presses = {
+    band: async (s) => {
+      await s.render()
+      s.buttons.get('continue').onPress()
+    },
+    card: (s) => s.press('ck-ho-clear'), // a double press: the second lands when the fresh one is under way
+    command: async (s) => assert.match((await s.run('handoff', 'continue')).text, /being written: this chat clears and continues once it is in/),
+  }
+  for (const [name, press] of Object.entries(presses)) {
+    const { s, write, clears, writes } = await waiting('/w/join1', `join${name}-0`)
+    await s.step()
+    await s.run('handoff', 'keep')
+    await write()
+    await s.fire('turn.start', { turnId: 't1' })
+    await s.end({ turnId: 't1' })
+    if (name === 'card') await s.press('ck-ho-clear')
+    else await s.run('handoff', 'keep')
+    await press(s)
+    await settle()
+    assert.deepEqual([clears(), s.prompts.length], [0, 2], name)
+    await write()
+    assert.deepEqual([clears(), writes(), s.prompts.length], [1, ['write 2'], 2], name)
+  }
+  // The chat's first one, with none at hand yet
+  const { s, write, clears, writes } = await waiting('/w/join2', 'join0001-0')
+  await s.run('handoff', 'keep')
+  await presses.command(s)
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 1']])
+})
+
+await check('continue typed right after a turn that slipped in before the due clear: the fresh handoff first', async () => {
+  const timers = []
+  const { s, write, slipIn, clears, writes } = await waiting('/w/join3', 'join0002-0', { timers })
+  const go = async () => {
+    while (timers.length) {
+      await timers.shift()()
+      await settle()
+    }
+  }
+  await s.run('handoff')
+  await go()
+  await write()
+  await slipIn('t1')
+  await s.end({ turnId: 't1' })
+  await s.run('handoff', 'continue')
+  timers.reverse() // it comes before the due clear
+  await go()
+  assert.deepEqual([clears(), s.prompts.length], [0, 2])
+  await write()
+  await go()
+  assert.deepEqual([clears(), writes()], [1, ['write 2']])
+})
+
+await check('/handoff again as its clear starts: one handoff, one clear; /handoff keep still keeps the chat', async () => {
+  for (const args of ['', 'keep']) {
+    const timers = []
+    const { s, write, clears } = await waiting('/w/again', `again00${args.length}-0`, { timers })
+    const go = async () => {
+      while (timers.length) {
+        await timers.shift()()
+        await settle()
+      }
+    }
+    await s.run('handoff')
+    await go()
+    await write() // in, and its clear is due
+    const { text } = await s.run('handoff', args)
+    if (args) assert.match(text, /This chat stays as it is/)
+    else assert.equal(text, 'Already clearing this chat.')
+    if (args) timers.reverse() // the request comes before the clear
+    await go()
+    assert.deepEqual([clears(), s.prompts.length], args ? [0, 2] : [1, 1])
+  }
+  // Under way from a press: it reads the goal before /clear
+  const { s, write, clears } = await waiting('/w/again', 'again010-0', { transcript: '/t/again010-0.jsonl' })
+  await s.step()
+  await s.run('handoff', 'keep')
+  await write()
+  const readOn = holdGoalRead(s)
+  await s.press('ck-ho-clear')
+  assert.equal((await s.run('handoff')).text, 'Already clearing this chat.')
+  await s.render()
+  s.buttons.get('handoff').onPress()
+  await settle()
+  readOn()
+  await settle()
+  assert.deepEqual([clears(), s.prompts.length], [1, 1])
+})
+
+await check('the skill called in a turn that ends while the clear still reads the goal: its handoff is written, and the chat clears once', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/skill1', 'skill010-0', { transcript: '/t/skill010-0.jsonl' })
+  await s.run('handoff')
+  const readOn = holdGoalRead(s)
+  await write()
+  await slipIn('t1')
+  await s.fire('tool.call', { tool: 'Skill', skill: 'cache-keeper:session-handoff' })
+  await s.end({ turnId: 't1' })
+  readOn()
+  await settle()
+  assert.deepEqual([clears(), s.prompts.length], [0, 2])
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 2']])
+})
+
+await check('a new hold in the middle of sending what was held keeps the rest, in order, before what is held next', async () => {
+  const { s, write, clears, writes } = await waiting('/w/late6', 'late0070-0')
+  await s.run('handoff')
+  for (const r of ['one', 'two', 'three']) assert.ok((await peer(s, r))?.drop)
+  s.opts.onSubmit = async (p) => {
+    if (p.text !== wrapped('one')) return
+    // Its turn runs, and the user asks for a handoff in it
+    await s.fire('turn.start', { turnId: 't1' })
+    await s.run('handoff')
+  }
+  await write()
+  assert.equal(clears(), 1)
+  assert.deepEqual(writes(), ['write 1', wrapped('one')])
+  assert.ok((await peer(s, 'four'))?.drop)
+  await s.end({ turnId: 't1' })
+  await write()
+  assert.equal(clears(), 2)
+  assert.deepEqual(writes(), ['write 1', wrapped('one'), 'write 2', wrapped('two'), wrapped('three'), wrapped('four')])
+})
+
+await check('a reload while what was held is being sent loses and doubles none of it', async () => {
+  const { s, write, writes } = await waiting('/w/late7', 'late0080-0')
+  await s.run('handoff')
+  for (const r of ['one', 'two', 'three']) assert.ok((await peer(s, r))?.drop)
+  let next
+  s.opts.onSubmit = (p) => (p.text === wrapped('one') ? new Promise((r) => (next = r)) : undefined)
+  await write()
+  assert.deepEqual(writes(), ['write 1', wrapped('one')])
+  const s2 = await boot('/w/late7', 'late0080-0', {})
+  await settle()
+  assert.deepEqual(s2.sent, [{ text: wrapped('two') }, { text: wrapped('three') }])
+  // The old module, if it goes on, has nothing left to send
+  next()
+  await settle()
+  assert.deepEqual(writes(), ['write 1', wrapped('one')])
 })
 
 await check('a turn that slips in before the due clear: one fresh handoff, then the clear', async () => {
@@ -1959,17 +2469,15 @@ const armed = async (id) => {
   return { s, timers }
 }
 
-const peer = (s, text) => s.fire('prompt.submit', { text, origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
-
 await check('auto clear on: armed through a turn, a report carrying that turn\'s id waits for the clear too', async () => {
   store.set('settings', { ...OFF, autoClear: true })
   const { s, timers } = await armed('ac000224-0')
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 't7', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 't7')
   assert.ok(r && r.drop, 'held, though it names the running turn')
   await s.end({ turnId: 't7' })
   await flush(timers)
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent[s.sent.length - 1], { text: 'late report' })
+  assert.deepEqual(s.sent[s.sent.length - 1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -1978,13 +2486,13 @@ await check('auto clear on: started from the card while Claude works, a report a
   const timers = []
   const s = await boot('/w/ac12', 'ac000225-0', { timers, working: true })
   await startFromCard(s, timers)
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 'busy', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 'busy')
   assert.ok(r && r.drop, 'held while the handoff is queued behind the turn')
   await s.end({ turnId: 'busy' })
   await flush(timers)
   await settle()
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent[s.sent.length - 1], { text: 'late report' })
+  assert.deepEqual(s.sent[s.sent.length - 1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2000,7 +2508,7 @@ await check('auto clear on: a subagent report in the countdown waits for the cle
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'subagent report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('subagent report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2019,10 +2527,29 @@ await check('auto clear on: a subagent report while the handoff is written waits
   assert.equal(s.sent.length, 0, 'still held in the countdown')
   await s.press('ck-ho-keep')
   await settle()
-  assert.deepEqual(s.sent, [{ text: 'early report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('early report') }])
   await flush(timers)
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
+})
+
+await check('auto clear on: a report is held whole, its sender with it; one that names none, one that Plan Keeper would take for a handoff, or another hidden prompt, is not', async () => {
+  store.set('settings', { ...OFF, autoClear: true })
+  const timers = []
+  const s = await boot('/w/ac9', 'ac000203-0', { timers })
+  await startFromCard(s, timers)
+  const submit = (text, kind = 'peer') => s.fire('prompt.submit', { text, isMeta: true, wait: false, origin: { kind } })
+  const other = '<cross-session-message from="local_1" from-name="other chat">\nsee @src/a.ts\n</cross-session-message>'
+  assert.ok((await submit(other))?.drop, 'an @ names no file there: nothing would be left out')
+  for (const [text, kind] of [['no wrapper'], ['<agent-message>\nno sender\n</agent-message>'], ['<task-notification>\nhot reloading is on\n</task-notification>', 'task-notification'], ['about <agent-message from="x">', 'unclassified'], [wrapped('Done.\nPlan: /tmp/other.md')]]) assert.ok(!(await submit(text, kind))?.drop, text)
+  await flush(timers)
+  assert.deepEqual(s.sent.slice(1), [{ text: other }])
+  store.set('settings', { ...OFF })
+})
+
+await check('a held report the mod sent on is not the user\'s, in a chat without a transcript file either', () => {
+  const text = 'The cache-keeper plugin sent a message: ' + wrapped('please merge it')
+  assert.deepEqual(ownWords(messageRows([{ role: 'user', text }, { role: 'user', text: 'go on' }])), ['go on'])
 })
 
 await check('auto clear off: a subagent report while the card handoff is written is not held', async () => {
@@ -2050,7 +2577,7 @@ await check('auto clear on: a held report goes out once when the handoff fails',
   await settle()
   await settle()
   await flush(timers)
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
 })
@@ -2064,7 +2591,7 @@ await check('auto clear on: typing in the countdown stops it and sends the held 
   const r = await s.fire('prompt.submit', { text: 'mine', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
   assert.ok(!(r && r.drop), 'the typed prompt is not held')
   await flush(timers)
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
 })
@@ -2077,7 +2604,7 @@ await check('auto clear on: turned off in the countdown, the held report goes at
   assert.ok((await peer(s, 'report'))?.drop)
   await s.run('cache', 'autoclear off')
   await settle()
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   // Sent is sent: a reload does not send it again
   const t2 = []
   const s2 = await boot('/w/ac11', 'ac000222-0', { timers: t2 })
@@ -2095,7 +2622,7 @@ await check('auto clear on: armed through a turn, a report that would start a ne
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2116,7 +2643,7 @@ await check('Clear now in the countdown: a report that comes while the chat clea
   await flush(timers)
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
-  assert.deepEqual(s.sent[1], { text: 'late report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2129,10 +2656,10 @@ await check('a reload in the countdown loses no held report', async () => {
   const t2 = []
   const s2 = await boot('/w/ac12', 'ac000230-0', { timers: t2 })
   await flush(t2)
-  assert.deepEqual(s2.sent, [{ text: 'report' }])
+  assert.deepEqual(s2.sent, [{ text: wrapped('report') }])
   // The old module going on anyway does not send it again
   await flush(timers)
-  assert.ok(!s.sent.some((p) => p.text === 'report'))
+  assert.ok(!s.sent.some((p) => p.text === wrapped('report')))
   store.set('settings', { ...OFF })
 })
 
@@ -2365,7 +2892,7 @@ await check('auto handoff on, past the threshold: a turn\'s end writes it, count
   await flush(timers)
   assert.ok(cleared(s.log))
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent.at(-1), { text: 'report' })
+  assert.deepEqual(s.sent.at(-1), { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2415,7 +2942,7 @@ await check('auto handoff stopped by typing: no new one at the next turn\'s end,
   store.set('settings', { ...OFF })
 })
 
-await check('auto handoff: a message typed while it is written is held, the chat clears, the message follows the handoff', async () => {
+await check('auto handoff: a message typed while it is written is held, the chat clears, the message goes with the handoff', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
   const timers = []
   let release
@@ -2432,8 +2959,8 @@ await check('auto handoff: a message typed while it is written is held, the chat
   await flush(timers)
   assert.ok(cleared(s.log), 'the auto clear went on')
   assert.equal(s.prompts.length, 1, 'one handoff')
-  assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent.at(-1), { text: 'one more thing', asUser: true })
+  assert.equal(s.sent.length, 1)
+  assert.ok(s.sent[0].text.endsWith(SAVED + '\n- one more thing'))
   store.set('settings', { ...OFF })
 })
 
@@ -2572,7 +3099,7 @@ await check('auto handoff, auto clear off: its countdown ends in a turn; a repor
   await s.end({ turnId: 't2' })
   await flush(timers)
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent.at(-1), { text: 'report' })
+  assert.deepEqual(s.sent.at(-1), { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2638,7 +3165,7 @@ await check('auto handoff stopped by Keep chat: a later Start handoff, a Retry, 
   await s.run('cache', 'handoff auto off')
   await flush(timers)
   assert.ok(!cleared(s.log))
-  assert.deepEqual(s.sent, [{ text: 'report' }], 'what it held goes at once')
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }], 'what it held goes at once')
   // with auto clear on, turning it off leaves auto clear's countdown
   store.set('settings', { ...OFF, autoHandoff: true, autoClear: true })
   timers = []
@@ -2696,6 +3223,134 @@ await check('auto handoff: /cache handoff auto on|off, the offer card\'s toggle,
   assert.match(r.text, /Handoff offer: at 400k/, 'the threshold still parses')
   store.set('settings', { ...OFF })
   await s.run('cache', 'handoff 300k')
+})
+
+// ======================= an empty chat does not replace an undelivered handoff =======================
+
+await check('an empty chat writes no handoff over one of its folder not sent yet: it says so, and continue sends that one', async () => {
+  await saveAs('/w/empty', 'em000001-0', 'chat EM')
+  T += 60e3
+  // Only slash commands so far, and Claude did nothing: a handoff asked for right after a restart
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
+  const s = await boot('/w/empty', 'em000002-0', { messages })
+  await s.run('handoff')
+  assert.equal(s.prompts.length, 0, 'the model is not asked')
+  assert.ok(!cleared(s.log))
+  assert.match(texts(await s.render()), /nothing of its own .*\/handoff continue/)
+  assert.ok(!latestFor('/w/empty', 'em000002'))
+  await s.run('handoff', 'continue')
+  assert.deepEqual(whoSent(s), ['chat EM'])
+})
+
+await check('a chat with a message of the user\'s, a tool call or a handoff it started from, or a folder with nothing waiting, writes its handoff as ever', async () => {
+  await saveAs('/w/empty2', 'en000001-0', 'chat EN')
+  T += 60e3
+  const worked = [{ role: 'assistant', text: '', toolUses: [{ tool: 'Bash', input: { command: 'ls' } }] }]
+  for (const [cwd, id, messages] of [['/w/empty2', 'en000002-0', [{ role: 'user', text: 'hi', toolUses: [] }]], ['/w/empty2', 'en000005-0', [{ role: 'user', text: HANDOFF_LEAD + ' (saved at x)\n\n' + GOOD, toolUses: [] }]], ['/w/empty2', 'en000003-0', worked], ['/w/empty3', 'en000004-0', []]]) {
+    const s = await boot(cwd, id, { messages })
+    await s.run('handoff', 'keep')
+    assert.equal(s.prompts.length, 1, id)
+    assert.ok(latestFor(cwd, id.slice(0, 8)), id)
+  }
+})
+
+// ======================= a transcript file that is not where it should be =======================
+
+await check('a transcript file in another project folder is found: a message sent while Claude worked stays in the handoff', async () => {
+  const row = (text) => JSON.stringify({ type: 'attachment', timestamp: '2026-11-10T09:00:00.000Z', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: text } }) + '\n'
+  const [old, moved] = ['/home/.claude/projects/-w-old/mv000001-0.jsonl', '/home/.claude/projects/-w-moved/mv000001-0.jsonl']
+  files.set(old, row('sent before the move'))
+  mtimes.set(old, T - HOUR)
+  files.set(moved, row('sent while you worked'))
+  mtimes.set(moved, T)
+  files.set('/home/.claude/projects/-w-moved/mv000002-0.jsonl', row('of another chat'))
+  const s = await boot('/w/new', 'mv000001-0', { transcript: '/home/.claude/projects/-w-new/mv000001-0.jsonl' })
+  await s.run('handoff', 'keep')
+  const saved = files.get(handoffs().at(-1))
+  assert.ok(saved.endsWith('\n- sent while you worked\n'), 'the newest copy: ' + saved.slice(-200))
+  assert.ok(!saved.includes('of another chat'))
+  assert.ok(!s.log.some((l) => l.startsWith('toast:Could not read')), s.log.join(' | '))
+  for (const f of [old, moved, moved.replace('mv000001', 'mv000002')]) files.delete(f)
+})
+
+await check('a transcript file found nowhere: a toast says that messages may be missing, but not in a chat with none', async () => {
+  const s = await boot('/w/new2', 'mv000003-0', { transcript: '/home/.claude/projects/-w-new2/mv000003-0.jsonl' })
+  let r = await s.run('handoff', 'keep')
+  assert.equal(r.log.filter((l) => /^toast:Could not read all your messages for the handoff: .*may be missing from it\.$/.test(l)).length, 1, r.log.join(' | '))
+  r = await (await boot('/w/new2', 'mv000004-0', { messages: [] })).run('handoff', 'keep')
+  assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
+})
+
+// ======================= keep warm across a reload =======================
+
+const PING = { isAnswered: true, text: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: 90000 } }
+
+await check('a reload keeps keep warm on, with its hours, time, pings and cost, and the next ping still goes out', async () => {
+  const s = await boot('/w/kw1', 'kw000001-0', {})
+  await s.step()
+  await s.run('keepwarm', '3')
+  const before = store.get('hb:kw000001-0')
+  store.set('hb:kw000001-0', { ...before, pings: 2, pingUsd: 0.5 })
+  T += 10 * 60e3
+  const ticks = []
+  const s2 = await boot('/w/kw1', 'kw000001-0', { ticks, fork: async () => PING })
+  const kept = store.get('hb:kw000001-0')
+  for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'lastActivity']) assert.equal(kept[k], before[k], k)
+  assert.deepEqual([kept.keepWarm, kept.keepWarmHours, kept.pings, kept.pingUsd], [true, 3, 2, 0.5])
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 0, 'not due yet: the last activity is kept too')
+  T += 45 * 60e3
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 1, 'the ping went out')
+  assert.match(s2.prompts[0], /keep-alive ping/)
+  assert.equal(store.get('hb:kw000001-0').pings, 3)
+  // A record of a version that kept no hours
+  store.set('hb:kw000001-0', { ...store.get('hb:kw000001-0'), keepWarmHours: undefined })
+  await boot('/w/kw1', 'kw000001-0', {})
+  assert.equal(store.get('hb:kw000001-0').keepWarmHours, 4, 'the usual hours, not 0')
+})
+
+await check('a turn that ends while the mod reloads does not write keep warm off over the record', async () => {
+  const s = await boot('/w/kw4', 'kw000008-0', {})
+  await s.step()
+  await s.run('keepwarm', '1')
+  await boot('/w/kw4', 'kw000008-0', { onList: (fire) => fire('turn.complete', { reason: 'answer' }) })
+  assert.equal(store.get('hb:kw000008-0').keepWarm, true)
+})
+
+await check('a reload restores no keep warm that ended, was turned off, whose cache is cold, or belongs to the chat before a /clear', async () => {
+  const on = async (id, hours = '1') => {
+    const s = await boot('/w/kw2', id, {})
+    await s.step()
+    await s.run('keepwarm', hours)
+    return s
+  }
+  await on('kw000002-0')
+  T += 61 * 60e3
+  await boot('/w/kw2', 'kw000002-0', {})
+  assert.equal(store.get('hb:kw000002-0').keepWarm, false, 'its time is over')
+  await on('kw000007-0', '4')
+  T += 2 * HOUR
+  await boot('/w/kw2', 'kw000007-0', {})
+  assert.equal(store.get('hb:kw000007-0').keepWarm, false, 'the cache is cold: a ping would rewrite it')
+  await (await on('kw000003-0')).run('keepwarm', 'off')
+  await boot('/w/kw2', 'kw000003-0', {})
+  assert.equal(store.get('hb:kw000003-0').keepWarm, false, 'turned off')
+  await (await on('kw000004-0')).clearChat('kw000005-0')
+  await boot('/w/kw2', 'kw000005-0', {})
+  assert.equal(store.get('hb:kw000005-0').keepWarm, false, 'another chat')
+})
+
+await check('a reload on the 5-minute cache pings in time for it', async () => {
+  const s = await boot('/w/kw3', 'kw000006-0', {})
+  await s.step()
+  await s.run('keepwarm', '1')
+  store.set('hb:kw000006-0', { ...store.get('hb:kw000006-0'), ttlMin: 5 }) // as measured before the reload
+  const ticks = []
+  const s2 = await boot('/w/kw3', 'kw000006-0', { ticks, fork: async () => PING })
+  T += 4 * 60e3
+  await ticks[0]()
+  assert.equal(s2.prompts.length, 1)
 })
 
 // ======================= the band, live git, pruning =======================
