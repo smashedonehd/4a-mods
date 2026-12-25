@@ -276,8 +276,8 @@ const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 
     const here = await placeOf($, await $.session.cwd())
     const known = new Set(await $.store.keys())
     const all = (await localsNear($, here)).filter(l => !l.isBase && !l.isRemote && l.branch === (name ?? here?.branch) && known.has(keyOf(l)))
-    const own = all.filter(l => l.repo === here?.repo)
-    const [owner, another] = own.length || !name ? own : all
+    const atHand = all.filter(l => l.repo === here?.repo)
+    const [owner, another] = atHand.length || !name ? atHand : all
     if (!owner || another) return `Nothing was let through: ${another ? 'several repositories have' : 'no checks are kept of'} ${name ?? 'the branch checked out here'}. Name the branch behind \`skip\`.`
     one = { owner, head: await headOf($, owner) }
   }
@@ -308,10 +308,11 @@ const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): P
   // A turn that a Stop hook already sent on is not sent on for the same step again, even on a new commit
   const key = await toldKey($, keyOf(w))
   const pressing = isPressing(facts, checks)
-  if (isContinued && lastStop.get(key) === `${step} ${pressing}`) return undefined
+  const sentOn = `${step} ${pressing}`
+  if (isContinued && lastStop.get(key) === sentOn) return undefined
   // What can wait for the merge is told once, not at every new commit
   if (!(await isNews($, `stop ${keyOf(w)} ${isForLater(facts, checks) ? stepKey(facts, checks) : `${facts.head} ${step}`}`))) return undefined
-  lastStop.set(key, `${step} ${pressing}`)
+  lastStop.set(key, sentOn)
   // A check still missing is worth a reminder, a branch that is done is not
   const text = (await stepNote($, w, state)) ?? (step === 'ship' ? undefined : reminder(facts, checks))
   return text === undefined ? undefined : { text, isPressing: pressing }
