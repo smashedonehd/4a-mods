@@ -1,6 +1,6 @@
 # Next Step
 
-After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It also has Claude name the model of each subagent by the kind of work. It starts no check itself, calls no model and never asks you.
+After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work. It starts no check itself, calls no model and never asks you.
 
 ```bash
 claude plugin install next-step@4a-mods
@@ -11,13 +11,17 @@ claude plugin install next-step@4a-mods
 Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
-2. **Simplify:** over 400 lines of code and no simplify pass on the branch yet. One agent on Sonnet, before the review.
+2. **Simplify:** over 400 lines of code that no simplify pass has seen; before the merge of a branch over 400 lines, over 200 of them. One agent on Sonnet, before the review, which commits its own changes. It compares what is new with the whole project, uses what is there already, edits only this branch's code and reports what older code would need.
 3. **Review:** none yet that is strong enough. Up to 50 lines of code, or text only: Sonnet. More, or a sensitive file (login, payments, database, permissions, Claude's settings and hooks): Opus, security included, the files named. There a review on Haiku or Sonnet does not count, except for its NOT READY: it may object, not approve. On a branch with sensitive files a review without a verdict does not count either. The order also asks for tests that fail when the code is broken, for running it twice, interrupted, with a missing value and with a lot of data, and for trying real data; and Claude is to see the change running first.
 4. **Fix:** the last review said NOT READY and nothing was committed since.
 5. **Re-review:** a NOT READY still stands, until a review that is strong enough says READY; or since the last review that counts a sensitive file of the branch changed, or more than 50 lines of its code did.
-6. **Ship:** all done; fix the small findings that are left, then push, PR and merge as your rules say.
+6. **Ship:** all done, or you let it through; fix the small findings that are left, then push, PR and merge as your rules say.
 
 READY means that nothing of medium weight or worse is open. Small findings are listed and fixed before the merge without another round, also when the fixes take a branch that Sonnet reviewed over 50 lines.
+
+**During the work or before the merge:** 400 lines are a piece of work. A simplify pass, a first review or a re-review that more than that waits for is due before Claude goes on. Anything less is due when the work is finished. So 50 changes of 50 lines get five passes and five reviews on the way and one of each at the end.
+
+**New since the last pass** is counted from the pass's own last commit, so what it rewrote asks for no other one. Neither do fixes after a review: the lines changed between a NOT READY and the next verdict are left out, unless one such round is over 400 lines itself.
 
 Lines of code are added plus deleted ones. Text, data, lock files and generated files do not count; a file of an unknown kind does.
 
@@ -25,13 +29,30 @@ Lines of code are added plus deleted ones. Text, data, lock files and generated 
 
 A step is told in full once. After that this chat reads only what is still missing, and of a finished branch nothing more.
 
-- **After a commit** by the main conversation: the step that is due, unless this chat was told the same last.
+- **After a commit** by the main conversation: the step that is due, unless this chat was told the same last. A step that has grown over 400 lines is told again, as one to do before going on.
 - **With a subagent's report**, if the agent is a check of a branch worked on here or worked on one itself: the step that is due, unless told already.
-- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
-- **Before `gh pr merge`** of a branch it knows, when a step is missing: denied once for a head, with what is missing. The same command again goes through.
+- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. What can wait for the merge, after an earlier pass or a review that did not refuse, is told once and not at every new commit. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
+- **Before `gh pr merge`** of a branch it knows, when a step is missing: denied, each time, with what is missing.
 - **After a merge** by `gh pr merge`: once, to get the change to where it is really used and to check there that it works.
 
 An error of the mod, of `git` or of `gh` never holds up a turn, a commit or a merge.
+
+## Letting a merge through
+
+Type `/next-step skip` to have a branch merged although a check is missing. It is about the branch whose merge was denied last in this chat, else the one checked out here; name another one behind it (`/next-step skip feat/x`). It holds for that branch at that commit: a new commit or a merge ends it. It is kept with the branch, so you can type it in another chat or after `/clear`.
+
+Only you can do this. The command counts when typed in a terminal, in the desktop app or through Remote Control. It does not count from a plugin, another session, a schedule, a `claude -p` or a session that Claude started, and no prompt is ever read for a yes. Claude is told not to ask for it only to save time.
+
+**A check ran, but the merge is denied for it?** Then it was not recorded. This happens when
+
+- the mod was reloaded or Claude Code restarted while it ran,
+- it ran as an agent of a workflow, a teammate or a remote agent,
+- its prompt named no branch, only a file or a pull request's number, or several branches,
+- the review ended without a clear verdict, or with a READY that has a condition behind it, while a NOT READY stands or sensitive files need a verdict,
+- a skill did the review of a branch with sensitive files, or of one that was refused before,
+- it committed on the branch itself, which no reviewer may.
+
+A new agent with "review" (or "simplify") first in its description and the branch in its prompt, which goes over the check once more, is recorded. The denial tells Claude so.
 
 ## Models of subagents
 
@@ -68,7 +89,10 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - Agents of a workflow, teammates and remote agents hand in no report a mod can read, so their checks are not recorded. Neither is a skill's verdict: its review counts as done, except on a branch with sensitive files.
 - A session counts as headless unless the engine says that somebody attends it (`CLAUDE_CODE_SESSION_ATTENDED` of `$.process.hookEnv()` is `1`). When the engine cannot say, the mod is silent at the end of a turn. A `claude -p` with the app's `CLAUDE_CODE_ENTRYPOINT=claude-desktop` in its environment but no `CLAUDE_CODE_CHILD_SESSION` counts as attended, so it is told too.
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
-- When the reviewed commit no longer exists in the repository, the mod says nothing about the branch.
-- Built and tried on Claude Code 2.1.357; the first version also on 2.1.355, older ones not.
+- When the reviewed commit no longer exists in the repository, the mod says nothing about the branch and lets its merge through. A simplify pass whose commit is gone counts as done.
+- What a simplify pass rewrote is known from the commits of its own agent or session. When another one commits it, as after the `simplify` skill in the main conversation, or the commit is missed (above), it counts as new code and may ask for one more pass.
+- A merge is held back only in Claude's Bash and PowerShell commands that are found as above. A merge on the web, by `gh api`, in a script file or in your own terminal is not.
+- A terminal opened without Claude's environment, and started with the command (`claude "/next-step skip feat/x"`), looks like you typing. So does a program that types into a terminal, or that feeds the app's message format to a `claude` under the app's name. The lock is for a Claude that forgets, not for one that sets out to get around it.
+- Built and tried on Claude Code 2.1.358, 0.2 on 2.1.357; the first version also on 2.1.355, older ones not.
 
 MIT, by 4AM.
