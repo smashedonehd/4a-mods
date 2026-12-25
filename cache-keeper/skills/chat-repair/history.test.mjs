@@ -158,7 +158,7 @@ part('rows', [
 assert.deepEqual(history({ parts: ['rows'], root, outDir }).events.map(e => [e.text, e.files.length, replies(e)]), [['like this (with a picture)', 1, []], ['/draw a cat, asleep', 0, ['A cat.']]])
 
 // A handoff in a paste is none of the user's messages, what was typed with it is one.
-part('pasted', [ask(50, 'go'), ask(60, `what is open?\n\n<pasted_content id="91f7">\n# Session Handoff: t\n\n## Deferred + open questions\n- User asked: a sitemap\n\n## The user's own words\nCopied.\n\n- go\n</pasted_content id="91f7">\n`), say(61, 'A sitemap.')])
+part('pasted', [ask(50, 'go'), ask(60, `what is open?\n\n<pasted_content id="91f7">\n# Session Handoff: t\n\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n\n## The user's own words\nCopied.\n\n- go\n</pasted_content id="91f7">\n`), say(61, 'A sitemap.')])
 const paste = history({ parts: ['pasted'], root, outDir })
 assert.deepEqual(paste.events.map(e => [e.text, !!e.carried, replies(e)]), [['go', false, []], ['what is open?', false, ['A sitemap.']]])
 assert.deepEqual(paste.handoffs.map(x => x.items), [['User asked: a sitemap']])
