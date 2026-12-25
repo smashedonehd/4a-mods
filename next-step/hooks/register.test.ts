@@ -10,6 +10,8 @@ type Repo = {
   diff: [string, number][]
   /** Files changed between an older commit (`c1`) and the head, or another one (`c1..c2`), by 60 lines where no number is given */
   since: Record<string, (string | [string, number])[]>
+  /** Commits that no longer exist */
+  gone?: string[]
   /** The head at the time its reflog is asked for, when it was another */
   was?: string
   isDirty?: boolean
@@ -112,6 +114,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (args[0] === 'cat-file') return answer('', said.includes(r.head) ? 0 : 1)
     if (args[0] === 'status') return answer(r.isDirty ? ' M src/a.ts\n' : '')
     const between = args[args.length - 3] ?? ''
+    if (r.gone?.includes(between)) return answer('', 128)
     if (args.includes('--numstat') && !args.some(a => a.includes('...')))
       return answer((r.since[`${between}..${args[args.length - 2]}`] ?? r.since[between] ?? []).map(f => (typeof f === 'string' ? [f, 60] : f)).map(([p, n]) => `${n}\t0\t${p}\0`).join(''))
     if (args.includes('--numstat')) return answer(r.diff.map(([p, n]) => `${n}\t0\t${p}\0`).join(''))
@@ -837,6 +840,16 @@ test('a pass ends where its own commits do: 500 lines that it rewrote ask for no
   expect(await report($, id, 'Nothing left.')).toContain(DONE)
 })
 
+test('a pass whose commit is gone after a rebase stands, and the rest is still told', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 900]] }) })
+  await start($)
+  await edit($)
+  await report($, await spawn($, 'Simplify feat/x'), 'Done.')
+  Object.assign(w.repos['/w/x'] as Repo, { head: (w.pr.headRefOid = 'c2'), gone: ['c1'] })
+  expect(await stop($)).toContain('no review yet')
+  expect((await sh($, MERGE)).deny).toContain('no review yet')
+})
+
 test('fixes after a NOT READY ask for no other pass', async ($, on) => {
   const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 900]] }) })
   const r = w.repos['/w/x'] as Repo
@@ -854,7 +867,7 @@ test('fixes after a NOT READY ask for no other pass', async ($, on) => {
 })
 
 test('a session of its own that simplifies ends at its own commits', async ($, on) => {
-  const w = world(on, { ...app(), '/w/x': repo({ git: APP, diff: [['src/a.ts', 900]] }) }, APP_OURS)
+  const w = world(on, { ...app(), '/w/x': repo({ git: APP, was: 'c1', diff: [['src/a.ts', 900]] }) }, APP_OURS)
   await start($)
   await begin($, 'Simplify feat/x')
   await commit($, w, 'c2', { command: 'cd /w/x && git commit -m x' })
