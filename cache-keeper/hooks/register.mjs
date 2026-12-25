@@ -262,14 +262,17 @@ async function releaseIfFree($) {
 // of it: that must say who sent it, for Claude to answer and not to take it for the
 // user's
 const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="[^"]+"/
+// Plan Keeper takes the plan such a line names from any prompt this mod sends (its
+// HANDOFF_PLAN): a report with one is not sent again
+const PLAN_LINE = /^Plan: .+\.md\s*$/m
 
 // What cannot be sent again as it came passes the hold: a command, attachments,
 // @file mentions (a plugin's prompt does not expand them), and a prompt the
-// person does not see as typed, unless it is a report
+// person does not see as typed, unless it is such a report
 function canHold(e) {
   if (!e.origin || e.origin.kind === 'plugin' || e.command) return false
   if (e.attachments && e.attachments.length) return false
-  if (e.isMeta) return e.origin.kind.startsWith('peer') && REPORT.test(e.text)
+  if (e.isMeta) return e.origin.kind.startsWith('peer') && REPORT.test(e.text) && !PLAN_LINE.test(e.text)
   return !/(^|\s)@\S/.test(String(e.text || ''))
 }
 
@@ -1001,6 +1004,7 @@ async function clearAndContinue($) {
 // clearAndContinue's finally. Resolves to true when a turn came before the clear:
 // nothing is cleared, and that turn needs a fresh handoff.
 async function clearAndSend($) {
+  const turnId = S.turnId
   if (!(await handoffReady($))) return !!H.clearDue && S.working
   // Taken before /clear empties H; git reads while the chat clears
   const live = liveState($).catch(() => '')
@@ -1015,7 +1019,7 @@ async function clearAndSend($) {
   const fid = H.fid
   const latest = H.file
   // Reading the above took a while
-  if (!H.fromDisk && (S.working || H.clearDue === 'stale')) return true
+  if (!H.fromDisk && (S.working || S.turnId !== turnId)) return true
   H.mine = true
   setPhase($, 'clearing chat')
   try {
@@ -2030,8 +2034,7 @@ async function heartbeat($, force) {
 // A reload (a changed setting is one) starts S over: a running keep-warm goes on
 // from this chat's last heartbeat, with what its next ping is timed by. Not over a
 // cache gone cold meanwhile (a restart after a crash): the ping would rewrite it all
-async function restoreKeepWarm($) {
-  const was = await $.store.get('hb:' + S.id)
+function restoreKeepWarm(was) {
   if (!was || !was.keepWarm || !(was.keepWarmUntil > now) || cacheState({ ...was, keepWarm: false }).kind === 'cold') return
   for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'pings', 'pingUsd', 'lastActivity']) S[k] = was[k] || S[k]
   if (was.ttlMin && was.ttlMin !== ttlMin()) Object.assign(S, { ttlMin: was.ttlMin, ttlSource: 'measured' })
@@ -2223,6 +2226,8 @@ export function register(on, options) {
     now = await $.clock.now()
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     S.id = await $.session.id()
+    // Read before a turn's start or end during this hook writes a new one
+    const was = await $.store.get('hb:' + S.id).catch(() => null)
     S.cwd = await $.session.cwd()
     windows = /^[A-Za-z]:/.test(home) || /^[A-Za-z]:/.test(S.cwd)
     S.label = basename(S.cwd)
@@ -2242,7 +2247,7 @@ export function register(on, options) {
     names.board = (await registerCommand($, 'board', 'Every local Claude Code session: state, context, cache, cost', '', true)) || names.board
     names.handoff = (await registerCommand($, 'handoff', 'Write a session handoff, then clear this chat and continue with it (/handoff keep: keep the chat, /handoff continue)', '[continue|keep]')) || names.handoff
     $.clock.every(HEARTBEAT_EVERY, () => tick($).catch(() => {}))
-    await restoreKeepWarm($)
+    restoreKeepWarm(was)
     await heartbeat($, true)
     // Old handoffs go once the session is up, off its start
     $.clock.after(15000, () => void pruneHandoffs($))

@@ -109,6 +109,7 @@ async function boot(cwd, id, opts = {}) {
         throw new Error('ENOENT ' + p)
       },
       list: async (dir) => {
+        if (opts.onList) await opts.onList(fire)
         const below = [...files.keys()].filter((k) => k.startsWith(dir + '/')).map((k) => k.slice(dir.length + 1))
         return [
           ...below.filter((n) => !n.includes('/')).map((name) => ({ name, kind: 'file', size: 1, mtimeMs: mtimes.get(`${dir}/${name}`) || T, isLink: false })),
@@ -1802,6 +1803,9 @@ await check('nothing held: the handoff names no newer message; a failed send let
   assert.ok(s.fills[0].text.startsWith(HANDOFF_LEAD) && s.fills[0].text.endsWith(SAVED), 'the handoff as it was')
   assert.ok(!/newest/.test(s.fills[0].text.split('\n')[0]))
   assert.deepEqual(s.fills[1], { text: 'and also this', mode: 'append' })
+  // A report that ended up in the box behind the handoff is still not the user's
+  const own = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
+  assert.deepEqual(nextWords({ text: s.fills[0].text + '\n' + wrapped('a report'), asUser: true }), own)
 })
 
 // A chat whose writes wait: write() lets the running one finish, and its handoff says
@@ -1903,6 +1907,25 @@ await check('a turn that starts while the clear reads git: the clear waits for i
   await settle()
   assert.equal(clears(), 0, 'not inside the turn')
   await s.end({ turnId: 't1' })
+  await write()
+  assert.equal(clears(), 1)
+  assert.deepEqual(writes(), ['write 2'])
+})
+
+await check('a short turn inside that reading counts too, also when the clear was a press', async () => {
+  let git
+  const gate = new Promise((r) => (git = r))
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late8', 'late0090-0', { transcript: '/t/late0090-0.jsonl' })
+  await s.run('handoff', 'keep')
+  await write()
+  const stat = s.fs.stat
+  s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
+  await s.press('ck-ho-clear')
+  await slipIn('t1')
+  await s.end({ turnId: 't1' })
+  git()
+  await settle()
+  assert.equal(clears(), 0)
   await write()
   assert.equal(clears(), 1)
   assert.deepEqual(writes(), ['write 2'])
@@ -2247,7 +2270,7 @@ await check('auto clear on: a subagent report while the handoff is written waits
   store.set('settings', { ...OFF })
 })
 
-await check('auto clear on: a report is held whole, its sender with it; one that names none, or another hidden prompt, is not', async () => {
+await check('auto clear on: a report is held whole, its sender with it; one that names none, one that Plan Keeper would take for a handoff, or another hidden prompt, is not', async () => {
   store.set('settings', { ...OFF, autoClear: true })
   const timers = []
   const s = await boot('/w/ac9', 'ac000203-0', { timers })
@@ -2255,7 +2278,7 @@ await check('auto clear on: a report is held whole, its sender with it; one that
   const submit = (text, kind = 'peer') => s.fire('prompt.submit', { text, isMeta: true, wait: false, origin: { kind } })
   const other = '<cross-session-message from="local_1" from-name="other chat">\nsee @src/a.ts\n</cross-session-message>'
   assert.ok((await submit(other))?.drop, 'an @ names no file there: nothing would be left out')
-  for (const [text, kind] of [['no wrapper'], ['<agent-message>\nno sender\n</agent-message>'], ['<task-notification>\nhot reloading is on\n</task-notification>', 'task-notification'], ['about <agent-message from="x">', 'unclassified']]) assert.ok(!(await submit(text, kind))?.drop, text)
+  for (const [text, kind] of [['no wrapper'], ['<agent-message>\nno sender\n</agent-message>'], ['<task-notification>\nhot reloading is on\n</task-notification>', 'task-notification'], ['about <agent-message from="x">', 'unclassified'], [wrapped('Done.\nPlan: /tmp/other.md')]]) assert.ok(!(await submit(text, kind))?.drop, text)
   await flush(timers)
   assert.deepEqual(s.sent.slice(1), [{ text: other }])
   store.set('settings', { ...OFF })
@@ -3018,6 +3041,14 @@ await check('a reload keeps keep warm on, with its hours, time, pings and cost, 
   assert.equal(s2.prompts.length, 1, 'the ping went out')
   assert.match(s2.prompts[0], /keep-alive ping/)
   assert.equal(store.get('hb:kw000001-0').pings, 3)
+})
+
+await check('a turn that ends while the mod reloads does not write keep warm off over the record', async () => {
+  const s = await boot('/w/kw4', 'kw000008-0', {})
+  await s.step()
+  await s.run('keepwarm', '1')
+  await boot('/w/kw4', 'kw000008-0', { onList: (fire) => fire('turn.complete', { reason: 'answer' }) })
+  assert.equal(store.get('hb:kw000008-0').keepWarm, true)
 })
 
 await check('a reload restores no keep warm that ended, was turned off, whose cache is cold, or belongs to the chat before a /clear', async () => {
