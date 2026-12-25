@@ -385,6 +385,7 @@ const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody ch
 // Behind the note, in its line: hasWords() takes no other shape. Every later handoff says it
 // again, so it names no chat
 const GAP_NOTE = " Messages of the user's may be missing here: a transcript that holds them could not be found or read. Where a wish or a rule may be among them, ask the user."
+const SAYS_GAP = new RegExp(`\\n${WORDS_HEADING}\\n[^\\n]*${GAP_NOTE}(?:\\n|$)`)
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
@@ -580,7 +581,8 @@ export function wordsIn(handoff) {
   const at = handoff.lastIndexOf('\n' + WORDS_HEADING + '\n')
   const lines = at < 0 ? [] : handoff.slice(at + WORDS_HEADING.length + 2).split('\n')
   const words = []
-  let i = lines.findIndex((l) => l.startsWith('- '))
+  // Below the note, which may stand alone (GAP_NOTE): what follows it then was typed there
+  let i = lines.findIndex((l, n) => n > 0 && l)
   while (i >= 0 && i < lines.length) {
     // An empty line of a message holds two spaces, which may be trimmed on the way. No
     // empty line stands between two messages: a dash behind one is other text
@@ -588,7 +590,7 @@ export function wordsIn(handoff) {
     while (lines[next] === '') next++
     const line = lines[next] || ''
     if (next === i && line.startsWith('- ')) words.push(line.slice(2))
-    else if (line.startsWith('  ')) words[words.length - 1] += '\n'.repeat(next - i + 1) + line.slice(2)
+    else if (words.length && line.startsWith('  ')) words[words.length - 1] += '\n'.repeat(next - i + 1) + line.slice(2)
     else break
     i = next + 1
   }
@@ -606,8 +608,9 @@ export function wordsIn(handoff) {
 // note may have swallowed the start of a message; a heading typed later hides the real one
 function hasWords(handoff) {
   const [, section, more] = handoff.split(`\n${WORDS_HEADING}\n`)
-  return more === undefined && /^(?:(?!\[\.\.\. cut).)*\n\n- /.test(section)
+  return more === undefined && HAS_WORDS.test(section)
 }
+const HAS_WORDS = new RegExp(`^(?:(?!\\[\\.\\.\\. cut).)*(?:\\n\\n- |${GAP_NOTE}(?:\\n|$))`)
 
 // A message without what was put around it, its line ends as \n
 const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
@@ -630,6 +633,9 @@ export function handoffIn(text, isStored = false) {
 // "Open (needs the user's answer): none.", "User asked: none open.", not "Open: none of
 // them fits" nor "none open; the merge waits": what says more may be an item
 const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
+
+// Whether a row is a handoff that says messages are missing
+export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
 
 // A section of a handoff, from its first line on, '' for none
 const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''

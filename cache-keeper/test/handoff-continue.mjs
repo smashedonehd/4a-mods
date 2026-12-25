@@ -54,8 +54,9 @@ const MESSAGES = [
   },
   { role: 'user', text: 'Also look at acme/tool#7', toolUses: [] },
 ]
-// The handoff as saved: the fork's reply, then the user's own messages
-const SAVED = GOOD.trim() + '\n\n' + wordsSection(MESSAGES.filter((m) => m.role === 'user').map((m) => m.text))
+// The handoff as saved: the fork's reply, then the user's own messages. A chat has no
+// transcript file here unless a test gives it one, so the note says that some may be missing
+const SAVED = GOOD.trim() + '\n\n' + wordsSection(MESSAGES.filter((m) => m.role === 'user').map((m) => m.text), true)
 const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 
 // opts: working (a turn runs), fork (prompt -> result or promise), messages
@@ -1733,6 +1734,61 @@ await check('a chat that only got an accepted plan is not taken for an empty one
   assert.ok(r.saved, 'a handoff is written')
 })
 
+// ======================= a gap is said in every handoff after it =======================
+
+await check('messages that could not be found: the note says so over three clears, once, with one toast', async () => {
+  const chat = async (id, rows) => {
+    const r = await handOffAmong(id, { [inFolder(id)]: rows }, { box: true })
+    await r.s.press('ck-ho-clear')
+    return { ...r, sent: r.s.sent[0].text }
+  }
+  const a = await chat('gaps0001-0', [...header('gaps0001-0', ['fork', 'gaps0001-src']), ...compaction('cut-30'), typed('one')])
+  hasGap(a)
+  const b = await chat('gaps0002-0', [typed(a.sent, byKeeper), typed('two')])
+  hasGap(b, null)
+  const c = await chat('gaps0003-0', [joined('and wider', b.sent), typed('three')])
+  hasGap(c, null)
+  // Found missing again, in a chat that got a handoff which says so
+  const d = await chat('gaps0004-0', [...header('gaps0004-0', ['fork', 'gaps0004-src']), ...compaction('cut-31'), typed(`see${pasted(c.sent)}`), typed('four')])
+  hasGap(d)
+  assert.deepEqual(d.words, ['one', 'two', 'and wider', 'three', 'see', 'four'])
+  assert.match(files.get(drafts().find((k) => k.includes('gaps0003'))), GAP)
+  // Without a transcript, from the messages Claude Code gives
+  const e = await boot('/w/fork', 'gaps0005-0', { messages: [{ role: 'user', text: d.sent, toolUses: [] }] })
+  await e.run('handoff', 'keep')
+  assert.match(files.get(handoffs().find((k) => k.includes('gaps0005'))), GAP)
+  // A message that quotes the note says nothing about the chat
+  const quote = await chat('gaps0006-0', [typed(sentWith([`what is this?\n## The user's own words\n${GAP.exec(a.saved)[0]}`]), byKeeper), typed('go on')])
+  assert.deepEqual([quote.toasts, quote.saved.split('\n\n- ')[0].includes('may be missing here')], [[], false])
+})
+
+await check("the chat's own transcript cannot be read or is too big: the toast, and the note says that messages may be missing", async () => {
+  for (const [id, opts, why] of [['gaps0007-0', { readFail: true }, 'EIO'], ['gaps0008-0', {}, 'the transcript is over 512 MiB']]) {
+    if (!opts.readFail) sizes.set(inFolder(id), 600 * 1024 * 1024)
+    const r = await handOffAmong(id, { [inFolder(id)]: [typed('one')] }, opts)
+    sizes.delete(inFolder(id))
+    assert.equal(r.toasts.length, 1)
+    assert.ok(r.toasts[0].startsWith(`toast:Could not read all your messages for the handoff: ${why}`), r.toasts[0])
+    assert.match(r.saved, GAP)
+    assert.deepEqual(r.words, ['Fix the parser in D:\\proj\\src\\parse.mjs please', 'Also look at acme/tool#7'])
+  }
+})
+
+await check('a section that holds the note alone: what is typed behind it, in front of it or with it stays a message of the user', async () => {
+  const sent = `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n\n${wordsSection([], true)}`
+  assert.deepEqual(wordsOf(typed(sent, byKeeper), typed('go on')), ['go on'])
+  assert.deepEqual(wordsOf(typed(sent + '\n\nstart with the tests\n- a list\n\nand soon')), ['start with the tests\n- a list\n\nand soon'])
+  assert.deepEqual(wordsOf(typed(sent + '\nright below it')), ['right below it'])
+  // They look like messages added to it: none is lost
+  assert.deepEqual(wordsOf(typed(sent + '\n\n- first the menu\n- then the page')), ['first the menu', 'then the page'])
+  assert.deepEqual(wordsOf(typed(addWords(sent, ['sent late', 'and\n\nthis']) + '\n\nlast', byKeeper)), ['sent late', 'and\n\nthis', 'last'])
+  const call = joined('make it green', sent)
+  assert.deepEqual(wordsOf(call, typed('go on')), ['make it green', 'go on'])
+  assert.deepEqual(openItems(userRows(call)), ['User asked: a sitemap'])
+  assert.deepEqual(wordsOf(joined('make it green', sent + `\n\n${CALL}and soon`)), ['make it green', 'and soon'])
+  assert.deepEqual(wordsOf(typed(`compare${pasted(sent + '\n\nNoted.')}`)), [`compare${pasted('Noted.')}`.trim()])
+})
+
 // ======================= the pipeline =======================
 
 await check('/handoff keep: six steps, draft first, the handoff saved and checked, the card ready, no clear', async () => {
@@ -2458,7 +2514,8 @@ await check('held messages go with the handoff: named in its first line, each a 
 await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
   let release
   const gate = new Promise((r) => (release = r))
-  const s = await boot('/w/with2', 'with0002-0', { messages: MESSAGES.slice(1, 2), fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  files.set('/t/with0002-0.jsonl', typed('not a word of the user', { origin: { kind: 'peer' } }))
+  const s = await boot('/w/with2', 'with0002-0', { transcript: '/t/with0002-0.jsonl', messages: MESSAGES.slice(1, 2), fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
   await s.run('handoff')
   assert.ok((await s.fire('prompt.submit', { text: 'and also this', wait: false, origin: { kind: 'composer' } }))?.drop)
   release()

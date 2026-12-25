@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, rowsBefore, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -663,7 +663,8 @@ async function withEarlier($, own) {
 }
 
 // The user's messages for the handoff as userRows() gives them, the handoff this
-// chat started from included: { rows, hasGap, isCut }, see withEarlier(). isCut: the chat goes on from another one, see newTranscript().
+// chat started from included: { rows, hasGap, isCut }. hasGap: some may be missing, here or
+// already in that handoff; isCut: the chat goes on from another one, see newTranscript().
 // Never rejects: without the transcript file it is what $.session.messages() has, and a
 // toast says what that lacks.
 async function userMessages($, messages) {
@@ -676,9 +677,9 @@ async function userMessages($, messages) {
     else if (messages.length) throw new Error('its transcript file was not found')
   } catch (err) {
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
-    found = { rows: messageRows(messages), hasGap: false }
+    found = { rows: messageRows(messages), hasGap: true }
   }
-  return { ...found, isCut: !!own.cut }
+  return { rows: found.rows, hasGap: found.hasGap || found.rows.some(saysGap), isCut: !!own.cut }
 }
 
 // Step 2: the files the conversation used that are still files on disk,
