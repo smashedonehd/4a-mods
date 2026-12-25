@@ -430,12 +430,38 @@ function ownText(raw, hasPicture = false) {
   return text.replace(BARE_KEY, SECRET) + picture
 }
 
+// A paste as Claude Code marks it in a message. Its own tags in one get a backslash.
+const PASTED = /\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">$/gm
+const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
+// The text that was sent, or the saved file
+const PASTED_HANDOFF = new RegExp(`^(?:${HANDOFF_LEAD}[\\s\\S]*?\\n)?# Session Handoff\\b`)
+
+// A row of userRows(), and each handoff the user pasted into it as a row of its own, as
+// if it had been sent. The row keeps what was typed around it, and as a paste what the
+// paste holds behind the handoff. One cut short is a handoff too: without its section it
+// has no word of the user, a piece that lacks the start stays a paste.
+function splitPastes(row) {
+  const message = String(row.text || '').replace(/\r\n?/g, '\n')
+  if (NOT_TYPED.test(bareText(message).trim())) return [row]
+  const handoffs = []
+  const text = message.replace(PASTED, (paste, id, content) => {
+    const found = unescaped(content).trimStart()
+    if (!PASTED_HANDOFF.test(found)) return paste
+    const handoff = found.startsWith(HANDOFF_LEAD) ? found : `${HANDOFF_LEAD}\n\n${found}`
+    const { rest } = wordsIn(handoff)
+    handoffs.push({ at: row.at, text: handoff.slice(0, handoff.length - rest.length) })
+    // A lone dash is a row cut short
+    return /[^\s-]/.test(rest) ? `\n\n<pasted_content id="${id}">\n${rest.trim()}\n</pasted_content id="${id}">` : ''
+  })
+  return handoffs.length ? [{ ...row, text }, ...handoffs] : [row]
+}
+
 const contentText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n') : '')
 
 // The user's messages in a transcript JSONL, in order: { at, text, hasPicture }. A message
 // sent while Claude worked is an attachment row and never reaches
 // $.session.messages(); an answer in a question dialog and the reason for refusing
-// a tool call are a tool's result.
+// a tool call are a tool's result. A handoff in a paste is a row of its own.
 export function userRows(jsonl) {
   const out = []
   for (const line of String(jsonl || '').split(/\r?\n/)) {
@@ -471,7 +497,7 @@ export function userRows(jsonl) {
       if (said && !NOT_TYPED.test(said[1])) out.push({ at, text: `(refusing a tool call) ${said[1]}` })
     }
   }
-  return out
+  return out.flatMap(splitPastes)
 }
 
 // The messages a handoff's own section holds, as they were, and what follows the
@@ -516,13 +542,13 @@ const HANDOFF_BEHIND = new RegExp(`^${HANDOFF_LEAD}(?: \\((?:saved at|written) |
 
 // A message's handoff and what the user said before it, '' for none. The app joins
 // the lines of a voice call and the handoff sent after them into one row. A handoff
-// behind typed text is a paste and stays part of the message; a stored message lost
-// its call lead, so there the two look alike. Of two the last counts: the user's text
-// may stand between them.
+// behind typed text is a paste and stays part of the message (splitPastes took a marked
+// one out); a stored message lost its call lead, so there the two look alike, but for a
+// marked paste. Of two the last counts: the user's text may stand between them.
 export function handoffIn(text, isStored = false) {
   const bare = bareText(text)
   if (!isStored && isHandoff(bare)) return { said: '', handoff: bare }
-  const at = isStored || bare.startsWith('Spoken on a voice call') ? [...bare.matchAll(HANDOFF_BEHIND)].at(-1)?.index : undefined
+  const at = isStored || bare.startsWith('Spoken on a voice call') ? [...bare.replace(PASTED, (paste) => 'x'.repeat(paste.length)).matchAll(HANDOFF_BEHIND)].at(-1)?.index : undefined
   return { said: bare.slice(0, at), handoff: at === undefined ? '' : bare.slice(at) }
 }
 
@@ -540,8 +566,8 @@ const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) 
 // one has, so that one's open items went into its own, reworded
 function isLater(handoff, earlier) {
   if (!savedAt(earlier) || savedAt(handoff) <= savedAt(earlier)) return false
-  const { words } = wordsIn(handoff)
-  const before = wordsIn(earlier).words
+  const words = wordsIn(handoff).words.map(unescaped)
+  const before = wordsIn(earlier).words.map(unescaped)
   return before.length > 0 && before.every((w) => words.includes(w))
 }
 
@@ -594,10 +620,10 @@ export function ownWords(rows) {
     const isWhole = said && !hasWords(handoff)
     const { words, rest } = wordsIn(isWhole ? '' : handoff)
     // Of a second handoff, pasted by the user, only what the first does not hold
-    const had = [...carried]
+    const had = carried.map(unescaped)
     // The last ones may have come with it as they were typed (addWords)
     for (const word of words.map((w) => ownText(w)).filter(Boolean)) {
-      const i = had.indexOf(word)
+      const i = had.indexOf(unescaped(word))
       if (i < 0) carried.push(word)
       else had.splice(i, 1)
     }
@@ -608,7 +634,7 @@ export function ownWords(rows) {
 
 // userRows() from $.session.messages() rows, for a chat without a transcript file.
 // They name no origin, so another plugin's prompt counts here
-export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').map((m) => ({ at: '', text: m.text }))
+export const messageRows = (messages) => (messages || []).filter((m) => m && m.role === 'user').flatMap((m) => splitPastes({ at: '', text: m.text }))
 
 // A message as a row of the section, which wordsIn() reads back
 const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')

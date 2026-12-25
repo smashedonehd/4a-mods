@@ -737,6 +737,56 @@ await check('a handoff pasted into a chat that already got one brings only the w
   assert.deepEqual(wordsOf(typed('yes'), typed(sentWith(words))), [...words, 'yes'], 'only a handoff is compared, not what was typed here')
 })
 
+// A paste as the terminal and the desktop app store it: behind the typed text, a tag in it with a backslash
+const pasted = (t, id = '91f7') => `\n\n<pasted_content id="${id}">\n${t.replace(/<(?=\/?pasted_content)/g, '<\\')}\n</pasted_content id="${id}">\n`
+const PASTED_WORDS = ['yes', `compare${pasted('a log\n\n- a line', 'ab12')}with that`, 'yes', '- a list\n- of two']
+// What the user can paste of a handoff: the text that was sent, and the saved file
+const pasteForms = (words, body = '## Decisions locked + what shipped\n- a choice of the agent') => {
+  const sent = sentWith(words, body)
+  return { sent, file: sent.slice(sent.indexOf('# Session Handoff')) + '\n' }
+}
+
+await check('a handoff in a paste is read like one that was sent, the text and the saved file, in a chat that got one and in a fresh one', () => {
+  const chat = typed(sentWith(PASTED_WORDS), byKeeper)
+  for (const [name, form] of Object.entries(pasteForms(PASTED_WORDS))) {
+    for (const before of [[], [chat]]) {
+      const of = (...rows) => wordsOf(...before, ...rows)
+      const at = `${name}, ${before.length ? 'a chat that got one' : 'a fresh one'}`
+      assert.deepEqual(of(typed(pasted(form)), typed('go on')), [...PASTED_WORDS, 'go on'], at)
+      assert.deepEqual(of(typed(`shorten this${pasted(form)}but keep the list`)), [...PASTED_WORDS, 'shorten this\nbut keep the list'], at + ', text around it')
+      assert.deepEqual(of(queued(`shorten this${pasted(form)}`)), [...PASTED_WORDS, 'shorten this'], at + ', sent while Claude works')
+      assert.deepEqual(of(typed([PICTURE, said(`<system-reminder>x</system-reminder>${pasted(form.replace(/\n/g, '\r\n'))}`)])), [...PASTED_WORDS, '(only a picture)'], at + ', a picture')
+      assert.deepEqual(of(typed(`<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>${pasted(form)}</command-args>`)), [...PASTED_WORDS, '/draw'], at + ', behind a skill')
+      assert.deepEqual(of(typed(`both${pasted(form)}${pasted(form, 'cd34')}${pasted('a log')}`)), [...PASTED_WORDS, `both\n${pasted('a log')}`.trim()], at + ', twice and a log')
+    }
+  }
+})
+
+await check('what follows a handoff in a paste stays a paste, and a handoff cut short in one leaves no word of the agent', () => {
+  const words = ['make it green', 'two\n\nlines', 'and wider']
+  for (const [name, form] of Object.entries(pasteForms(words))) {
+    assert.deepEqual(wordsOf(typed(`why?${pasted(form.trimEnd() + '\n\nNoted, I go on.')}`)), [...words, `why?${pasted('Noted, I go on.')}`.trim()], name)
+    for (let n = form.indexOf('# Session Handoff') + 17; n < form.length; n++) {
+      const got = wordsOf(typed(`why?${pasted(form.slice(0, n))}`))
+      assert.equal(got.pop(), 'why?', `${name} ${n}`)
+      assert.ok(got.every((w, i) => (i < got.length - 1 ? words[i] === w : words[i].startsWith(w))), `${name} ${n}: ${JSON.stringify(got)}`)
+    }
+  }
+})
+
+await check('a paste that is no handoff, or only a piece from the middle of one, stays as it was, in every later handoff too', () => {
+  const { sent, file } = pasteForms(['a wish'])
+  const whole = ['a log', sent.split('\n')[0], file.slice(file.indexOf('## Decisions')), `it says:\n${sent}`, `> ${file.replace(/\n/g, '\n> ')}`, 'Handoff from my previous session is missing', '# Session Handoffs explained\nx']
+  for (const t of whole) {
+    const row = `see${pasted(t)}right?`
+    assert.deepEqual(wordsOf(typed(row)), [row], t.slice(0, 40))
+    assert.deepEqual(wordsOf(typed(sentWith([row, 'later', pasted(t).trim()]), byKeeper)), [row, 'later', pasted(t).trim()])
+  }
+  // Stored by an older version: a wrapped handoff in a row, the first one too
+  for (const t of [sent, file]) for (const row of [pasted(t).trim(), `see${pasted(t)}right?`]) assert.deepEqual(wordsOf(typed(sentWith([row, 'later', row]), byKeeper)), [row, 'later', row])
+  assert.deepEqual(wordsOf(typed(`Background (from the session that started this one): the user sent${pasted(sent)}`, { origin: undefined })), [], "in another session's brief")
+})
+
 await check("the user's words are the same after five more handoffs, pictures, skills and pasted handoffs among them", () => {
   let words = wordsOf(
     typed(sentWith(['yes', '/draw a cat', '(only a picture)']), byKeeper), typed(sentWith(['yes', '/draw a cat'])), typed([PICTURE, said('like this')]), typed([PICTURE]), typed([said('[Image #1]'), PICTURE]),
@@ -745,6 +795,10 @@ await check("the user's words are the same after five more handoffs, pictures, s
   const first = [...words]
   assert.deepEqual(first, ['yes', '/draw a cat', '(only a picture)', 'like this (with a picture)', '(only a picture)', '[Image #1]', '/draw a cat\n  asleep', 'yes', 'yes'])
   for (let i = 1; i <= 5; i++) assert.deepEqual((words = wordsOf(typed(sentWith(words), byKeeper), typed(sentWith(words)))), first, `round ${i}`)
+  // Pasted alone, a log with a tag in it among the words
+  const logs = [...first, `see${pasted('a <pasted_content> tag')}`.trim()]
+  words = logs
+  for (let i = 1; i <= 5; i++) assert.deepEqual((words = wordsOf(typed(sentWith(words), byKeeper), typed(pasted(pasteForms(words).file)))), logs, `round ${i}, wrapped`)
 })
 
 await check("the user's words pass unchanged through two clears, in order, whatever lines they hold", async () => {
@@ -827,6 +881,19 @@ await check('two handoffs of one chain in a chat give the open items of the newe
   assert.equal(earlierItems(await promptOf('open0014-0', [typed(newer, byKeeper), typed(saved('1458', ['- User asked: a sitemap'], ['go', 'a wish only here']))])), both, 'words of its own')
   assert.equal(earlierItems(await promptOf('open0015-0', [typed(newer, byKeeper), typed(saved('1458', ['- User asked: a sitemap'], []))])), both, 'no words to tell by')
   assert.equal(earlierItems(await promptOf('open0016-0', [typed(newer, byKeeper), typed(sentOpen(['- User asked: a sitemap']))])), both, 'no time to tell by')
+})
+
+await check('a pasted handoff gives its open items, and says where a fresh chat started', async () => {
+  const items = ['- User asked: a dark theme: half done']
+  const sent = sentOpen(items).replace('\n## Decisions', '\n## Where it started\nThe shop is new.\n\n## Decisions')
+  let n = 17
+  for (const form of [sent, sent.slice(sent.indexOf('# Session Handoff'))]) {
+    assert.equal(earlierItems(await promptOf(`open00${n++}-0`, [typed(`go on${pasted(form)}`)])), '1. User asked: a dark theme: half done')
+    assert.equal(earlierItems(await promptOf(`open00${n++}-0`, [typed(sent, byKeeper), typed(pasted(form))])), '1. User asked: a dark theme: half done')
+    assert.match(draftText({ cwd: '/w', rows: userRows(typed(pasted(form))), rawMessages: [], files: [], facts: gatherFacts([]) }), /\n## Where it started\nFrom the handoff this chat started from:\nThe shop is new\.\n/)
+    // Without a transcript file
+    assert.deepEqual(ownWords(messageRows([{ role: 'user', text: `go on${pasted(form)}` }])), ['go', 'go on'])
+  }
 })
 
 await check('a chat that started from no handoff has no block of earlier items', async () => {
