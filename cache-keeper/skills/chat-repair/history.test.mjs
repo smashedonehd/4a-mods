@@ -150,14 +150,14 @@ for (const [n, told] of [[1, [['go', false, 0], ['start now', true, 0], ['and fa
 
 // The line that asks for the first reply (from 1.22.0) is no message and no open item.
 const chain = line => {
-  const rows = [sentAt(60, ['User asked: a sitemap', 'Open: the colours'], ['go', 'lost words'], called('faster')), say(61, 'Going.'), sentAt(70, ['User asked: a sitemap'], ['go', 'lost words', 'faster'])]
+  const rows = [sentAt(60, ['User asked: a sitemap', 'Open: a reply in my own language before the usual work'], ['go', 'lost words'], called('faster')), say(61, 'Going.'), sentAt(70, ['User asked: a sitemap'], ['go', 'lost words', 'faster'])]
   for (const r of rows.filter(r => r.type === 'user')) r.message.content = r.message.content.replace('(saved at x)\n', `(saved at x)\n${line}`)
   part('first', [ask(50, 'go'), ...rows, say(71, 'Done.')])
   const { events, handoffs, dropped } = history({ parts: ['first'], root, outDir })
   return [events.map(e => [e.text, !!e.carried, replies(e)]), handoffs.map(x => x.items), dropped.map(d => d.item)]
 }
 assert.deepEqual(chain(`${firstReply(Date.parse(at(60)), 'x')}\n`), chain(''))
-assert.deepEqual(chain('')[1], [['User asked: a sitemap', 'Open: the colours'], ['User asked: a sitemap']])
+assert.deepEqual(chain('')[2], ['Open: a reply in my own language before the usual work'])
 
 // A skill typed by name is a message. A handoff's row of it, or of a picture, is the same message again, also without the name (before 1.21.0). The picture of another session's brief is none.
 const drawn = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }

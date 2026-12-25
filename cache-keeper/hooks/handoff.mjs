@@ -378,6 +378,8 @@ function shellLine(s) {
 
 // The first words of a handoff sent to a fresh chat (continuationHead)
 export const HANDOFF_LEAD = 'Handoff from my previous session'
+// Those of its line about the first reply (firstReply): Cache Keeper's own text, no part of the handoff
+export const FIRST_REPLY = 'Start your reply to this message, before any tool call,'
 const WORDS_HEADING = "## The user's own words"
 const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
 const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')

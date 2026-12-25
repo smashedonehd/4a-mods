@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -925,7 +925,7 @@ function continuationHead(plan, goal = '', isArmed = true) {
 // the user sees only that a plugin sent a prompt, and a mod cannot change that label
 export function firstReply(at, path) {
   const file = path ? ' After those lines, if you have the tool SendUserFile (it may be a deferred one), send me the handoff file with it; if you do not, say nothing of it.' : ''
-  return `Start your reply to this message, before any tool call, with two or three short lines in the language I write in: that you continue from the handoff written at ${fileStamp(at).slice(-4).replace(/..$/, ':$&')}, what is in progress, and what waits for me. Then go on with the work as usual.${file}`
+  return `${FIRST_REPLY} with two or three short lines in the language I write in: that you continue from the handoff written at ${fileStamp(at).slice(-4).replace(/..$/, ':$&')}, what is in progress, and what waits for me. Then go on with the work as usual.${file}`
 }
 
 // The head, its first line saying that the handoff's last n messages of the user are new
