@@ -590,6 +590,7 @@ await check("the user's words: a skill typed by name stays, with what was typed 
 await check("the user's words without a transcript file: a skill's bare name may be the model's or a plugin's and stays out", () => {
   const skill = (args) => ({ role: 'user', text: skillText('draw', args) })
   assert.deepEqual(ownWords(messageRows([skill(), skill(''), skill('a cat, asleep'), { role: 'user', text: '/draw' }])), ['/draw a cat, asleep', '/draw'])
+  assert.deepEqual(messageRows([{ role: 'user', text: `<system-reminder>x</system-reminder>\n${skillText('draw')}` }]), [], 'behind a reminder')
 })
 
 await check("the user's words: what the app puts in the place of an answer is not the user's", () => {
@@ -799,11 +800,31 @@ await check('two handoffs in one paste are two, and one quoted in a message of t
   }
   const doc = `see${pasted(`${a.file}\n# Session Handoff: what I want\n- save to disk`)}`.trim()
   assert.deepEqual(wordsOf(typed(doc)), [doc], "with a text of the user's behind it")
+  const behind = wordsOf(typed(`compare${pasted(`${a.sent.trimEnd()}\n\nNoted.\n\n${b.file.trimEnd()}\n\nAnd this log`)}`))
+  assert.deepEqual(behind, [...quoting, 'of the other chat', `compare${pasted('Noted.')}${pasted('And this log').slice(1)}`.trim()], 'behind the second one')
+})
+
+await check('a line of one handoff that quotes the first line of a sent one swallows nothing up to the next handoff', () => {
+  const body = (where, item) => `## Where it started\n${where}\n\n## Deferred + open questions\n- User asked: ${item}\n`
+  const draft = pasteForms(['a wish'], body('Handoff from my previous session (saved at /y.md).', 'a menu')).file
+  for (const two of Object.values(pasteForms(['of the other chat'], body('x', 'a page')))) {
+    const rows = userRows(typed(`compare${pasted(`${draft}\n${two}`)}`))
+    assert.deepEqual(ownWords(rows), ['a wish', 'of the other chat', 'compare'])
+    assert.deepEqual(openItems(rows), ['User asked: a menu', 'User asked: a page'])
+  }
+})
+
+await check('a paste of a great many first lines of a handoff and no title is read in no time', () => {
+  const t = `see${pasted('Handoff from my previous session (saved at /x.md).\nsome text of a line\n'.repeat(40000))}`.trim()
+  const from = Date.now()
+  assert.deepEqual(wordsOf(typed(t)), [t])
+  // Some 100 ms; reading on from every such line to the end, about a minute
+  assert.ok(Date.now() - from < 5000, String(Date.now() - from))
 })
 
 await check('a paste that is no handoff, or only a piece from the middle of one, stays as it was, in every later handoff too', () => {
   const { sent, file } = pasteForms(['a wish'])
-  const whole = ['a log', sent.split('\n')[0], file.slice(file.indexOf('## Decisions')), `it says:\n${sent}`, `> ${file.replace(/\n/g, '\n> ')}`, 'Handoff from my previous session is missing', '# Session Handoffs explained\nx', '# Session Handoff\n\nMy rules:\n- save to disk\n- ask first', '# Session Handoff plugin: what I want\n- save to disk', '# Session Handoff: what I want\n- save to disk', '# Session Handoff plugin\n\n## Where it started\nx', `${HANDOFF_LEAD}, shortened:\n\n${file}`]
+  const whole = ['a log', sent.split('\n')[0], file.slice(file.indexOf('## Decisions')), `it says:\n${sent}`, `> ${file.replace(/\n/g, '\n> ')}`, 'Handoff from my previous session is missing', '# Session Handoffs explained\nx', '# Session Handoff\n\nMy rules:\n- save to disk\n- ask first', '# Session Handoff plugin: what I want\n- save to disk', '# Session Handoff: what I want\n- save to disk', '# Session Handoff plugin\n\n## Where it started\nx', '# Session Handoff: mine\nThe part ## Where it started is for me\n- save to disk', `${HANDOFF_LEAD}, shortened:\n\n${file}`]
   for (const t of whole) {
     const row = `see${pasted(t)}right?`
     assert.deepEqual(wordsOf(typed(row)), [row], t.slice(0, 40))
@@ -963,6 +984,9 @@ await check('where a chat started: the handoff in its first message, else its ow
   const later = (start) => ({ start, open: 'Open in a handoff sent or pasted into this chat. Not checked since, some may be done:', asked: 'Open items of a handoff sent or pasted into this chat (rule 12 says where each goes):' })
   for (const first of [[typed(sent, byKeeper)], [typed(`go on${pasted(sent)}`)], [clear, name, typed(pasted(sent))]]) assert.deepEqual(texts([], ...first, typed('fix the menu')), started)
   assert.deepEqual(texts([], typed(sent, byKeeper), typed('fix the menu'), typed(sent, byKeeper)), started, 'the same one again')
+  const other = startedAt(sentOpen(['- User asked: a footer'], ['a third']), 'y')
+  const two = userRows([typed(sent, byKeeper), typed(pasted(other))].join('\n'))
+  assert.match(forkPrompt({ cwd: '/w', messages: 0, rows: two, rawMessages: [], files: [], facts: gatherFacts([]), openItems: openItems(two) }), /\nOpen items of a handoff sent or pasted into this chat /, 'another one pasted into a chat that started from one')
   for (const form of [sent, pasted(sent), `and this${pasted(sent)}`]) assert.deepEqual(texts([], clear, name, typed('fix the menu'), typed(form)), later('fix the menu'))
   assert.deepEqual(texts([], typed('/draw a cat'), typed(sent)), later('/draw a cat'))
   assert.deepEqual(texts([], typed([PICTURE]), typed(sent)), later('(only a picture)'))
@@ -1023,6 +1047,8 @@ await check('draft of a chat that began with a skill\'s name: where it started i
   const skill = typed(skillText('draw'))
   assert.equal((await draftOf('drft0012-0', [skill, typed('a cat, asleep')])).start, 'a cat, asleep')
   assert.equal((await draftOf('drft0013-0', [skill])).start, '/draw')
+  const halved = draftText({ cwd: '/w', rows: userRows(typed('a cat\uD800 asleep')), rawMessages: [], files: [], facts: gatherFacts([]) })
+  assert.match(halved, /\n## Where it started\na cat asleep\n/, 'half a character is left out')
   assert.equal((await draftOf('drft0014-0', [typed(sentOpen([], ['/draw', 'a cat, asleep']), byKeeper)])).start, 'a cat, asleep', 'the handoff does not say it')
 })
 

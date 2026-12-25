@@ -434,7 +434,10 @@ const PASTED = /(?<!\n)\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_co
 const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
 // The first line of a handoff as it is sent, not of a text about one
 const SENT_LEAD = `${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )`
-const HANDOFF_START = new RegExp(`^(?:${SENT_LEAD}[\\s\\S]*?\\n)?${HEADINGS[0]}:`, 'gm')
+// From the lead of a sent one to its title stands no section heading and no other lead:
+// without the first a quoted lead swallows the handoff behind it, without the second a
+// paste of many lead lines takes quadratic time
+const HANDOFF_START = new RegExp(`^(?:${SENT_LEAD}(?:(?!\\n(?:## |${SENT_LEAD}))[\\s\\S])*?\\n)?${HEADINGS[0]}:`, 'gm')
 
 // The handoffs a paste consists of, as sent or as saved, one cut short too; [] for any
 // other paste, also a text of the user's under the same title. A handoff quoted in one of
