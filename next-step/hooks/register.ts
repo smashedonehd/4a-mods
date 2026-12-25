@@ -3,7 +3,7 @@ import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isSensitive, parseNumstat, type Changed } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, isForLater, isLocked, isPressing, lastReview, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, dueReason, isForLater, isLocked, isPressing, lastReview, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -266,11 +266,11 @@ const isPerson = async ($: EngineInterface, origin: CommandRunInput['origin'] | 
   origin?.kind === 'bridge' ||
   (origin?.kind === 'composer' && (await $.process.hookEnv()).CLAUDE_CODE_SESSION_ATTENDED === '1' && !(await $.env.get('CLAUDE_CODE_CHILD_SESSION')))
 
-/** `/next-step skip [branch]`: lets the branch be merged as it is, at the commit it is at. */
+/** `/next-step skip [branch]`: lets the branch be merged as it is, at the commit it is at. The engine puts the mod's name before the answer. */
 const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 'args' | 'origin'>): Promise<string> => {
   const [isSkip, name] = /^\s*skip(?:\s+(\S+))?\s*$/.exec(args) ?? []
-  if (!isSkip) return 'next-step: `/next-step skip [branch]` lets a branch be merged although a check is missing.'
-  if (!(await isPerson($, origin))) return `next-step: nothing was let through. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
+  if (!isSkip) return '`/next-step skip [branch]` lets a branch be merged although a check is missing.'
+  if (!(await isPerson($, origin))) return `Nothing was let through. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
   let one = lastDenied.get(await $.session.id())
   if (!one || (name && one.owner.branch !== name)) {
     const here = await placeOf($, await $.session.cwd())
@@ -278,14 +278,14 @@ const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 
     const all = (await localsNear($, here)).filter(l => !l.isBase && !l.isRemote && l.branch === (name ?? here?.branch) && known.has(keyOf(l)))
     const own = all.filter(l => l.repo === here?.repo)
     const [owner, another] = own.length || !name ? own : all
-    if (!owner || another) return `next-step: nothing was let through: ${another ? 'several repositories have' : 'no checks are kept of'} ${name ?? 'the branch checked out here'}. Name the branch behind \`skip\`.`
+    if (!owner || another) return `Nothing was let through: ${another ? 'several repositories have' : 'no checks are kept of'} ${name ?? 'the branch checked out here'}. Name the branch behind \`skip\`.`
     one = { owner, head: await headOf($, owner) }
   }
   const { owner, head } = one
   const { facts, checks } = await stateOf($, owner, head)
-  if (!isLocked(facts, checks)) return `next-step: ${owner.branch} is not held back.`
+  if (!isLocked(facts, checks)) return `${owner.branch} is not held back.`
   if (!(await keep($, keyOf(owner), held => void (held.skipped = head)))) throw new Error('the record could not be written')
-  return `${reminder(facts, checks)}\nThe person lets ${owner.branch} be merged as it is at ${head.slice(0, 9)}. A new commit ends that.`
+  return `The person lets ${owner.branch} be merged as it is at ${head.slice(0, 9)}, though: ${dueReason(facts, checks)}. A new commit ends that.`
 }
 
 /** The step due on a branch, unless this conversation was told the same before. */
@@ -383,7 +383,7 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Skill' }, ($, e, next) =>
     bySkill($, e.skill, e.args ?? '', e.agentId, () => next(e), r => r.deny === undefined && !r.isError),
   )
-  on('command.run', { command: 'next-step' }, async ($, e) => ({ text: (await attempt($, () => skip($, e))) ?? 'next-step: that failed, and nothing was let through.' }))
+  on('command.run', { command: 'next-step' }, async ($, e) => ({ text: (await attempt($, () => skip($, e))) ?? 'That failed, and nothing was let through.' }))
   on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {

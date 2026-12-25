@@ -187,8 +187,11 @@ export const stepText = (f: Facts, checks: readonly Check[], when = 'Next'): str
   return `next-step: ${f.branch} (${size(f)}): ${reason(step, f, checks)}. ${isPressing(f, checks) ? 'Before you go on' : when}: ${action(step, f, checks)}`
 }
 
+/** Why that step is due, without a full stop. */
+export const dueReason = (f: Facts, checks: readonly Check[]): string => reason(due(f, checks), f, checks)
+
 /** The same step once more, to one who has read all of it. */
-export const reminder = (f: Facts, checks: readonly Check[]): string => `next-step: ${f.branch}: ${reason(due(f, checks), f, checks)}.`
+export const reminder = (f: Facts, checks: readonly Check[]): string => `next-step: ${f.branch}: ${dueReason(f, checks)}.`
 
 /** Why the merge did not happen, what records a check that ran, and who alone lets the merge through. */
 export const lockText = (f: Facts, checks: readonly Check[], pr: number): string => {

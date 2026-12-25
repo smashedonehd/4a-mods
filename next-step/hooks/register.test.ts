@@ -687,10 +687,10 @@ test('the person lets a merge through by typing the command, at that commit only
   await edit($)
   expect(w.commands).toEqual(['next-step'])
   await sh($, MERGE)
-  expect(await type($, 'skip')).toBe('next-step: feat/x: no review yet.\nThe person lets feat/x be merged as it is at c1. A new commit ends that.')
+  expect(await type($, 'skip')).toBe('The person lets feat/x be merged as it is at c1, though: no review yet. A new commit ends that.')
   expect(await stop($)).toContain('the person lets it be merged as it is. Next: push, PR and merge')
   expect((await sh($, MERGE)).deny).toBeUndefined()
-  expect(await type($, 'skip'), 'typed twice').toBe('next-step: feat/x is not held back.')
+  expect(await type($, 'skip'), 'typed twice').toBe('feat/x is not held back.')
   ;(w.repos['/w/x'] as Repo).head = w.pr.headRefOid = 'c2'
   expect((await sh($, MERGE)).deny, 'a new commit').toContain('no review yet')
 })
@@ -735,7 +735,7 @@ for (const [who, isLet, origin, over] of [
     await sh($, MERGE)
     Object.assign(w, over)
     const said = ((await $.command.run({ command: 'next-step', args: 'skip', origin } as never)) as { text: string }).text
-    expect(said).toContain(isLet ? 'The person lets feat/x be merged' : 'nothing was let through')
+    expect(said).toContain(isLet ? 'The person lets feat/x be merged' : 'Nothing was let through')
     if (origin && !isLet) expect(said).toContain(`"${origin.kind}"`)
     expect((await sh($, MERGE)).deny === undefined).toBe(isLet)
   })
@@ -759,11 +759,11 @@ test('the command in another chat: the branch it names, else the one checked out
   for (const args of ['', 'feat/x', 'skip feat/x feat/y', 'skipp']) expect(await type($, args), args).toContain('`/next-step skip [branch]` lets a branch be merged')
   w.cwd = '/w/x'
   expect((await sh($, MERGE)).deny).toBeTruthy()
-  expect(await type($, 'skip feat/y'), 'not the one denied').toContain('The person lets feat/y be merged as it is at y1.')
+  expect(await type($, 'skip feat/y'), 'not the one denied').toContain('The person lets feat/y be merged as it is at y1,')
   expect((await sh($, MERGE)).deny).toBeTruthy()
   await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
   w.session = 's2'
-  expect(await type($, 'skip'), 'the one checked out here').toContain('The person lets feat/x be merged as it is at c1.')
+  expect(await type($, 'skip'), 'the one checked out here').toContain('The person lets feat/x be merged as it is at c1,')
   w.session = 's3'
   expect((await sh($, MERGE)).deny, 'kept with the branch').toBeUndefined()
 })
@@ -772,7 +772,7 @@ test('a branch name that two repositories share is let through only where the ch
   const w = world(on, { '/w/a': repo(), '/w/b': repo(), '/w/c': repo({ branch: 'feat/c' }) }, ours('/w/a/.git\nfeat/x', '/w/b/.git\nfeat/x'))
   await start($)
   w.cwd = '/w/c'
-  expect(await type($, 'skip feat/x')).toContain('nothing was let through: several repositories have feat/x')
+  expect(await type($, 'skip feat/x')).toContain('Nothing was let through: several repositories have feat/x')
   w.cwd = '/w/b'
   expect(await type($, 'skip feat/x')).toContain('The person lets feat/x be merged')
   expect((await sh($, MERGE)).deny).toBeUndefined()
@@ -785,7 +785,7 @@ test('what is let through is the commit of the pull request that was denied, not
   await start($)
   await edit($)
   await sh($, MERGE)
-  expect(await type($, 'skip')).toContain('at c1.')
+  expect(await type($, 'skip')).toContain('at c1,')
   expect((await sh($, MERGE)).deny).toBeUndefined()
   w.pr.headRefOid = 'c2'
   expect((await sh($, MERGE)).deny).toContain('no review yet')
@@ -804,7 +804,7 @@ test('when the record cannot be read the merge goes through; when it cannot be w
   await edit($)
   expect((await sh($, MERGE)).deny).toBeTruthy()
   isWritten = false
-  expect(await type($, 'skip')).toBe('next-step: that failed, and nothing was let through.')
+  expect(await type($, 'skip')).toBe('That failed, and nothing was let through.')
   expect((await sh($, MERGE)).deny).toBeTruthy()
   isRead = false
   expect((await sh($, MERGE)).deny).toBeUndefined()
