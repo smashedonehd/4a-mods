@@ -1748,6 +1748,7 @@ await check('a message typed while a clearing handoff is written is held and sen
   assert.ok(s.sent[0].text.endsWith(SAVED + '\n- and also this'))
 })
 
+const OWN_WORDS = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
 // What the next handoff of the chat that got this first prompt holds as the user's own
 const nextWords = (sent, ...more) => ownWords(userRows([sent, ...more].map((p, i) => JSON.stringify({ type: 'user', timestamp: `2026-11-10T10:00:0${i}.000Z`, origin: { kind: 'plugin', name: 'cache-keeper', ...(p.asUser && { asUser: true }) }, message: { role: 'user', content: p.asUser ? p.text : 'The cache-keeper plugin sent a message:\n' + p.text } })).join('\n')))
 
@@ -1756,11 +1757,11 @@ await check('held messages go with the handoff: named in its first line, each a 
   const gate = new Promise((r) => (release = r))
   const s = await boot('/w/with1', 'with0001-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
   await s.run('handoff')
-  const typed = ['first of all', '- a list\n- of two\n\n  indented\n\nand an end', 'Plan: /tmp/other.md', 'x'.repeat(30000)]
+  const words = ['first of all', '- a list\n- of two\n\n  indented\n\nand an end', 'Plan: /tmp/other.md', 'x'.repeat(30000)]
   const submit = (text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
-  assert.ok((await submit(typed[0]))?.drop)
+  assert.ok((await submit(words[0]))?.drop)
   assert.ok((await peer(s, 'a report'))?.drop)
-  for (const t of typed.slice(1)) assert.ok((await submit(t))?.drop)
+  for (const t of words.slice(1)) assert.ok((await submit(t))?.drop)
   release()
   await settle()
   await settle()
@@ -1769,8 +1770,7 @@ await check('held messages go with the handoff: named in its first line, each a 
   const [first] = s.sent[0].text.split('\n')
   assert.match(first, /The last 4 messages under "The user's own words" .* newest/)
   assert.equal(/^Plan: (.+\.md)\s*$/m.test(s.sent[0].text), false, 'no Plan line of its own')
-  const own = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
-  assert.deepEqual(nextWords(...s.sent), [...own, ...typed])
+  assert.deepEqual(nextWords(...s.sent), [...OWN_WORDS, ...words])
 })
 
 await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
@@ -1804,8 +1804,7 @@ await check('nothing held: the handoff names no newer message; a failed send let
   assert.ok(!/newest/.test(s.fills[0].text.split('\n')[0]))
   assert.deepEqual(s.fills[1], { text: 'and also this', mode: 'append' })
   // A report that ended up in the box behind the handoff is still not the user's
-  const own = MESSAGES.filter((m) => m.role === 'user').map((m) => m.text)
-  assert.deepEqual(nextWords({ text: s.fills[0].text + '\n' + wrapped('a report'), asUser: true }), own)
+  assert.deepEqual(nextWords({ text: s.fills[0].text + '\n' + wrapped('a report'), asUser: true }), OWN_WORDS)
 })
 
 // A chat whose writes wait: write() lets the running one finish, and its handoff says
@@ -1826,6 +1825,16 @@ const waiting = async (dir, id, opts = {}) => {
   const clears = () => s.commands.filter((c) => c.command === 'clear').length
   const writes = () => s.sent.map((p) => (/write \d/.exec(p.text) || [p.text])[0])
   return { s, write, slipIn, clears, writes }
+}
+
+// The clear reads the transcript for a goal: holds it up there until the returned
+// function is called
+const holdGoalRead = (s) => {
+  let open
+  const gate = new Promise((r) => (open = r))
+  const { stat } = s.fs
+  s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
+  return open
 }
 
 await check('/handoff: a turn that runs while it is written is in the handoff the chat clears with, whenever it ends', async () => {
@@ -1892,18 +1901,14 @@ await check('/handoff: overtaken at every write, it stops after three fresh ones
   assert.equal(writes().at(-1), 'write 5')
 })
 
-await check('a turn that starts while the clear reads git: the clear waits for it and for a fresh handoff', async () => {
-  let git
-  const gate = new Promise((r) => (git = r))
+await check('a turn that starts while the clear reads the goal: the clear waits for it and for a fresh handoff', async () => {
   const { s, write, slipIn, clears, writes } = await waiting('/w/late4', 'late0050-0', { transcript: '/t/late0050-0.jsonl' })
-  // The clear reads the transcript for a goal: held up there
   await s.run('handoff')
-  const stat = s.fs.stat
-  s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
+  const readOn = holdGoalRead(s)
   await write()
   assert.equal(clears(), 0)
   await slipIn('t1')
-  git()
+  readOn()
   await settle()
   assert.equal(clears(), 0, 'not inside the turn')
   await s.end({ turnId: 't1' })
@@ -1913,17 +1918,14 @@ await check('a turn that starts while the clear reads git: the clear waits for i
 })
 
 await check('a short turn inside that reading counts too, also when the clear was a press', async () => {
-  let git
-  const gate = new Promise((r) => (git = r))
   const { s, write, slipIn, clears, writes } = await waiting('/w/late8', 'late0090-0', { transcript: '/t/late0090-0.jsonl' })
   await s.run('handoff', 'keep')
   await write()
-  const stat = s.fs.stat
-  s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
+  const readOn = holdGoalRead(s)
   await s.press('ck-ho-clear')
   await slipIn('t1')
   await s.end({ turnId: 't1' })
-  git()
+  readOn()
   await settle()
   assert.equal(clears(), 0)
   await write()
