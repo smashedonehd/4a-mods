@@ -133,7 +133,8 @@ export function history({ parts, root, outDir }) {
   const events = [], handoffs = [], broken = [], spans = []
   const seen = new Set(), prs = new Set()
   let pictures = 0
-  const known = text => events.some(e => !e.kind && norm(e.text).startsWith(text))
+  // Before 1.21.0 a handoff held a skill's text without its name.
+  const known = text => events.some(e => !e.kind && [e.text, e.text.replace(/^\/\S+ /, '')].some(t => norm(t).startsWith(text)))
   parts.forEach((id, i) => {
     const part = i + 1, file = files.get(id)
     if (!file) return broken.push(`part ${part} (${id}): no transcript`)

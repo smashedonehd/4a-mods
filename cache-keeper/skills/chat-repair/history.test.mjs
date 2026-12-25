@@ -148,14 +148,14 @@ for (const [n, told] of [[1, [['go', false, 0], ['start now', true, 0], ['and fa
   assert.deepEqual(history({ parts: ['late'], root, outDir }).events.map(e => [e.text, !!e.carried, replies(e).length]), told)
 }
 
-// A skill typed by name is a message. A handoff's row of it, or of a picture, is the same message again. The picture of another session's brief is none.
+// A skill typed by name is a message. A handoff's row of it, or of a picture, is the same message again, also without the name (before 1.21.0). The picture of another session's brief is none.
 const drawn = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }
 part('rows', [
   ask(50, [drawn, { type: 'text', text: 'Task (from the session that started this one): draw it' }], { origin: undefined }),
-  ask(51, [drawn, { type: 'text', text: 'like this' }]), ask(52, '<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat</command-args>'), say(53, 'A cat.'),
-  handoff(60, [], ['like this (with a picture)', '/draw a cat']),
+  ask(51, [drawn, { type: 'text', text: 'like this' }]), ask(52, '<command-message>draw</command-message>\n<command-name>/draw</command-name>\n<command-args>a cat, asleep</command-args>'), say(53, 'A cat.'),
+  handoff(60, [], ['like this (with a picture)', '/draw a cat, asleep', 'a cat, asleep']),
 ])
-assert.deepEqual(history({ parts: ['rows'], root, outDir }).events.map(e => [e.text, e.files.length, replies(e)]), [['like this (with a picture)', 1, []], ['/draw a cat', 0, ['A cat.']]])
+assert.deepEqual(history({ parts: ['rows'], root, outDir }).events.map(e => [e.text, e.files.length, replies(e)]), [['like this (with a picture)', 1, []], ['/draw a cat, asleep', 0, ['A cat.']]])
 
 // The files: whole messages, none over the limit, and only those of this run. The summary stays short.
 put(path.join(outDir, 'history-09.md'), 'Chat local_1\nold')
