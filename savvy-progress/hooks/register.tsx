@@ -622,6 +622,11 @@ const resumedLast = (list: AgentRun[], id: string): AgentRun[] => {
 const roundOf = (list: AgentRun[], description: string): number =>
   1 + list.filter(a => !a.isPast && norm(a.description) === norm(description) && description).length
 
+// A linked session is still there after its turn, so the panel keeps the row of its last
+// one that worked: nobody can write to the ids it had before a /clear of its own.
+const isLastOfHost = (list: AgentRun[], a: AgentRun): boolean =>
+  !!a.host && !list.some(b => b.host === a.host && (b.endedAt ?? Infinity) > (a.endedAt ?? 0))
+
 type Listed = Awaited<ReturnType<EngineInterface['agent']['list']>>[number]
 
 // Adds to `agents` a run for an agent the engine lists, unless it has one: the run it
@@ -887,8 +892,9 @@ const cliCollect = async ($: EngineInterface): Promise<void> => {
 }
 
 // The parent's side: this session's workers' records as rows; a finished one's key
-// goes. True when it found any.
-const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => {
+// goes, but a linked session's stays during a /clear (`isClearing`), which may take the
+// row just drawn. True when it found any.
+const cliIngest = async ($: EngineInterface, self: string, isClearing: () => boolean): Promise<boolean> => {
   const prefix = `${CLI_PREFIX}${self}/`
   const keys = (await $.store.keys()).filter(k => k.startsWith(prefix))
   if (!keys.length) return false
@@ -935,6 +941,7 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
       const rows = (r.isLinked && status === 'running') || isAgain ? resumedLast(list, id) : list
       return old ? rows.map(a => (a.id === id ? run : a)) : [...list.filter(a => a !== kept), run].slice(-200)
     })
+    if (isClearing() && r.host) continue
     // Only the record just drawn: a linked session's next turn may have written the key again
     if (r.status !== 'running' && ((await $.store.get(key)) as CliRecord | undefined)?.status !== 'running') await $.store.delete(key)
   }
@@ -943,8 +950,8 @@ const cliIngest = async ($: EngineInterface, self: string): Promise<boolean> => 
 }
 
 // This session's workers read now; a worker has none to read
-const readWorkers = ($: EngineInterface, w: CliWorker, selfId: string): Promise<boolean> =>
-  isChat(w) && selfId ? cliIngest($, selfId).catch(() => false) : Promise.resolve(false)
+const readWorkers = ($: EngineInterface, w: CliWorker, selfId: string, isClearing = () => false): Promise<boolean> =>
+  isChat(w) && selfId ? cliIngest($, selfId, isClearing).catch(() => false) : Promise.resolve(false)
 
 // Plan Keeper's published state, read only: the mods share no code
 const PLAN_REF = { plugin: 'plan-keeper', key: 'plan' } as const
@@ -1725,10 +1732,14 @@ export const register: Register = (on, options) => {
   let listings = 0
   let awaited = 0
   let awaitedSince = 0
-  // What the last /clear took from the state: the runs then at work, and the open list,
-  // which waits here for Cache Keeper's handoff until the fresh chat's first turn
+  // What the last /clear took from the state: the runs then at work, the linked sessions'
+  // last rows, and the open list, which waits here for Cache Keeper's handoff until the
+  // fresh chat's first turn
   const keptRuns = new Map<string, AgentRun>()
+  let keptLinked: AgentRun[] = []
   let keptList: Flow | null = null
+  // From the old session's end to the new one's start
+  let isClearing = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1840,7 +1851,7 @@ export const register: Register = (on, options) => {
         if (w.isOn && w.rec.status === 'running' && ticks % (CLI_BEAT_MS / 1000) === 0) await cliSet($, w, r => r)
         // The app may tell the chat of a session only once that one is at work
         if (ticks % 5 === 0) await takeLink($, w, selfId)
-        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w, selfId)
+        if (cliSeen || ticks % 5 === 0) cliSeen = await readWorkers($, w, selfId, () => isClearing)
         if (awaited && ticks - awaitedSince >= LIST_GIVE_UP_TICKS) awaited = 0
         const list = await read($, agents)
         if (!list.some(a => a.status === 'running')) return
@@ -1930,15 +1941,14 @@ export const register: Register = (on, options) => {
     })
     if (input.tasks?.length) {
       // A titled flow's list starts the panel clean, its title sent first or with it: what
-      // had ended when the flow began goes, runs at work or ended since stay. A linked
-      // session is still there after its turn, so its row stays too, as past: the last one
-      // that worked, as nobody can write to the ids it had before a /clear.
+      // had ended when the flow began goes, runs at work or ended since stay, and so does
+      // a linked session's last row, as past.
       const began = isTitled || !from?.skip ? next?.began : undefined
       if (began !== undefined)
         await update($, agents, l =>
           l.flatMap(a => {
             if (a.status === 'running' || (a.endedAt ?? 0) > began) return a
-            return a.host && !l.some(b => b.host === a.host && (b.endedAt ?? Infinity) > (a.endedAt ?? 0)) ? { ...a, isPast: true } : []
+            return isLastOfHost(l, a) ? { ...a, isPast: true } : []
           }),
         )
       if (next) await autoOpen($, next.title)
@@ -2025,12 +2035,16 @@ export const register: Register = (on, options) => {
       }
     }
     if (e.reason === 'clear') {
+      isClearing = true
       keptRuns.clear()
+      keptLinked = []
       keptList = null
       try {
         const runs = await read($, agents)
         const f = await read($, flow)
         for (const a of runs) if (a.status === 'running' && a.agentId) keptRuns.set(a.agentId, a)
+        // One at work comes back from the store
+        keptLinked = runs.filter(a => a.status !== 'running' && isLastOfHost(runs, a)).map(a => ({ ...a, isPast: true }))
         if (f?.skip && !f.isFinished) keptList = { ...f, started: [...(f.started ?? []), ...countedRuns(f, runs).runs.map(a => a.description)] }
         await update($, flow, () => null)
       } catch {
@@ -2045,6 +2059,14 @@ export const register: Register = (on, options) => {
   // once, not at their next model request. One with no run before the clear gets a new
   // one, and its model shows with that request.
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
+    isClearing = false
+    // Each linked session's last row comes back, unless a newer one was read meanwhile
+    await update($, agents, list => {
+      const past = keptLinked.filter(a => isLastOfHost(list, a))
+      return [...past, ...list.filter(b => !past.some(a => a.host === b.host))]
+    })
+    // The next clear's end may run out of time before it gets here
+    keptLinked = []
     // The id stays the old one (workers report to it); a reload must know it is ours
     if (isChat(w) && selfId) {
       Object.assign(w, { key: '', isOn: false, rec: cliBlank(0) })

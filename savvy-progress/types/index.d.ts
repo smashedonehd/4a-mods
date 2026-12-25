@@ -42,9 +42,9 @@ export type AgentRun = {
   stepNote?: string
   /** A CLI worker that is still running but has not written for three beats: shown apart, not counted finished. */
   unresponsive?: boolean
-  /** A session of the desktop app the chat started: its `local_…` id there, the same after its /clear. Its newest row stays over a new list, as the person can still write to it. */
+  /** A session of the desktop app the chat started: its `local_…` id there, the same after its /clear. Its newest row stays over a new list and a /clear of the chat, as the person can still write to it. */
   host?: string
-  /** Such a row, finished before the panel's current list: only the panel shows it, no count sees it until it works again. */
+  /** Such a row, finished before the panel's current list or the chat's last /clear: only the panel shows it, no count sees it until it works again. */
   isPast?: boolean
 }
 

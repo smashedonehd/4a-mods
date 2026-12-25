@@ -20,14 +20,25 @@ const hosted = { ...record, host: HOST }
 const clicked = (title: string, host = HOST) => `<system-reminder>\nThe user started your proposal task_ab12cd34 ("${title}") as session ${host}. It runs on its own; a note reaches you when it ends a turn.\n</system-reminder>`
 const started = (title: string, host = HOST) => `Started session "${title}" (session_id: ${host}, name: panel). It runs on its own; you get a note here when its turn ends.`
 
-type AgentRow = { id: string; status: string }
+type AgentRow = { id: string; status: string; endedAt?: number; isPast?: boolean }
 
 // One session: its id can change (a /clear), its environment keeps what the mod sets, and
 // the app's tool answers with `answer`. A reload is a new session over the same store and env.
 function session(on: On, id: string, env: Record<string, string | undefined> = {}, entries: Record<string, unknown> = {}) {
   const clock = mock.clock(on, { now: T0 })
   const store = new Map(Object.entries(entries))
-  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {}, onFlow: async () => {}, isLocked: false }
+  const s = { id, answer: '', clock, env, store, calls: [] as Record<string, unknown>[], entered: [] as { context?: readonly string[] }[], agents: [] as AgentRow[], onRows: () => {}, onFlow: async () => {}, isLocked: false, wipe: () => {} }
+  // A /clear empties the state: each value reads as not set until its next write
+  let written: Set<string> | null = null
+  s.wipe = () => {
+    written = new Set()
+    s.agents = []
+  }
+  on('state.get', async (_$, e, next) => {
+    const isGone = written !== null && !written.has(e.key)
+    const got = (await next(e)) as { value: { version: number } }
+    return (isGone ? { value: { version: got.value.version } } : got) as never
+  })
   on('store.get', (_$, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', (_$, e) => {
     store.set(e.key, e.value)
@@ -47,6 +58,7 @@ function session(on: On, id: string, env: Record<string, string | undefined> = {
     return { value: {} } as never
   })
   on('state.set', async (_$, e, next) => {
+    written?.add(e.key)
     if (e.key === 'flow') await s.onFlow()
     if (e.key === 'agents') {
       s.agents = e.value as AgentRow[]
@@ -84,10 +96,22 @@ const request = async ($: Engine) => {
 }
 const submit = ($: Engine, text: string, origin: object = { kind: 'sdk' }, more: object = {}) => ($.prompt.submit as (e: unknown) => Promise<unknown>)({ text, wait: false, origin, ...more })
 const call = ($: Engine, input: object) => $.tool.call(input as never)
-const clear = async ($: Engine, s: { id: string }, id: string) => {
+// `ending` is what happens before the engine empties the state, `starting` what happens after
+const clear = async ($: Engine, s: { id: string; wipe: () => void }, id: string, { ending, starting }: { ending?: () => Promise<unknown>; starting?: () => Promise<unknown> } = {}) => {
   await $.session.end({ reason: 'clear', sessionId: s.id } as never)
+  await ending?.()
+  s.wipe()
+  await starting?.()
   s.id = id
   await $.classic.SessionStart({ source: 'clear' } as never)
+}
+const shown = (s: { agents: AgentRow[] }) => s.agents.map(a => `${a.id} ${a.status}`)
+// What the row above the prompt counts; undefined when it is not drawn
+const label = async ($: Engine) => {
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+  const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
+  await ui.unmount()
+  return texts.find(t => /^\d+\/\d+ steps$/.test(t))
 }
 
 // ---- the chat that starts it ----
@@ -213,23 +237,17 @@ test('linked: a finished session keeps its row over a new list, uncounted until 
   const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, ...end }, 'cli/P/E': { ...other, ...end }, 'cli/P/X': other })
   await start($)
   await s.clock.advance(5000)
-  const label = async () => {
-    const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
-    const texts = (await ui.findAll({ type: 'Text' })).map(el => String(el.text ?? ''))
-    await ui.unmount()
-    return texts.find(t => /^\d+\/\d+ steps$/.test(t))
-  }
-  expect(await label()).toBe('2/3 steps')
+  expect(await label($)).toBe('2/3 steps')
   await call($, { tool: PROGRESS, title: 'New', tasks: [{ title: 'Agents panel', tier: 'light' }] })
   expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:C done', 'cli:X running'])
-  expect(await label()).toBe('0/2 steps')
+  expect(await label($)).toBe('0/2 steps')
   // With no list the row counts the wave, which X shares with it
   await call($, { tool: PROGRESS, title: 'Newer' })
-  expect(await label()).toBe('0/1 steps')
+  expect(await label($)).toBe('0/1 steps')
   s.store.set('cli/P/C', { ...hosted, at: s.clock.now() })
   await s.clock.advance(1000)
   expect(s.agents.map(a => `${a.id} ${a.status}`)).toEqual(['cli:X running', 'cli:C running'])
-  expect(await label()).toBe('0/2 steps')
+  expect(await label($)).toBe('0/2 steps')
 })
 
 test('linked: a kept row adds no cost and no round to the new list, and a turn too short to be seen puts it last', async ($, on) => {
@@ -345,6 +363,145 @@ test('linked: a link nobody used for 30 days goes', async ($, on) => {
   const s = session(on, 'P', {}, { 'link/local_old': { ...link, at: T0 - 31 * day }, 'link/local_new': { ...link, at: T0 - 29 * day } })
   await start($)
   expect([...s.store.keys()]).toEqual(['link/local_new'])
+})
+
+// ---- a /clear of the chat that started it ----
+
+test('linked: a session idle at a /clear is listed right after it as it was, once and uncounted, over later clears too', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, status: 'failed', endedAt: T0 + 1000, tokens: 5000, steps: 7, stepDone: 2, stepTotal: 4, stepNote: 'reading' } })
+  await start($)
+  await s.clock.advance(5000)
+  const row = s.agents[0]!
+  expect(row).toMatchObject({ id: 'cli:C', status: 'failed', tokens: 5000 })
+  for (const id of ['P2', 'P3', 'P4']) {
+    await clear($, s, id)
+    expect(s.agents).toEqual([{ ...row, isPast: true }])
+    expect(await label($)).toBeUndefined()
+    await s.clock.advance(6000)
+    expect(s.agents).toEqual([{ ...row, isPast: true }])
+  }
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
+  expect(await ui.find({ text: /Agents panel/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /Finished · 1/ })).toBeDefined()
+  expect(await ui.find({ text: /^≈\$0\.00 · 0 tokens/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('linked: a session at work at a /clear has one row after it, which ends with its turn', async ($, on) => {
+  // Its row from before a clear of its own does not come back beside it
+  const s = session(on, 'P', {}, { 'cli/P/C0': { ...hosted, status: 'done', endedAt: T0 - 1000 }, 'cli/P/C': hosted })
+  await start($)
+  await s.clock.advance(5000)
+  await clear($, s, 'P2')
+  expect(shown(s)).toEqual([])
+  await s.clock.advance(5000)
+  expect(shown(s)).toEqual(['cli:C running'])
+  expect(await label($)).toBe('0/1 steps')
+  s.store.set('cli/P/C', { ...hosted, status: 'done', endedAt: s.clock.now() })
+  await s.clock.advance(1000)
+  expect(shown(s)).toEqual(['cli:C done'])
+  expect(await label($)).toBe('1/1 steps')
+})
+
+for (const id of ['C', 'C2']) test(`linked: idle at a /clear, its next turn under the id ${id} runs in the same one row, counted again`, async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, status: 'done', endedAt: T0 + 1000 } })
+  await start($)
+  await s.clock.advance(5000)
+  await clear($, s, 'P2')
+  s.store.set(`cli/P/${id}`, { ...hosted, startedAt: s.clock.now(), at: s.clock.now() })
+  await s.clock.advance(5000)
+  expect(shown(s)).toEqual([`cli:${id} running`])
+  expect(await label($)).toBe('0/1 steps')
+  s.store.set(`cli/P/${id}`, { ...hosted, status: 'done', endedAt: s.clock.now() })
+  await s.clock.advance(1000)
+  expect(shown(s)).toEqual([`cli:${id} done`])
+  await clear($, s, 'P3')
+  expect(shown(s)).toEqual([`cli:${id} done`])
+})
+
+for (const when of ['before the state goes', 'after the state goes', 'unread until the clear is over']) test(`linked: a turn that ends during a /clear, ${when}, shows its end`, async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': hosted })
+  await start($)
+  await s.clock.advance(5000)
+  const end = async () => {
+    s.store.set('cli/P/C', { ...hosted, status: 'failed', endedAt: T0 + 5000, tokens: 900 })
+    // Slow hooks of other mods: the chat looks twice
+    if (!when.startsWith('unread')) await s.clock.advance(2000)
+  }
+  await clear($, s, 'P2', when.startsWith('before') ? { ending: end } : { starting: end })
+  await s.clock.advance(5000)
+  expect(s.agents).toMatchObject([{ id: 'cli:C', status: 'failed', endedAt: T0 + 5000, tokens: 900 }])
+  await s.clock.advance(5000)
+  expect(shown(s)).toEqual(['cli:C failed'])
+  // It was at work when the clear began, so it counts as one that ends after it
+  expect(await label($)).toBe('1/1 steps')
+  expect(s.store.has('cli/P/C')).toBe(false)
+})
+
+test('linked: a turn that starts during a /clear is not doubled by the row from before', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, status: 'done', endedAt: T0 + 1000 } })
+  await start($)
+  await s.clock.advance(5000)
+  await clear($, s, 'P2', {
+    starting: async () => {
+      s.store.set('cli/P/C2', { ...hosted, startedAt: s.clock.now(), at: s.clock.now() })
+      await s.clock.advance(5000)
+    },
+  })
+  expect(shown(s)).toEqual(['cli:C2 running'])
+})
+
+test('linked: a /clear whose end never reached the mod brings back no row of the one before', async ($, on) => {
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, status: 'done', endedAt: T0 + 1000 } })
+  await start($)
+  await s.clock.advance(5000)
+  await clear($, s, 'P2')
+  expect(shown(s)).toEqual(['cli:C done'])
+  // Slow hooks of other mods used up the end's short bound
+  s.wipe()
+  await $.classic.SessionStart({ source: 'clear' } as never)
+  expect(shown(s)).toEqual([])
+})
+
+test('linked: the record a crash left under an older id takes no place of the row a /clear kept', async ($, on) => {
+  const at = T0 - 31 * 60_000
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, startedAt: at, at }, 'cli/P/C2': { ...hosted, status: 'done', endedAt: T0 } })
+  await start($)
+  await s.clock.advance(5000)
+  for (const [id, more] of [['P2', {}], ['P3', { starting: () => s.clock.advance(5000) }]] as const) {
+    await clear($, s, id, more)
+    await s.clock.advance(5000)
+    expect(shown(s)).toEqual(['cli:C2 done'])
+    expect(await label($)).toBeUndefined()
+  }
+})
+
+test('linked: a /clear brings back no ended subagent, terminal worker or session of an older version, and counts what is at work alone', async ($, on) => {
+  const end = { status: 'done', endedAt: T0 + 1000 }
+  const s = session(on, 'P', {}, { 'cli/P/C': { ...hosted, ...end }, 'cli/P/E': { ...record, title: 'Terminal', isLinked: undefined, ...end }, 'cli/P/O': { ...record, title: 'Old', ...end } })
+  on('agent.spawn', (_$, e) => ({ agentId: e.description, model: 'claude-sonnet-5-5' }) as never)
+  on('agent.list', () => ({ value: ['a', 'b'].map(id => ({ id, description: id, type: 'general-purpose', status: id === 'a' ? 'running' : 'completed' })) }) as never)
+  await start($)
+  await s.clock.advance(5000)
+  for (const id of ['a', 'b']) await ($.agent.spawn as (e: unknown) => Promise<unknown>)({ tool_use_id: id, subagentType: 'general-purpose', description: id, prompt: 'p' })
+  await ($.turn.complete as (e: unknown) => Promise<unknown>)({ reason: 'answer', answer: 'ok', agentId: 'b' })
+  expect(shown(s)).toEqual(['cli:C done', 'cli:E done', 'cli:O done', 'a running', 'b done'])
+  await clear($, s, 'P2')
+  await s.clock.advance(5000)
+  expect(shown(s)).toEqual(['cli:C done', 'a running'])
+  expect(await label($)).toBe('0/1 steps')
+})
+
+test('linked: a chat that is itself a linked session keeps the row of the one it started over its own /clear', async ($, on) => {
+  const s = session(on, 'C', { CLAUDE_CODE_HOST_SESSION_ID: HOST }, { [`link/${HOST}`]: link, 'cli/C/W': { ...hosted, host: HOST2, title: 'Nested', status: 'done', endedAt: T0 } })
+  await start($)
+  await startTurn($)
+  await s.clock.advance(5000)
+  await endTurn($)
+  await clear($, s, 'C2')
+  expect(shown(s)).toEqual(['cli:W done'])
+  await s.clock.advance(5000)
+  expect(shown(s)).toEqual(['cli:W done'])
 })
 
 // ---- the session it started ----
