@@ -2062,6 +2062,22 @@ await check('a fresh handoff that fails leaves the earlier one out of date: cont
   }
 })
 
+await check('a turn that runs during a write that fails is not in the handoff before it either: continue writes a fresh one first', async () => {
+  let n = 0
+  let fail
+  const s = await boot('/w/late13', 'late0160-0', { fork: () => (++n === 2 ? new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error', status: 500 }))) : Promise.resolve({ isAnswered: true, text: goodFor(`write ${n}`) })) })
+  await s.run('handoff', 'keep')
+  await s.run('handoff', 'keep')
+  await s.fire('turn.start', { turnId: 't1' })
+  await s.end({ turnId: 't1' })
+  fail()
+  await settle()
+  await s.run('handoff', 'continue')
+  await settle()
+  assert.equal(s.sent.length, 1)
+  assert.match(s.sent[0].text, /write 3/)
+})
+
 await check('a typed /clear: continue sends the waiting handoff, though a turn ran after it or its fresh one failed; a branch still has that turn', async () => {
   for (const isFailed of [false, true]) {
     const { s, goOn, say } = await keptThenTurn('/w/late11', `late012${isFailed ? 1 : 0}-0`)
@@ -2176,6 +2192,21 @@ await check('/handoff again as its clear starts: one handoff, one clear; /handof
   readOn()
   await settle()
   assert.deepEqual([clears(), s.prompts.length], [1, 1])
+})
+
+await check('the skill called in a turn that ends while the clear still reads the goal: its handoff is written, and the chat clears once', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/skill1', 'skill010-0', { transcript: '/t/skill010-0.jsonl' })
+  await s.run('handoff')
+  const readOn = holdGoalRead(s)
+  await write()
+  await slipIn('t1')
+  await s.fire('tool.call', { tool: 'Skill', skill: 'cache-keeper:session-handoff' })
+  await s.end({ turnId: 't1' })
+  readOn()
+  await settle()
+  assert.deepEqual([clears(), s.prompts.length], [0, 2])
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 2']])
 })
 
 await check('a new hold in the middle of sending what was held keeps the rest, in order, before what is held next', async () => {
