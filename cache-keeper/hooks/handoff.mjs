@@ -397,7 +397,7 @@ const COMMAND = /^<command-(?:name|message)>/
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
 // In the user's place in a transcript, but not typed by the user (someone else
 // may have written an artifact's comment)
-const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|This session is being continued|Stop hook feedback|Base directory for this skill)/
+const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|The cache-keeper plugin sent a message:|This session is being continued|Stop hook feedback|Base directory for this skill)/
 // What the user wrote when refusing a tool call or a plan: its result ends with it
 const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S]+)$/
 // A key pasted with nothing that names it: long, unbroken, both cases and digits

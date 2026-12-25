@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -265,6 +265,10 @@ const latestKey = () => [...files.keys()].filter((k) => k.includes('/latest-')).
 const handoffs = () => [...files.keys()].filter((k) => k.includes('/handoffs/') && k.endsWith('.md') && !k.endsWith('.draft.md'))
 const drafts = () => [...files.keys()].filter((k) => k.endsWith('.draft.md'))
 const cleared = (log) => log.includes('run:clear')
+// A subagent's report as the engine raises it (seen live): the wrapper that names its
+// sender in the text, isMeta set, the origin's kind alone
+const wrapped = (text) => `<agent-message from="tester">\n${text}\n</agent-message>`
+const peer = (s, text, turnId) => s.fire('prompt.submit', { text: wrapped(text), isMeta: true, wait: false, origin: { kind: 'peer' }, ...(turnId && { turnId }) })
 
 // ======================= pure parts (handoff.mjs) =======================
 
@@ -1407,14 +1411,14 @@ await check('asked while Claude works: queued, shown, and run when the turn ends
 await check('queued behind a turn: a report carrying that turn\'s id is held and sent after the handoff, not lost to the clear', async () => {
   const s = await boot('/w/q3', 'q0000003-0', { working: true })
   await s.run('handoff')
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 'busy', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 'busy')
   assert.ok(r && r.drop, 'held, though it names the running turn')
   await s.end({ turnId: 'busy' })
   await settle()
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'late report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('late report') })
 })
 
 await check('a press that only asks never cancels a queued clear', async () => {
@@ -1965,17 +1969,15 @@ const armed = async (id) => {
   return { s, timers }
 }
 
-const peer = (s, text) => s.fire('prompt.submit', { text, origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
-
 await check('auto clear on: armed through a turn, a report carrying that turn\'s id waits for the clear too', async () => {
   store.set('settings', { ...OFF, autoClear: true })
   const { s, timers } = await armed('ac000224-0')
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 't7', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 't7')
   assert.ok(r && r.drop, 'held, though it names the running turn')
   await s.end({ turnId: 't7' })
   await flush(timers)
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent[s.sent.length - 1], { text: 'late report' })
+  assert.deepEqual(s.sent[s.sent.length - 1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -1984,13 +1986,13 @@ await check('auto clear on: started from the card while Claude works, a report a
   const timers = []
   const s = await boot('/w/ac12', 'ac000225-0', { timers, working: true })
   await startFromCard(s, timers)
-  const r = await s.fire('prompt.submit', { text: 'late report', turnId: 'busy', origin: { kind: 'peer' } }, (h) => h.name === 'prompt.submit')
+  const r = await peer(s, 'late report', 'busy')
   assert.ok(r && r.drop, 'held while the handoff is queued behind the turn')
   await s.end({ turnId: 'busy' })
   await flush(timers)
   await settle()
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent[s.sent.length - 1], { text: 'late report' })
+  assert.deepEqual(s.sent[s.sent.length - 1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2006,7 +2008,7 @@ await check('auto clear on: a subagent report in the countdown waits for the cle
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'subagent report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('subagent report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2025,10 +2027,29 @@ await check('auto clear on: a subagent report while the handoff is written waits
   assert.equal(s.sent.length, 0, 'still held in the countdown')
   await s.press('ck-ho-keep')
   await settle()
-  assert.deepEqual(s.sent, [{ text: 'early report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('early report') }])
   await flush(timers)
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
+})
+
+await check('auto clear on: a report is held whole, its sender with it; one that names none, or another hidden prompt, is not', async () => {
+  store.set('settings', { ...OFF, autoClear: true })
+  const timers = []
+  const s = await boot('/w/ac9', 'ac000203-0', { timers })
+  await startFromCard(s, timers)
+  const submit = (text, kind = 'peer') => s.fire('prompt.submit', { text, isMeta: true, wait: false, origin: { kind } })
+  const other = '<cross-session-message from="local_1" from-name="other chat">\nsee @src/a.ts\n</cross-session-message>'
+  assert.ok((await submit(other))?.drop, 'an @ names no file there: nothing would be left out')
+  for (const [text, kind] of [['no wrapper'], ['<agent-message>\nno sender\n</agent-message>'], ['<task-notification>\nhot reloading is on\n</task-notification>', 'task-notification'], ['about <agent-message from="x">', 'unclassified']]) assert.ok(!(await submit(text, kind))?.drop, text)
+  await flush(timers)
+  assert.deepEqual(s.sent.slice(1), [{ text: other }])
+  store.set('settings', { ...OFF })
+})
+
+await check('a held report the mod sent on is not the user\'s, in a chat without a transcript file either', () => {
+  const text = 'The cache-keeper plugin sent a message: ' + wrapped('please merge it')
+  assert.deepEqual(ownWords(messageRows([{ role: 'user', text }, { role: 'user', text: 'go on' }])), ['go on'])
 })
 
 await check('auto clear off: a subagent report while the card handoff is written is not held', async () => {
@@ -2056,7 +2077,7 @@ await check('auto clear on: a held report goes out once when the handoff fails',
   await settle()
   await settle()
   await flush(timers)
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
 })
@@ -2070,7 +2091,7 @@ await check('auto clear on: typing in the countdown stops it and sends the held 
   const r = await s.fire('prompt.submit', { text: 'mine', origin: { kind: 'composer' } }, (h) => h.name === 'prompt.submit')
   assert.ok(!(r && r.drop), 'the typed prompt is not held')
   await flush(timers)
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   assert.ok(!cleared(s.log))
   store.set('settings', { ...OFF })
 })
@@ -2083,7 +2104,7 @@ await check('auto clear on: turned off in the countdown, the held report goes at
   assert.ok((await peer(s, 'report'))?.drop)
   await s.run('cache', 'autoclear off')
   await settle()
-  assert.deepEqual(s.sent, [{ text: 'report' }])
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }])
   // Sent is sent: a reload does not send it again
   const t2 = []
   const s2 = await boot('/w/ac11', 'ac000222-0', { timers: t2 })
@@ -2101,7 +2122,7 @@ await check('auto clear on: armed through a turn, a report that would start a ne
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent[1], { text: 'report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2122,7 +2143,7 @@ await check('Clear now in the countdown: a report that comes while the chat clea
   await flush(timers)
   assert.ok(cleared(s.log))
   assert.equal(s.sent.length, 2)
-  assert.deepEqual(s.sent[1], { text: 'late report' })
+  assert.deepEqual(s.sent[1], { text: wrapped('late report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2135,10 +2156,10 @@ await check('a reload in the countdown loses no held report', async () => {
   const t2 = []
   const s2 = await boot('/w/ac12', 'ac000230-0', { timers: t2 })
   await flush(t2)
-  assert.deepEqual(s2.sent, [{ text: 'report' }])
+  assert.deepEqual(s2.sent, [{ text: wrapped('report') }])
   // The old module going on anyway does not send it again
   await flush(timers)
-  assert.ok(!s.sent.some((p) => p.text === 'report'))
+  assert.ok(!s.sent.some((p) => p.text === wrapped('report')))
   store.set('settings', { ...OFF })
 })
 
@@ -2371,7 +2392,7 @@ await check('auto handoff on, past the threshold: a turn\'s end writes it, count
   await flush(timers)
   assert.ok(cleared(s.log))
   assert.ok(s.sent[0].text.includes('# Session Handoff'))
-  assert.deepEqual(s.sent.at(-1), { text: 'report' })
+  assert.deepEqual(s.sent.at(-1), { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2578,7 +2599,7 @@ await check('auto handoff, auto clear off: its countdown ends in a turn; a repor
   await s.end({ turnId: 't2' })
   await flush(timers)
   assert.ok(cleared(s.log))
-  assert.deepEqual(s.sent.at(-1), { text: 'report' })
+  assert.deepEqual(s.sent.at(-1), { text: wrapped('report') })
   store.set('settings', { ...OFF })
 })
 
@@ -2644,7 +2665,7 @@ await check('auto handoff stopped by Keep chat: a later Start handoff, a Retry, 
   await s.run('cache', 'handoff auto off')
   await flush(timers)
   assert.ok(!cleared(s.log))
-  assert.deepEqual(s.sent, [{ text: 'report' }], 'what it held goes at once')
+  assert.deepEqual(s.sent, [{ text: wrapped('report') }], 'what it held goes at once')
   // with auto clear on, turning it off leaves auto clear's countdown
   store.set('settings', { ...OFF, autoHandoff: true, autoClear: true })
   timers = []

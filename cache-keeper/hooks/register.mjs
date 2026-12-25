@@ -234,12 +234,18 @@ async function releaseIfFree($) {
   if (!holdsPrompts() && !autoHolds() && held.length) await releaseHeld($)
 }
 
+// A report of a subagent or of another session. Sent again, only its text is left
+// of it: that must say who sent it, for Claude to answer and not to take it for the
+// user's
+const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="[^"]+"/
+
 // What cannot be sent again as it came passes the hold: a command, attachments,
 // @file mentions (a plugin's prompt does not expand them), and a prompt the
-// person does not see as typed
+// person does not see as typed, unless it is a report
 function canHold(e) {
-  if (!e.origin || e.origin.kind === 'plugin' || e.command || e.isMeta) return false
+  if (!e.origin || e.origin.kind === 'plugin' || e.command) return false
   if (e.attachments && e.attachments.length) return false
+  if (e.isMeta) return e.origin.kind.startsWith('peer') && REPORT.test(e.text)
   return !/(^|\s)@\S/.test(String(e.text || ''))
 }
 
