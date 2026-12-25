@@ -509,6 +509,7 @@ const REFUSAL = "The user doesn't want to proceed with this tool use. The tool u
 const refused = (said) => result({ is_error: true, content: REFUSAL + said })
 // A handoff as it is sent, with these words in its section
 const sentWith = (words, body = '') => `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n${body}\n${wordsSection(words)}`
+const NO_WORDS = sentWith([], '## Pick up here\n- the next step')
 
 await check("the user's words: typed, said, sent while Claude works and answered in a dialog all count", () => {
   assert.deepEqual(wordsOf(
@@ -592,7 +593,9 @@ await check("a handoff joined behind a call's lines is read as one, and what was
   assert.deepEqual(wordsOf(joined('make it green', sent), typed('go on')), ['carried', 'and\n\nthis', 'make it green', 'go on'])
   assert.deepEqual(wordsOf(joined(`one\n<system-reminder>x</system-reminder>\n${CALL}two`, sent + `\n${CALL}three`)), ['carried', 'and\n\nthis', 'one\n\ntwo', 'three'], 'several lines, one after it')
   assert.deepEqual(wordsOf(joined('Handoff from my previous session is missing\nHandoff from my previous session. Find it', sent)), ['carried', 'and\n\nthis', 'Handoff from my previous session is missing\nHandoff from my previous session. Find it'], 'said about a handoff')
-  assert.deepEqual(wordsOf(joined('make it green', sent.replace('(saved at /x.md)', '(written 0m ago)'))), ['carried', 'and\n\nthis', 'make it green'], 'one that could not be saved')
+  for (const head of [' (written 0m ago)', '. Open items it marks']) assert.deepEqual(wordsOf(joined('make it green', sent.replace(' (saved at /x.md)', head))), ['carried', 'and\n\nthis', 'make it green'], 'one that could not be saved' + head)
+  assert.deepEqual(wordsOf(joined('make it green', sent + '\nHandoff from my previous session. Find it')), ['carried', 'and\n\nthis', 'make it green', 'Handoff from my previous session. Find it'], 'typed about a handoff after it')
+  for (const t of [NO_WORDS + '\n\nand soon', sent + "\n\n## The user's own words\nis this right?\n- or not"]) assert.deepEqual(wordsOf(joined('make it green', t)), [`make it green\n${t}`], 'nothing tells where its words are')
   assert.deepEqual(wordsOf(typed(`${CALL}Handoff from my previous session is missing`)), ['Handoff from my previous session is missing'])
 })
 
@@ -602,13 +605,30 @@ await check('a joined handoff stored as one message by an older version comes ap
   assert.deepEqual(wordsOf(typed(sentWith([stored('make it green', inner), 'later']), byKeeper)), [...inner, 'make it green', 'later'])
   assert.deepEqual(wordsOf(typed(sentWith([stored('and wider', [stored('make it green', inner), 'later']), 'last']), byKeeper)), [...inner, 'make it green', 'later', 'and wider', 'last'])
   assert.deepEqual(wordsOf(joined('and wider', sentWith([stored('make it green', inner)]))), [...inner, 'make it green', 'and wider'])
-  assert.deepEqual(wordsOf(typed(sentWith([stored('make it green', inner) + '\nand soon']), byKeeper)), [...inner, 'make it green', 'and soon'], 'said after the handoff')
-  const bare = 'Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n\n## Pick up here\n- not a word of the user'
-  assert.deepEqual(wordsOf(typed(sentWith([`make it green\n${bare}`, 'later']), byKeeper)), ['make it green', 'later'], 'one without words')
-  assert.deepEqual(wordsOf(typed(sentWith([`make it green\n${bare.replace('# Session', ' [... cut ...] ')}`, 'later']), byKeeper)), ['make it green', 'later'], 'one without words, cut')
+  assert.deepEqual(wordsOf(typed(sentWith([stored('make it green', inner) + '\n\nand soon']), byKeeper)), [...inner, 'make it green', 'and soon'], 'said after the handoff')
+  for (const said of [`compare these:\n${NO_WORDS}\nthe new one:`, `${NO_WORDS}\nthe new one:`]) assert.deepEqual(wordsOf(typed(sentWith([`${said}\n${sentWith(inner)}`]), byKeeper)), [...inner, said], 'two of them')
+})
+
+await check('a stored message stays whole when the words of the handoff in it cannot be told from the rest', () => {
+  const [head, words] = sentWith(['a wish']).split('Copied by')
+  const after = '\n\nalso this\n## Rules\nnever mail'
+  const whole = [
+    `compare with this:\n${NO_WORDS}\n\nwhy was step 2 skipped?`,
+    `make it green\n${head.split('# Session')[0]} [... cut ...] end of a wish\n- a wish${after}`,
+    `make it green\n${head}Copied by [... cut ...] end of a wish\n- a wish${after}`,
+    `make it green\n${head}Copied by [... cut ...] end of a wish\n\n- also this`,
+    `make it green\n${head}Copied by${words}\n\nwhat is this for?\n## The user's own words\nI see it twice`,
+    `compare with this:\n${NO_WORDS}\n\n## The user's own words\nis missing in it\n- why?`,
+    'Handoff from my previous session (saved at /x.md) lost my rule: never mail',
+  ]
+  for (const t of whole) {
+    assert.deepEqual(wordsOf(typed(sentWith([t, 'later']), byKeeper)), [t, 'later'])
+    assert.deepEqual(wordsOf(typed(sentWith([`and wider\n${sentWith([t, 'later'])}`, 'last']), byKeeper)), [t, 'later', 'and wider', 'last'], 'nested twice')
+  }
 })
 
 await check('a stored joined handoff that lost its middle keeps every word left of it, wherever the cut fell', () => {
+  const outcomes = new Set()
   const words = Array.from({ length: 12 }, (_, i) => `wish ${i}\n${'ž'.repeat(300)}`)
   const count = (t) => t.split('ž').length
   for (let n = 0; n < 9000; n += 60) {
@@ -616,11 +636,17 @@ await check('a stored joined handoff that lost its middle keeps every word left 
     // The long message beside it makes the section too long, so both are cut
     const sent = sentWith([`make it green\n${sentWith(words, body.repeat(n / 60))}`, 'y'.repeat(24000)])
     const got = wordsOf(typed(sent, byKeeper))
+    assert.equal(count(got.join('')), count(sent), `${n}: the half row at the cut`)
+    outcomes.add(got.length === 2)
+    if (got.length === 2) {
+      assert.ok(sent.includes(`\n- ${got[0].replace(/\n/g, '\n  ')}\n- yyy`), `${n}: whole`)
+      continue
+    }
     assert.ok(got.includes('make it green'), `${n}: the sentence`)
     assert.deepEqual(got.slice(-7, -2), words.slice(-5), `${n}: the rows after the cut`)
-    assert.equal(count(got.join('')), count(sent), `${n}: the half row at the cut`)
     assert.ok(!/q{9}|# Session|Copied by|quote Claude/.test(got.join('\n')), `${n}: nothing else of the handoff`)
   }
+  assert.equal(outcomes.size, 2, 'both with the heading and without it')
 })
 
 await check('a message about a handoff, or one with a handoff pasted into it, is not read as one', () => {
@@ -632,7 +658,7 @@ await check('a message about a handoff, or one with a handoff pasted into it, is
   }
   // Typed, not said: the paste belongs to the message
   const pasted = `compare with this:\n${sent}`
-  assert.deepEqual(wordsOf(typed(pasted)), [pasted])
+  for (const t of [pasted, `it says "Spoken on a voice call" here:\n${sent}`]) assert.deepEqual(wordsOf(typed(t)), [t])
   assert.deepEqual(wordsOf(typed(sentWith(['earlier', pasted]), byKeeper)), ['earlier', pasted], 'a joined one is always the first message')
   assert.deepEqual(wordsOf(typed(sentWith([pasted, 'later']), byKeeper)), ['of another chat', 'compare with this:', 'later'], 'as the first message it looks like a joined one: no word of the user is lost')
 })
@@ -701,6 +727,7 @@ await check('earlier open items reach a chat without a transcript file, and the 
 
 await check("a handoff joined behind a call's line gives its open items", async () => {
   assert.equal(earlierItems(await promptOf('open0007-0', [joined('make it green', sentOpen(OPEN_ITEMS))])), OPEN_LISTED)
+  assert.equal(earlierItems(await promptOf('open0008-0', [joined('make it green', sentOpen(OPEN_ITEMS, []))])), OPEN_LISTED, 'without words')
 })
 
 await check('a "none" is no open item, an item that starts with the word is', async () => {

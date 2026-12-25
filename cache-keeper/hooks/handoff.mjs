@@ -477,42 +477,36 @@ export function wordsIn(handoff) {
   // Before 1.19.2 a joined handoff was stored whole as one message. The chat it
   // started read no other words, so it is always the first
   const { said, handoff: stored } = handoffIn(words[0], true)
-  if (stored) {
-    const inner = wordsIn(uncut(stored))
+  if (hasWords(stored)) {
+    const inner = wordsIn(stored)
     words.splice(0, 1, ...[...inner.words, said.trim(), inner.rest.trim()].filter(Boolean))
   }
   return { words, rest: i < 0 ? '' : lines.slice(i).join('\n') }
 }
 
-// A stored handoff that lost its middle, and the heading of its words with it: what
-// is left after the cut are words, the first one maybe only its end
-function uncut(handoff) {
-  const last = handoff.slice(handoff.lastIndexOf('\n## ') + 1)
-  const cut = last.indexOf(WORDS_CUT)
-  const first = last.search(/^- /m)
-  if (cut < 0 || (last.startsWith(WORDS_HEADING) && first >= 0 && first < cut)) return handoff
-  const left = last.slice(cut + WORDS_CUT.length)
-  const next = left.search(/^- /m)
-  // The end of the section's note stands before an empty line, the end of a message does not
-  const isWhole = next === 0 || (next > 0 && left.slice(0, next).endsWith('\n\n'))
-  return `\n${WORDS_HEADING}\n${isWhole ? left.slice(next) : '- ' + WORDS_CUT.trim() + ' ' + left}`
+// Whether a handoff behind other text can come apart with no word lost. A cut in the
+// note may have swallowed the start of a message; a heading typed later hides the real one
+function hasWords(handoff) {
+  const [, section, more] = handoff.split(`\n${WORDS_HEADING}\n`)
+  return more === undefined && /^(?:(?!\[\.\.\. cut).)*\n\n- /.test(section)
 }
 
 // A message without what was put around it, its line ends as \n
 const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
 const isHandoff = (bare) => bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length))
 // The same behind other text, where someone may only talk about a handoff
-const HANDOFF_BEHIND = new RegExp(`^${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )(?=[\\s\\S]*?(?:\\n# Session Handoff|\\n${WORDS_HEADING}\\n| \\[\\.\\.\\. cut \\.\\.\\.\\] ))`, 'm')
+const HANDOFF_BEHIND = new RegExp(`^${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )`, 'gm')
 
 // A message's handoff and what the user said before it, '' for none. The app joins
 // the lines of a voice call and the handoff sent after them into one row. A handoff
 // behind typed text is a paste and stays part of the message; a stored message lost
-// its call lead, so there the two look alike.
+// its call lead, so there the two look alike. Of two the last counts: the user's text
+// may stand between them.
 export function handoffIn(text, isStored = false) {
   const bare = bareText(text)
-  const at = isStored || bare.startsWith('Spoken on a voice call') ? bare.search(HANDOFF_BEHIND) : -1
-  if (at < 0) return isHandoff(bare) ? { said: '', handoff: bare } : { said: bare, handoff: '' }
-  return { said: bare.slice(0, at), handoff: bare.slice(at) }
+  if (!isStored && isHandoff(bare)) return { said: '', handoff: bare }
+  const at = isStored || bare.startsWith('Spoken on a voice call') ? [...bare.matchAll(HANDOFF_BEHIND)].at(-1)?.index : undefined
+  return { said: bare.slice(0, at), handoff: at === undefined ? '' : bare.slice(at) }
 }
 
 // "Open (needs the user's answer): none.", not "Open: none of them fits"
@@ -565,9 +559,10 @@ export function ownWords(rows) {
     // A handoff is not cleaned as a whole: a tag one of its messages names would
     // take the messages after it along
     const { said, handoff } = handoffIn(text)
-    const { words, rest } = wordsIn(handoff)
+    const isWhole = said && !hasWords(handoff)
+    const { words, rest } = wordsIn(isWhole ? '' : handoff)
     carried.push(...words)
-    own.push(...[said, rest].map(ownText).filter(Boolean))
+    own.push(...[isWhole ? said + handoff : said, rest].map(ownText).filter(Boolean))
   }
   return [...carried, ...own]
 }

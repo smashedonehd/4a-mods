@@ -134,6 +134,10 @@ part('call', [ask(50, 'go'), talk(59, 'User', 'go'), sentAt(60, ['User asked: a 
 const call = history({ parts: ['call'], root, outDir })
 assert.deepEqual(call.events.map(e => [e.text, !!e.carried, !!e.aloud, replies(e).length]), [['go', false, false, 0], ['lost words', true, false, 0], ['go', false, true, 1]])
 assert.deepEqual(call.handoffs.map(x => [x.items, x.text.includes('voice call')]), [[['User asked: a sitemap'], false]])
+const after = sentAt(60, [], ['go'])
+after.message.content += '\n\nstart now'
+part('typed', [ask(50, 'go'), after])
+assert.deepEqual(history({ parts: ['typed'], root, outDir }).events.map(e => [e.text, !!e.aloud]), [['go', false], ['start now', false]])
 
 // The files: whole messages, none over the limit, and only those of this run. The summary stays short.
 put(path.join(outDir, 'history-09.md'), 'Chat local_1\nold')
