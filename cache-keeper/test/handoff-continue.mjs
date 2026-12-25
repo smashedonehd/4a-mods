@@ -2131,11 +2131,15 @@ await check('/handoff again as its clear starts: one handoff, one clear; /handof
   }
   // Under way from a press: it reads the goal before /clear
   const { s, write, clears } = await waiting('/w/again', 'again010-0', { transcript: '/t/again010-0.jsonl' })
+  await s.step()
   await s.run('handoff', 'keep')
   await write()
   const readOn = holdGoalRead(s)
   await s.press('ck-ho-clear')
   assert.equal((await s.run('handoff')).text, 'Already clearing this chat.')
+  await s.render()
+  s.buttons.get('handoff').onPress()
+  await settle()
   readOn()
   await settle()
   assert.deepEqual([clears(), s.prompts.length], [1, 1])

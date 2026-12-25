@@ -697,6 +697,8 @@ async function runPipeline($, after = 'ask') {
     $.ui.toast('Session handoff queued: it starts when Claude finishes this turn.')
     return
   }
+  // The band's button, or a /handoff that came just before the clear began
+  if (H.continuing && !P.pending) return void $.ui.toast('Already clearing this chat.')
   // Claimed before the first await: two presses must not both get past the check
   cancelAutoClear()
   // Until a new one is in, the handoff at hand is as out of date as it was
