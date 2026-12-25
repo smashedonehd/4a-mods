@@ -382,6 +382,8 @@ const WORDS_HEADING = "## The user's own words"
 const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
 const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
 const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
+// Behind the note, in its line: hasWords() takes no other shape
+const GAP_NOTE = ' The messages from before a compaction of the last chat are missing: they could not be found. Where a wish or a rule may be among them, ask the user.'
 // About 8k tokens of Czech, the section's limit in characters
 const WORDS_MAX = 25000
 const WORDS_CUT = ' [... cut ...] '
@@ -511,6 +513,45 @@ export function userRows(jsonl) {
     }
   }
   return out.flatMap(splitPastes)
+}
+
+// A transcript as readInto() fills it: the rows of userRows(), `marks` how many of them stand
+// before each compaction in it (by the uuid of its boundary row), `cut` the compaction it
+// begins at: { uuid, at }, and `ids` the sessions it may have come from. When a chat goes on
+// in a new transcript after a compaction, Claude Code copies only the rows from the boundary
+// on, so what the user said before it is in another transcript that has the same boundary.
+export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false })
+
+// Whole lines of a transcript, the next ones each time
+export function readInto(t, jsonl) {
+  const lines = jsonl.split('\n')
+  let from = 0
+  const takeRows = (to) => {
+    t.rows.push(...userRows(lines.slice(from, to).join('\n')))
+    from = to
+  }
+  lines.forEach((line, i) => {
+    if (t.hasBegun && !line.includes('"compact_boundary"') && !line.includes('"derived-from"')) return
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!row) return
+    if (row.type === 'derived-from' && Array.isArray(row.sessions)) {
+      t.ids.push(...row.sessions.filter((s) => s && s.id && (s.via === 'fork' || s.via === 'compact')).map((s) => s.id))
+    } else if (row.type === 'system' && row.subtype === 'compact_boundary') {
+      if (!t.hasBegun) t.cut = { uuid: row.uuid, at: row.timestamp }
+      // Claude Code may repeat a boundary further down, also the one a transcript begins at
+      else if (!t.marks.has(row.uuid) && !(t.cut && t.cut.uuid === row.uuid)) {
+        takeRows(i)
+        t.marks.set(row.uuid, t.rows.length)
+      }
+      t.hasBegun = true
+    } else if ((row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary) t.hasBegun = true
+  })
+  takeRows(lines.length)
 }
 
 // The messages a handoff's own section holds, as they were, and what follows the
@@ -677,14 +718,16 @@ const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
 // A handoff with messages the user sent after it was written: whole, as the section's
 // last rows, so that the next handoff takes each over as it does the rest
 export function addWords(handoff, words) {
-  const lead = wordsIn(handoff).words.length ? '\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
+  // A section without words has its note alone (hasGap)
+  const lead = wordsIn(handoff).words.length ? '\n' : handoff.includes(`\n${WORDS_HEADING}\n`) ? '\n\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
   return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
 }
 
 // The handoff's last section, '' without words. Over the limit the longest
 // messages lose their middle first; the oldest go only when that is not enough.
-export function wordsSection(all, note = WORDS_NOTE) {
-  if (!all.length) return ''
+// hasGap: messages are missing that could not be found, which its note says.
+export function wordsSection(all, hasGap = false, note = WORDS_NOTE) {
+  if (!all.length && !hasGap) return ''
   const words = all.filter((w) => !WORDS_GONE.test(w))
   const row = (cap) => (t) => wordsRow(t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t)
   const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
@@ -697,7 +740,7 @@ export function wordsSection(all, note = WORDS_NOTE) {
   let from = 0
   while (left > WORDS_MAX) left -= rows[from++].length + 1
   const gone = all.reduce((n, w) => n + Number((WORDS_GONE.exec(w) || [])[1] || 0), from)
-  return [WORDS_HEADING, note, '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
+  return [WORDS_HEADING, note + (hasGap ? GAP_NOTE : ''), '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
 }
 
 // Plan Keeper's active plan as facts lines: its path and counts, then its open
@@ -854,7 +897,7 @@ ${draftOpen(g, asks.length > 0)}
 ## Pick up here
 ${next}
 
-${wordsSection(words, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
+${wordsSection(words, g.hasGap, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
 }
 
 // The fork's reply as the handoff: fences and any preamble before the heading off,

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, HANDOFF_LEAD, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { planFacts } from '../hooks/register.mjs'
 
@@ -61,7 +61,8 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // opts: working (a turn runs), fork (prompt -> result or promise), messages
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
-// (reading a part of a file fails), box (the prompt box: true for an empty one that
+// (reading a part of a file fails: true, or the one path that does), onRead (called with
+// the path of each part read), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home
@@ -96,7 +97,8 @@ async function boot(cwd, id, opts = {}) {
         if (!files.has(p)) throw new Error('ENOENT ' + p)
         if (!o) return files.get(p)
         reads.push({ path: p, ...o })
-        if (opts.readFail) throw new Error('EIO ' + p)
+        if (opts.onRead) opts.onRead(p)
+        if (opts.readFail === true || opts.readFail === p) throw new Error('EIO ' + p)
         return Buffer.from(files.get(p)).subarray(o.offset || 0, (o.offset || 0) + (o.length ?? Infinity)).toString()
       },
       write: async (p, t) => {
@@ -1315,6 +1317,243 @@ await check('a transcript that cannot be read: the messages Claude Code gives ar
   files.delete(`/t/${id}.jsonl`)
   assert.equal(r.log.filter((l) => l.startsWith('toast:Could not read all your messages for the handoff: EIO')).length, 1, r.log.join(' | '))
   assert.equal(files.get(handoffs().find((k) => k.includes('words006'))).trim(), SAVED)
+})
+
+// ======================= a chat that goes on in a new transcript after a compaction =======================
+
+const PROJECTS = '/home/.claude/projects'
+const inFolder = (id, dir = '-w-fork') => `${PROJECTS}/${dir}/${id}.jsonl`
+// The rows Claude Code writes at a compaction and copies into the transcript the chat goes on in
+const compaction = (uuid) => [
+  row({ parentUuid: null, logicalParentUuid: `${uuid}-parent`, type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', level: 'info', compactMetadata: { trigger: 'auto', preTokens: 218533 }, uuid }),
+  JSON.stringify({ type: 'data-flow-incomplete', v: 1, codes: [] }),
+  row({ type: 'attachment', attachment: { type: 'file', filename: '/w/a.md', content: 'the "user" file' } }),
+  typed('This session is being continued from a previous conversation.\nThe user asked for a lot.', { origin: undefined, isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+  row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'kept' }] }, timestamp: '2026-11-10T07:00:00.000Z' }),
+]
+// What stands before the first row of a chat; sessions: [via, id] each
+const derived = (id, ...sessions) => JSON.stringify({ type: 'derived-from', v: 1, sessionId: id, sessions: sessions.map(([via, from]) => ({ type: from ? 'claude_code_session' : 'unknown', id: from, via })) })
+const header = (id, ...sessions) => [
+  JSON.stringify({ type: 'custom-title', customTitle: 'x', sessionId: id }), JSON.stringify({ type: 'mode', mode: 'default', sessionId: id }),
+  ...(sessions.length ? [derived(id, ...sessions)] : []),
+  JSON.stringify({ type: 'file-history-snapshot', messageId: 'm', snapshot: { trackedFileBackups: {} }, isSnapshotUpdate: false }), row({ type: 'queue-operation', operation: 'enqueue' }),
+]
+const interrupted = () => typed([said('[Request interrupted by user]')], { origin: undefined })
+
+// The handoff of the chat `id`, written while these transcripts are on the disk: path -> rows
+async function handOffAmong(id, transcripts, opts = {}) {
+  for (const [path, rows] of Object.entries(transcripts)) files.set(path, rows.join('\n') + '\n')
+  const s = await boot('/w/fork', id, opts)
+  const { log } = await s.run('handoff', 'keep')
+  for (const path of Object.keys(transcripts)) files.delete(path)
+  const saved = files.get(handoffs().find((k) => k.includes(id.slice(0, 8)))) || ''
+  assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
+  return { s, saved, words: wordsIn(saved).words, toasts: log.filter((l) => l.startsWith('toast:')), read: [...new Set(s.reads.map((r) => r.path))] }
+}
+const GAP = /^Copied by Cache Keeper [^\n]* The messages from before a compaction of the last chat are missing[^\n]*$/m
+const isWhole = ({ saved, toasts }) => {
+  assert.deepEqual(toasts, [])
+  assert.doesNotMatch(saved, GAP)
+}
+const hasGap = ({ saved, toasts }, why = 'the transcript that holds them was not found') => {
+  assert.deepEqual(toasts, [`toast:Could not find your messages from before a compaction of this chat: ${why}. The handoff has the later ones and says so.`])
+  assert.match(saved, GAP)
+}
+
+await check("a chat that goes on in a new transcript after a compaction keeps the words from before it, the pasted handoff's first", async () => {
+  const cut = compaction('cut-1')
+  const [id, src] = ['fork0001-0', 'fork0001-src']
+  const r = await handOffAmong(id, {
+    [inFolder(src)]: [
+      ...header(src, ['clear', 'fork0001-old']), typed(pasted(startedAt(sentOpen(['- User asked: a dark theme'], ['the goal', '- a list\n- of two']), 'x'))), typed('before the cut'), queued('sent meanwhile'), typed('go on'),
+      ...cut, interrupted(), typed('the first chat goes on'),
+    ],
+    [inFolder(id)]: [...header(id, ['clear', 'fork0001-old'], ['launch', null], ['compact', src], ['fork', src], ['launch', 'fork0001-any']), ...cut, typed('go on'), typed('after it')],
+  })
+  // Sent, interrupted and sent again: twice, each at a time of its own
+  assert.deepEqual(r.words, ['the goal', '- a list\n- of two', 'before the cut', 'sent meanwhile', 'go on', 'go on', 'after it'])
+  isWhole(r)
+  assert.deepEqual(r.read, [inFolder(id), inFolder(src)])
+  assert.equal(earlierItems(r.s.prompts[0]), '1. User asked: a dark theme')
+  assert.match(r.s.prompts[0], /^Open items of the handoff this chat started from /m)
+})
+
+await check('a fork of a fork: the last session named begins at the same compaction, the one before it holds the words', async () => {
+  const cut = compaction('cut-2')
+  const [id, mid, src] = ['fork0002-0', 'fork0002-mid', 'fork0002-src']
+  const r = await handOffAmong(id, {
+    [inFolder(src)]: [...header(src), typed('before the cut'), ...cut],
+    [inFolder(mid)]: [...header(mid, ['compact', src], ['fork', src]), ...cut, typed('the middle chat only')],
+    [inFolder(id)]: [...header(id, ['compact', src], ['fork', src], ['fork', mid]), ...cut, typed('after it')],
+  })
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+  assert.deepEqual(r.read, [inFolder(id), inFolder(mid), inFolder(src)])
+})
+
+await check('a transcript that repeats the compaction it begins at further down is no source of it, and as the chat itself is still cut', async () => {
+  const cut = compaction('cut-3')
+  const [id, mid, src] = ['fork0003-0', 'fork0003-mid', 'fork0003-src']
+  const transcripts = (...named) => ({
+    [inFolder(src)]: [...header(src), typed('before the cut'), ...cut, typed('the first chat goes on'), ...cut],
+    [inFolder(mid)]: [...header(mid), ...cut, typed('the middle chat only'), ...cut],
+    [inFolder(id)]: [...header(id, ...named), ...cut, typed('after it'), ...cut, typed('and more')],
+  })
+  mtimes.set(inFolder(mid), T - 1)
+  for (const named of [[['fork', src], ['fork', mid]], []]) {
+    const r = await handOffAmong(id, transcripts(...named))
+    assert.deepEqual(r.words, ['before the cut', 'after it', 'and more'])
+    isWhole(r)
+    assert.deepEqual(r.read, [inFolder(id), inFolder(mid), inFolder(src)])
+    for (const k of handoffs().filter((h) => h.includes(id.slice(0, 8)))) files.delete(k)
+  }
+  mtimes.delete(inFolder(mid))
+})
+
+await check('two such cuts in a row: the words of all three transcripts, oldest first, with the sessions named and without', async () => {
+  const [one, two] = [compaction('cut-4a'), compaction('cut-4b')]
+  for (const isNamed of [true, false]) {
+    const [id, mid, src] = ['0', 'mid', 'src'].map((n) => `fork${isNamed ? '0004' : '0005'}-${n}`)
+    // Not named, the first one is met while the second is looked for: it holds none of that cut, and all of the other
+    mtimes.set(inFolder(src), T - 1)
+    const r = await handOffAmong(id, {
+      [inFolder(src)]: [...header(src), typed(sentWith(['the goal']), byKeeper), typed('first'), ...one, typed('the first chat goes on')],
+      [inFolder(mid)]: [...header(mid, ...(isNamed ? [['fork', src]] : [])), ...one, typed('second'), ...two, typed('the second goes on')],
+      [inFolder(id)]: [...header(id, ...(isNamed ? [['fork', src], ['fork', mid]] : [])), ...two, typed('third')],
+    })
+    mtimes.delete(inFolder(src))
+    assert.deepEqual(r.words, ['the goal', 'first', 'second', 'third'])
+    isWhole(r)
+    assert.deepEqual([...r.read].sort(), [id, mid, src].map((n) => inFolder(n)).sort())
+  }
+})
+
+await check('the transcript from before the cut lies in another project folder, with a copy that begins at the cut beside it', async () => {
+  const cut = compaction('cut-6')
+  const [id, src] = ['fork0006-0', 'fork0006-src']
+  mtimes.set(inFolder(src, '-w-other'), T - HOUR)
+  const r = await handOffAmong(id, {
+    [inFolder(src, '-w-other')]: [...header(src), typed('before the cut'), ...cut],
+    [inFolder(src, '-w-third')]: [...header(src), ...cut, typed('the copy only')],
+    [inFolder(id)]: [...header(id, ['compact', src]), ...cut, typed('after it')],
+  })
+  mtimes.delete(inFolder(src, '-w-other'))
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+})
+
+await check('a transcript that names no source, or only itself: the folder is searched, what was written soonest after the cut first', async () => {
+  const cut = compaction('cut-7')
+  const at = Date.parse(JSON.parse(cut[0]).timestamp)
+  const [id, old, quotes, src, late] = ['0', 'old', 'quotes', 'src', 'late'].map((n) => `fork0007-${n}`)
+  const own = `\\home\\.claude\\projects\\-w-fork\\${id}.jsonl`
+  for (const [name, ms] of [[old, at - 1], [quotes, at], [src, at + 1], [late, at + 2]]) mtimes.set(inFolder(name), ms)
+  const chat = [...header(id), ...cut, derived(id, ['resume', id]), typed('after it')]
+  const r = await handOffAmong(id, {
+    [inFolder(late)]: [...header(late), typed('another chat'), ...cut],
+    [inFolder(src)]: [...header(src), typed('before the cut'), ...cut],
+    [inFolder(quotes)]: [...header(quotes), typed('look'), result({ content: cut[0] }), typed('seen')],
+    [inFolder(old)]: [...header(old), typed('another chat'), ...cut],
+    [`${PROJECTS}/-w-fork/notes.txt`]: ['x'],
+    // The path as Windows gives it, and the same file as the folder lists it
+    [own]: chat,
+    [inFolder(id)]: chat,
+  }, { transcript: own })
+  for (const name of [old, quotes, src, late]) mtimes.delete(inFolder(name))
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+  assert.deepEqual(r.read, [own, inFolder(quotes), inFolder(src)])
+})
+
+await check('rows longer than a read and a compaction across the edge of one are read whole, in the chat and in its source', async () => {
+  const PART = 4 * 1024 * 1024
+  const cut = compaction('cut-8')
+  const [id, src] = ['fork0008-0', 'fork0008-src']
+  const before = [...header(src), typed('before the cut')]
+  const pad = (n) => JSON.stringify({ type: 'data-flow-records', v: 1, records: 'ž'.repeat(n) })
+  // The compaction's row begins 100 bytes before the edge
+  const free = PART - 100 - Buffer.byteLength([...before, pad(0), ''].join('\n'))
+  const rows = [...before, pad(Math.floor(free / 2)), ...cut, typed('the first chat goes on')]
+  const edge = Buffer.byteLength(rows.slice(0, before.length + 1).join('\n') + '\n')
+  assert.ok(edge < PART && edge + Buffer.byteLength(cut[0]) > PART, String(edge))
+  const r = await handOffAmong(id, {
+    [inFolder(src)]: rows,
+    [inFolder(id)]: [...header(id), pad(PART), derived(id, ['fork', src]), ...cut, typed('after it')],
+  })
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  isWhole(r)
+  assert.deepEqual(r.read, [inFolder(id), inFolder(src)])
+})
+
+await check('the source is gone: a toast, a line in the note above the words, and every word there is', async () => {
+  const cut = compaction('cut-9')
+  const id = 'fork0009-0'
+  const r = await handOffAmong(id, {
+    [inFolder(id)]: [...header(id, ['compact', 'fork0009-src'], ['fork', 'fork0009-src']), ...cut, typed('after it'), typed('and more')],
+    [inFolder('fork0009-any')]: [...header('fork0009-any'), typed('another chat')],
+  }, { fork: async () => ({ isAnswered: true, text: GOOD }) })
+  assert.deepEqual(r.words, ['after it', 'and more'])
+  hasGap(r)
+  assert.deepEqual(wordsOf(typed(`${HANDOFF_LEAD} (saved at /x.md).\n\n${r.saved}`, byKeeper), typed('next')), ['after it', 'and more', 'next'], 'the note is no word of the user in the chat after it')
+  assert.match(files.get(drafts().find((k) => k.includes('fork0009'))), GAP)
+})
+
+await check('the source is gone and the chat has no word of its own: the note stands alone, and the chat is not taken for an empty one', async () => {
+  const id = 'fork0010-0'
+  // An unused handoff waits in the folder: an empty chat would point at that one
+  const other = await boot('/w/fork', 'forkwait-any')
+  await other.run('handoff', 'keep')
+  const r = await handOffAmong(id, { [inFolder(id)]: [...header(id, ['fork', 'fork0010-src']), ...compaction('cut-10')] }, { messages: [{ role: 'user', text: 'This session is being continued from a previous conversation.', toolUses: [] }] })
+  assert.deepEqual(r.words, [])
+  hasGap(r)
+  // A message typed while it was written goes into that section
+  const more = addWords(r.saved.trim(), ['sent late'])
+  assert.deepEqual(wordsIn(more).words, ['sent late'])
+  assert.equal(more.split("## The user's own words").length, 2)
+  assert.match(more, GAP)
+})
+
+await check('a source that cannot be read, and a search that takes too long: said the same way, the words there are stay', async () => {
+  const cut = compaction('cut-11')
+  const [id, src] = ['fork0011-0', 'fork0011-src']
+  const transcripts = { [inFolder(src)]: [...header(src), typed('before the cut'), ...cut], [inFolder(id)]: [...header(id, ['fork', src]), ...cut, typed('after it')] }
+  const r = await handOffAmong(id, transcripts, { readFail: inFolder(src) })
+  assert.deepEqual(r.words, ['after it'])
+  hasGap(r)
+  files.delete(handoffs().find((k) => k.includes('fork0011')))
+  const from = T
+  const any = inFolder('fork0011-any')
+  mtimes.set(any, T - 1)
+  const slow = await handOffAmong(id, { ...transcripts, [inFolder(id)]: [...header(id), ...cut, typed('after it')], [any]: [typed('another chat')] }, { onRead: (p) => p === any && (T += 2 * 60e3) })
+  T = from
+  mtimes.delete(any)
+  assert.deepEqual(slow.words, ['after it'])
+  hasGap(slow, 'the search took over 60 seconds')
+})
+
+await check('transcripts that name each other as their source end the search', async () => {
+  const [one, two] = [compaction('cut-12a'), compaction('cut-12b')]
+  const [id, src] = ['fork0012-0', 'fork0012-src']
+  const r = await handOffAmong(id, {
+    [inFolder(id)]: [...header(id, ['fork', id], ['fork', src]), ...one, typed('after it'), ...two],
+    [inFolder(src)]: [...header(src, ['fork', src], ['fork', id]), ...two, typed('before the cut'), ...one],
+  })
+  assert.deepEqual(r.words, ['before the cut', 'after it'])
+  hasGap(r)
+  assert.deepEqual(r.read, [inFolder(id), inFolder(src)])
+})
+
+await check('a chat without a compaction and one compacted in its own transcript read no other file', async () => {
+  const named = [['compact', 'fork0013-src'], ['fork', 'fork0013-src']]
+  for (const [id, rows] of [
+    ['fork0013-0', [typed('one'), typed('two')]],
+    ['fork0014-0', [typed('one'), ...compaction('cut-14a'), typed('two'), ...compaction('cut-14b')]],
+  ]) {
+    const r = await handOffAmong(id, { [inFolder('fork0013-src')]: [typed('zero'), ...compaction('cut-14a')], [inFolder(id)]: [...header(id, ...named), ...rows] })
+    assert.deepEqual(r.words, ['one', 'two'])
+    isWhole(r)
+    assert.deepEqual(r.read, [inFolder(id)])
+  }
 })
 
 // ======================= the pipeline =======================
