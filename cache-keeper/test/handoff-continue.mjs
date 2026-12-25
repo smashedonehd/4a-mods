@@ -1988,6 +1988,61 @@ await check('a typed /clear and a report in the new chat: it has nothing of its 
   assert.deepEqual(await goOn(), ['write 1'])
 })
 
+await check('clear and continue pressed while a handoff is written joins that write: one clear, with the handoff that has the last turn', async () => {
+  const presses = {
+    band: async (s) => {
+      await s.render()
+      s.buttons.get('continue').onPress()
+    },
+    card: (s) => s.press('ck-ho-clear'), // a double press: the second lands when the fresh one is under way
+    command: async (s) => assert.match((await s.run('handoff', 'continue')).text, /being written: this chat clears and continues once it is in/),
+  }
+  for (const [name, press] of Object.entries(presses)) {
+    const { s, write, clears, writes } = await waiting('/w/join1', `join${name}-0`)
+    await s.step()
+    await s.run('handoff', 'keep')
+    await write()
+    await s.fire('turn.start', { turnId: 't1' })
+    await s.end({ turnId: 't1' })
+    if (name === 'card') await s.press('ck-ho-clear')
+    else await s.run('handoff', 'keep')
+    await press(s)
+    await settle()
+    assert.deepEqual([clears(), s.prompts.length], [0, 2], name)
+    await write()
+    assert.deepEqual([clears(), writes(), s.prompts.length], [1, ['write 2'], 2], name)
+  }
+  // The chat's first one, with none at hand yet
+  const { s, write, clears, writes } = await waiting('/w/join2', 'join0001-0')
+  await s.run('handoff', 'keep')
+  await presses.command(s)
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 1']])
+})
+
+await check('continue typed right after a turn that slipped in before the due clear: the fresh handoff first', async () => {
+  const timers = []
+  const { s, write, slipIn, clears, writes } = await waiting('/w/join3', 'join0002-0', { timers })
+  const go = async () => {
+    while (timers.length) {
+      await timers.shift()()
+      await settle()
+    }
+  }
+  await s.run('handoff')
+  await go()
+  await write()
+  await slipIn('t1')
+  await s.end({ turnId: 't1' })
+  await s.run('handoff', 'continue')
+  timers.reverse() // it comes before the due clear
+  await go()
+  assert.deepEqual([clears(), s.prompts.length], [0, 2])
+  await write()
+  await go()
+  assert.deepEqual([clears(), writes()], [1, ['write 2']])
+})
+
 await check('a new hold in the middle of sending what was held keeps the rest, in order, before what is held next', async () => {
   const { s, write, clears, writes } = await waiting('/w/late6', 'late0070-0')
   await s.run('handoff')

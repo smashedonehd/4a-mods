@@ -1081,6 +1081,10 @@ function isContinueArg(args) {
 // /handoff continue and /session-handoff continue: the reply says what will happen
 async function continueRequest($) {
   if (H.continuing) return { text: 'Already clearing this chat.' }
+  if (P.phase === 'working') {
+    clearAndContinueLater($, 50)
+    return { text: 'The handoff is being written: this chat clears and continues once it is in.' }
+  }
   now = await $.clock.now()
   const why = await loadLatestHandoff($)
   if (why) return { text: `${why} Type /${names.handoff} to make one.` }
@@ -1103,6 +1107,10 @@ function handoffRequest($, after) {
 function clearAndContinueLater($, ms, due = false) {
   $.clock.after(ms, () => {
     if (due && !H.clearDue) return
+    // Pressed with a clear due already: that one goes its own way, as for the card's button
+    if (!due && H.clearDue) return
+    // Pressed while a handoff is written: that one, not the one before it
+    if (!due && P.phase === 'working') return void runPipeline($, 'clear')
     // This chat's handoff lacks a message typed while it was written (/handoff
     // continue, the band's button): a fresh one first, as for the card's button
     if (!due && P.typed && H.text && !H.fromDisk && !H.continuing) {
@@ -1317,6 +1325,8 @@ async function cardAction($, key) {
       }
       // A clear already due goes its own way (a fresh handoff first when stale)
       if (H.clearDue) return
+      // A second press, when the first one's fresh handoff is under way
+      if (P.phase === 'working') return runPipeline($, 'clear')
       // A turn ran during the countdown, or a message was typed while it was
       // written: a fresh handoff first
       if (cancelAutoClear() || P.typed) return autoClearGo($, true)
