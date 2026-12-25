@@ -1807,6 +1807,27 @@ await check('nothing held: the handoff names no newer message; a failed send let
   assert.deepEqual(nextWords({ text: s.fills[0].text + '\n' + wrapped('a report'), asUser: true }), OWN_WORDS)
 })
 
+await check('two reports in the same moment are both held; after a failed send the user\'s messages go on in the order typed', async () => {
+  let release
+  const gate = new Promise((r) => (release = r))
+  const s = await boot('/w/with4', 'with0004-0', { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+  const type = (text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
+  await s.run('handoff')
+  await Promise.all([peer(s, 'one'), peer(s, 'two')])
+  for (const text of ['first', 'second']) assert.ok((await type(text))?.drop)
+  s.opts.onSubmit = async (p) => {
+    if (!p.text.startsWith(HANDOFF_LEAD)) return
+    assert.ok((await type('typed while it is sent'))?.drop)
+    throw new Error('not sent')
+  }
+  release()
+  await settle()
+  await settle()
+  const [, ...after] = s.sent.map((p) => p.text)
+  assert.deepEqual(after.filter((x) => !x.startsWith('<')), ['first', 'second', 'typed while it is sent'])
+  assert.deepEqual(after.filter((x) => x.startsWith('<')), [wrapped('one'), wrapped('two')])
+})
+
 // A chat whose writes wait: write() lets the running one finish, and its handoff says
 // which write it was
 const waiting = async (dir, id, opts = {}) => {
@@ -1901,20 +1922,65 @@ await check('/handoff: overtaken at every write, it stops after three fresh ones
   assert.equal(writes().at(-1), 'write 5')
 })
 
-await check('a turn that starts while the clear reads the goal: the clear waits for it and for a fresh handoff', async () => {
-  const { s, write, slipIn, clears, writes } = await waiting('/w/late4', 'late0050-0', { transcript: '/t/late0050-0.jsonl' })
+await check('/handoff: at that limit a turn that came after the last write counts too: Clear and continue writes a fresh one first', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late9', 'late0100-0', { transcript: '/t/late0100-0.jsonl' })
   await s.run('handoff')
+  for (const t of ['t1', 't2', 't3']) {
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
   const readOn = holdGoalRead(s)
   await write()
-  assert.equal(clears(), 0)
-  await slipIn('t1')
+  await slipIn('t4')
   readOn()
   await settle()
-  assert.equal(clears(), 0, 'not inside the turn')
-  await s.end({ turnId: 't1' })
+  await s.end({ turnId: 't4' })
+  assert.deepEqual([clears(), s.prompts.length], [0, 4], 'the chat stays')
+  await s.press('ck-ho-clear')
   await write()
-  assert.equal(clears(), 1)
-  assert.deepEqual(writes(), ['write 2'])
+  assert.deepEqual([clears(), writes()], [1, ['write 5']])
+})
+
+await check('/handoff: a chat cleared another way at that limit has all its fresh handoffs again', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/late10', 'late0110-0')
+  await s.run('handoff')
+  for (const t of ['t1', 't2', 't3']) {
+    await slipIn(t)
+    await s.end({ turnId: t })
+    await write()
+  }
+  await slipIn('t4')
+  await write()
+  await s.clearChat('late0111-0')
+  await s.end({ turnId: 't4' })
+  assert.equal(clears(), 0)
+  await s.run('handoff')
+  await slipIn('t5')
+  await s.end({ turnId: 't5' })
+  await write()
+  await write()
+  assert.deepEqual([clears(), writes()], [1, ['write 6']])
+})
+
+await check('a turn that starts while the clear reads the goal: the clear waits for it and for a fresh handoff', async () => {
+  // A host that gives the turn no id too
+  for (const turnId of ['t1', undefined]) {
+    const id = `late005${turnId ? 0 : 1}-0`
+    const { s, write, slipIn, clears, writes } = await waiting('/w/late4', id, { transcript: `/t/${id}.jsonl` })
+    await s.run('handoff')
+    const readOn = holdGoalRead(s)
+    await write()
+    assert.equal(clears(), 0)
+    await slipIn(turnId)
+    readOn()
+    await settle()
+    assert.equal(clears(), 0, 'not inside the turn')
+    await s.end({ turnId })
+    await write()
+    assert.equal(clears(), 1)
+    assert.deepEqual(writes(), ['write 2'])
+  }
 })
 
 await check('a short turn inside that reading counts too, also when the clear was a press', async () => {
