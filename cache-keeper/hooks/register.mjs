@@ -517,9 +517,9 @@ async function readMessages($) {
 
 // The chat's transcript file, a part at a time: fn(text) gets whole lines. The
 // next part starts where the last whole line ended, and a row longer than a part
-// (a pasted picture) is put together. False without a file (a chat with nothing
-// in it, or a host that keeps none); throws when it cannot be read or is past
-// SCAN_MAX.
+// (a pasted picture) is put together. False without a file, here or in another
+// project folder (a chat with nothing in it, or a host that keeps none); throws when
+// it cannot be read or is past SCAN_MAX.
 const SCAN_READ = 4 * 1024 * 1024 // the most $.fs.read gives at once
 const SCAN_MAX = 512 * 1024 * 1024
 async function eachTranscriptPart($, fn) {
@@ -534,7 +534,9 @@ async function eachTranscriptPart($, fn) {
   try {
     size = (await $.fs.stat(file)).size
   } catch {
-    return false
+    const moved = await movedTranscript($)
+    if (!moved) return false
+    ;({ file, size } = moved)
   }
   if (!(size <= SCAN_MAX)) throw new Error(`the transcript is over ${SCAN_MAX / (1024 * 1024)} MiB`)
   let rest = ''
@@ -550,13 +552,33 @@ async function eachTranscriptPart($, fn) {
   return true
 }
 
+// This chat's transcript in another project folder, where a chat that changed its
+// folder may have it: { file, size } of the newest one, or undefined
+async function movedTranscript($) {
+  const root = `${String(home || '.').replace(/\\/g, '/')}/.claude/projects`
+  const found = []
+  try {
+    await Promise.all(
+      (await $.fs.list(root)).filter((d) => d.kind === 'dir').map(async (d) => {
+        const file = `${root}/${d.name}/${S.id}.jsonl`
+        const stat = await $.fs.stat(file).catch(() => null)
+        if (stat) found.push({ file, size: stat.size, at: stat.mtimeMs })
+      }),
+    )
+  } catch {
+    // no project folders
+  }
+  return found.sort((a, b) => b.at - a.at)[0]
+}
+
 // The user's messages for the handoff as userRows() gives them, the handoff this
 // chat started from included. Never rejects: without the transcript file it is
-// what $.session.messages() has.
+// what $.session.messages() has, and a toast says what that lacks.
 async function userMessages($, messages) {
   try {
     const rows = []
     if (await eachTranscriptPart($, (text) => void rows.push(...userRows(text)))) return rows
+    if (messages.length) throw new Error('its transcript file was not found')
   } catch (err) {
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
   }

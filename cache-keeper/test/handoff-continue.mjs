@@ -108,7 +108,13 @@ async function boot(cwd, id, opts = {}) {
         if (files.has(p) || DISK.includes(p)) return { kind: 'file', size: sizes.get(p) ?? (files.has(p) ? Buffer.byteLength(files.get(p)) : 1), mtimeMs: mtimes.get(p) || T, isLink: false }
         throw new Error('ENOENT ' + p)
       },
-      list: async (dir) => [...files.keys()].filter((k) => k.startsWith(dir + '/') && !k.slice(dir.length + 1).includes('/')).map((k) => ({ name: k.slice(dir.length + 1), kind: 'file', size: 1, mtimeMs: mtimes.get(k) || T, isLink: false })),
+      list: async (dir) => {
+        const below = [...files.keys()].filter((k) => k.startsWith(dir + '/')).map((k) => k.slice(dir.length + 1))
+        return [
+          ...below.filter((n) => !n.includes('/')).map((name) => ({ name, kind: 'file', size: 1, mtimeMs: mtimes.get(`${dir}/${name}`) || T, isLink: false })),
+          ...[...new Set(below.filter((n) => n.includes('/')).map((n) => n.split('/')[0]))].map((name) => ({ name, kind: 'dir', size: 0, mtimeMs: T, isLink: false })),
+        ]
+      },
     },
     env: { get: async (k) => (k === 'USERPROFILE' ? home : '') },
     session: {
@@ -941,7 +947,7 @@ await check('pull requests: no gh, not signed in, no such one: the bare referenc
     assert.ok(s.ran.some((a) => a[0] === 'gh'), name)
     assert.deepEqual(prsIn(s.prompts[0]), PRS_BARE, name)
     assert.ok(!s.prompts[0].includes('gh auth login'), name)
-    assert.deepEqual(log.filter((l) => l.startsWith('toast:')), [], name)
+    assert.deepEqual(log.filter((l) => l.startsWith('toast:') && !l.includes('transcript file')), [], name)
     assert.ok(texts(await s.render()).includes('Handoff ready'), name)
   }
 })
@@ -2696,6 +2702,33 @@ await check('auto handoff: /cache handoff auto on|off, the offer card\'s toggle,
   assert.match(r.text, /Handoff offer: at 400k/, 'the threshold still parses')
   store.set('settings', { ...OFF })
   await s.run('cache', 'handoff 300k')
+})
+
+// ======================= a transcript file that is not where it should be =======================
+
+await check('a transcript file in another project folder is found: a message sent while Claude worked stays in the handoff', async () => {
+  const row = (text) => JSON.stringify({ type: 'attachment', timestamp: '2026-11-10T09:00:00.000Z', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: text } }) + '\n'
+  const [old, moved] = ['/home/.claude/projects/-w-old/mv000001-0.jsonl', '/home/.claude/projects/-w-moved/mv000001-0.jsonl']
+  files.set(old, row('sent before the move'))
+  mtimes.set(old, T - HOUR)
+  files.set(moved, row('sent while you worked'))
+  mtimes.set(moved, T)
+  files.set('/home/.claude/projects/-w-moved/mv000002-0.jsonl', row('of another chat'))
+  const s = await boot('/w/new', 'mv000001-0', { transcript: '/home/.claude/projects/-w-new/mv000001-0.jsonl' })
+  await s.run('handoff', 'keep')
+  const saved = files.get(handoffs().at(-1))
+  assert.ok(saved.endsWith('\n- sent while you worked\n'), 'the newest copy: ' + saved.slice(-200))
+  assert.ok(!saved.includes('of another chat'))
+  assert.ok(!s.log.some((l) => l.startsWith('toast:Could not read')), s.log.join(' | '))
+  for (const f of [old, moved, moved.replace('mv000001', 'mv000002')]) files.delete(f)
+})
+
+await check('a transcript file found nowhere: a toast says that messages may be missing, but not in a chat with none', async () => {
+  const s = await boot('/w/new2', 'mv000003-0', { transcript: '/home/.claude/projects/-w-new2/mv000003-0.jsonl' })
+  let r = await s.run('handoff', 'keep')
+  assert.equal(r.log.filter((l) => /^toast:Could not read all your messages for the handoff: .*may be missing from it\.$/.test(l)).length, 1, r.log.join(' | '))
+  r = await (await boot('/w/new2', 'mv000004-0', { messages: [] })).run('handoff', 'keep')
+  assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
 })
 
 // ======================= keep warm across a reload =======================
