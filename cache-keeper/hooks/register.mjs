@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, handoffIn, openItems, ownWords, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -677,13 +677,13 @@ async function prWithState($, ref) {
   }
 }
 
-// No word of the user's, no tool call, no handoff it started from: what such a chat
+// No word of the user's but a skill's name, no tool call, no handoff it started from: what such a chat
 // writes says nothing, and as the newest it would hide one that was not delivered (a
 // crash in the middle of a clear)
 async function isEmptyChat(messages, rowsP) {
   if (messages.some((m) => m && m.toolUses && m.toolUses.length)) return false
   const rows = await rowsP
-  return !rows.some((r) => handoffIn(r.text).handoff) && !ownWords(rows).length
+  return !rows.some((r) => handoffIn(r.text).handoff) && ownWords(rows).every(isSkillName)
 }
 
 // Runs the six steps now, or once the running turn ends. after: see P.after.
@@ -854,7 +854,7 @@ function continuationHead(plan, goal = '', isArmed = true) {
 }
 
 // The head, its first line saying that the handoff's last n messages of the user are new
-function withLate(head, n) {
+export function withLate(head, n) {
   const late = n > 1 ? `The last ${n} messages under "The user's own words" I sent after this handoff was written: it does not cover them, they are my newest and come first.` : `The last message under "The user's own words" I sent after this handoff was written: it does not cover it, it is my newest and comes first.`
   return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
 }

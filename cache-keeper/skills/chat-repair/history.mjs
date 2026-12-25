@@ -133,7 +133,8 @@ export function history({ parts, root, outDir }) {
   const events = [], handoffs = [], broken = [], spans = []
   const seen = new Set(), prs = new Set()
   let pictures = 0
-  const known = text => events.some(e => !e.kind && norm(e.text).startsWith(text))
+  // Before 1.21.0 a handoff held a skill's text without its name.
+  const known = text => events.some(e => !e.kind && [e.text, e.text.replace(/^\/\S+ /, '')].some(t => norm(t).startsWith(text)))
   parts.forEach((id, i) => {
     const part = i + 1, file = files.get(id)
     if (!file) return broken.push(`part ${part} (${id}): no transcript`)
@@ -223,9 +224,11 @@ export function history({ parts, root, outDir }) {
         if (handoff) {
           const [text] = handoff.split("\n## The user's own words\n"), { words } = wordsIn(handoff)
           if (handoffs.at(-1)?.text !== text) handoffs.push({ at, part, items: openItems([w]), text })
-          // It carries the words of the parts before: they matter only when the transcript of one is gone.
+          // The last ones the user typed after it was written, as its first line says (withLate in register.mjs).
+          const [late, many = 1] = /The last (?:(\d+) messages|message) under "The user's own words" I sent after/.exec(handoff.split('\n')[0]) ?? []
+          // The others are of the parts before: they matter only when the transcript of one is gone.
           for (const [i, t] of ownWords([w]).entries()) {
-            const carried = i < words.length
+            const carried = i < words.length - (late ? many : 0)
             if (/^\[Oldest messages left out/.test(t) || (carried && known(norm(t.split(' [... cut ...] ')[0])))) continue
             const e = add({ at, carried, text: t, aloud: !carried && /^Spoken on a voice call/m.test(w.text) })
             if (!carried) last = e
@@ -233,11 +236,11 @@ export function history({ parts, root, outDir }) {
           continue
         }
         const text = ownWords([w])[0] ?? '', picture = blocks.some(b => b.source)
-        if ((!text && !picture) || seen.has(at + text)) continue
+        if (!text || seen.has(at + text)) continue
         seen.add(at + text)
         // Sent again: the chat was rewound, or cleared before it could answer.
         if (last && !last.kind && !picture && last.text === text && !last.replies.length && Date.parse(at) - Date.parse(last.at) < 5 * MIN) { last.promptId = r.promptId; continue }
-        last = add({ at, text: text || '(only a picture)', promptId: r.promptId, aloud: /^Spoken on a voice call/m.test(w.text) })
+        last = add({ at, text, promptId: r.promptId, aloud: /^Spoken on a voice call/m.test(w.text) })
         attach(blocks, last)
       }
     }
