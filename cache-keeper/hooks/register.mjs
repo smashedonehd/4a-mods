@@ -699,6 +699,8 @@ async function runPipeline($, after = 'ask') {
   }
   // Claimed before the first await: two presses must not both get past the check
   cancelAutoClear()
+  // Until a new one is in, the handoff at hand is as out of date as it was
+  let wasTyped = P.typed
   Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', typed: false })
   H.clearDue = false
   startTicker($)
@@ -709,7 +711,10 @@ async function runPipeline($, after = 'ask') {
     const read = await runStep($, 0, () => readMessages($), (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
     const messages = read.messages
     const rowsP = userMessages($, messages)
-    if ((await isEmptyChat(messages, rowsP)) && !(await loadLatestHandoff($))) throw new Error(`this chat has nothing of its own to hand off, and this folder's last handoff was not sent yet: /${names.handoff} continue sends it`)
+    if ((await isEmptyChat(messages, rowsP)) && !(await loadLatestHandoff($))) {
+      wasTyped = false // that handoff lacks nothing of such a chat
+      throw new Error(`this chat has nothing of its own to hand off, and this folder's last handoff was not sent yet: /${names.handoff} continue sends it`)
+    }
     const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
     const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
     // Asked alongside the next step, each kept as it comes in: a slow one costs only its own state
@@ -767,7 +772,7 @@ async function runPipeline($, after = 'ask') {
   } catch (err) {
     const i = P.steps.findIndex((s) => s.status === 'run')
     if (i >= 0) P.steps[i] = { status: 'fail', detail: P.steps[i].detail }
-    Object.assign(P, { phase: 'failed', error: errText(err, 160) })
+    Object.assign(P, { phase: 'failed', error: errText(err, 160), typed: P.typed || wasTyped })
     await settleHold($)
   } finally {
     // The countdown keeps the ticker for its seconds
@@ -1203,8 +1208,8 @@ async function refreshHandoff($) {
   if (S.working) return clearAndContinue($)
   H.clearDue = false
   if (P.phase === 'working' || P.pending) return
+  P.typed = true // the handoff at hand, until a fresh one is in
   if (H.refreshed >= REFRESH_MAX) {
-    P.typed = true
     $.ui.toast(`Claude worked on again before the chat could clear. The chat stays as it is: type /${names.handoff} for a fresh handoff.`, { timeoutMs: 10000 })
     await settleHold($)
     return
@@ -1213,8 +1218,6 @@ async function refreshHandoff($) {
   // A failed run's settle resets it; the clear's own settle does after a success
   H.refreshed++
   await runPipeline($, 'clear')
-  // The handoff before it is still the one at hand, and still out of date
-  if (P.phase === 'failed') P.typed = true
 }
 
 // A handoff queued behind the turn or being written
@@ -2275,6 +2278,8 @@ export function register(on, options) {
       P.pending = ''
       H.clearDue = false
       H.refreshed = 0
+      // The turn its handoff lacks went with the old chat; a branch still has it
+      if (e.source === 'clear') P.typed = false
       if (held.length) $.clock.after(300, () => settleHold($))
     }
     try {

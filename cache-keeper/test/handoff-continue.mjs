@@ -1933,19 +1933,59 @@ await check('a short turn inside that reading counts too, also when the clear wa
   assert.deepEqual(writes(), ['write 2'])
 })
 
-await check('a fresh handoff that fails leaves the earlier one out of date: continue writes another first', async () => {
+// A chat with a kept handoff ('write 1') and a turn after it; the second write fails.
+// say(messages): what the chat holds from now on
+const keptThenTurn = async (dir, id) => {
+  let cur = MESSAGES
   let n = 0
-  const s = await boot('/w/late5', 'late0060-0', { fork: async () => (++n === 2 ? { isAnswered: false, reason: 'api-error', status: 500 } : { isAnswered: true, text: goodFor(`write ${n}`) }) })
+  const s = await boot(dir, id, { messages: () => cur, fork: async () => (++n === 2 ? { isAnswered: false, reason: 'api-error', status: 500 } : { isAnswered: true, text: goodFor(`write ${n}`) }) })
+  const turn = async (turnId) => {
+    await s.fire('turn.start', { turnId })
+    await s.end({ turnId })
+  }
+  const goOn = async () => {
+    await s.run('handoff', 'continue')
+    await settle()
+    return s.sent.map((p) => /write \d/.exec(p.text)[0])
+  }
   await s.run('handoff', 'keep')
-  await s.fire('turn.start', { turnId: 't1' })
-  await s.end({ turnId: 't1' })
+  await turn('t1')
+  return { s, turn, goOn, say: (messages) => (cur = messages) }
+}
+
+await check('a fresh handoff that fails leaves the earlier one out of date: continue writes another first', async () => {
+  for (const [i, again] of [(s) => s.press('ck-ho-clear'), (s) => s.run('handoff', 'keep')].entries()) {
+    const { s, goOn } = await keptThenTurn('/w/late5', `late006${i}-0`)
+    await again(s)
+    await settle()
+    assert.match(texts(await s.render()), /did not finish/)
+    assert.deepEqual(await goOn(), ['write 3'])
+  }
+})
+
+await check('a typed /clear: continue sends the waiting handoff, though a turn ran after it or its fresh one failed; a branch still has that turn', async () => {
+  for (const isFailed of [false, true]) {
+    const { s, goOn, say } = await keptThenTurn('/w/late11', `late012${isFailed ? 1 : 0}-0`)
+    if (isFailed) await s.press('ck-ho-clear')
+    say([])
+    await s.clearChat(`late013${isFailed ? 1 : 0}-0`)
+    assert.deepEqual(await goOn(), ['write 1'])
+  }
+  const { s, goOn } = await keptThenTurn('/w/late11', 'late0140-0')
   await s.press('ck-ho-clear')
-  await settle()
-  assert.match(texts(await s.render()), /did not finish/)
-  await s.run('handoff', 'continue')
-  await settle()
-  assert.equal(n, 3)
-  assert.match(s.sent[0].text, /write 3/)
+  await s.fire('classic.SessionStart', { source: 'fork' })
+  assert.deepEqual(await goOn(), ['write 3'])
+})
+
+await check('a typed /clear and a report in the new chat: it has nothing of its own to write, and the next continue sends the waiting handoff', async () => {
+  const { s, turn, goOn, say } = await keptThenTurn('/w/late12', 'late0150-0')
+  say([])
+  await s.clearChat('late0151-0')
+  say([{ role: 'user', text: wrapped('done'), toolUses: [] }, { role: 'assistant', text: 'Noted.', toolUses: [] }])
+  await turn('n1')
+  assert.deepEqual(await goOn(), [])
+  assert.match(texts(await s.render()), /nothing of its own to hand off/)
+  assert.deepEqual(await goOn(), ['write 1'])
 })
 
 await check('a new hold in the middle of sending what was held keeps the rest, in order, before what is held next', async () => {
