@@ -509,8 +509,9 @@ export function handoffIn(text, isStored = false) {
   return { said: bare.slice(0, at), handoff: at === undefined ? '' : bare.slice(at) }
 }
 
-// "Open (needs the user's answer): none.", not "Open: none of them fits"
-const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*none[\s*.]*$/i
+// "Open (needs the user's answer): none.", "User asked: none open.", not "Open: none of
+// them fits" nor "none open; the merge waits": what says more may be an item
+const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
 
 // A section of a handoff, from its first line on, '' for none
 const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''

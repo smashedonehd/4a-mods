@@ -748,6 +748,15 @@ await check('a "none" is no open item, an item that starts with the word is', as
   assert.equal(earlierItems(await promptOf('open0005-0', [typed(sentOpen([...none, '- Open: none of the three fits, pick another', '- User asked: name when there is none: none']), byKeeper)])), '1. Open: none of the three fits, pick another\n2. User asked: name when there is none: none')
 })
 
+await check('a "none" with a word or two around it is no open item, one that says more stays', async () => {
+  const none = ['none open.', 'none left open', 'none new.', 'None outstanding.', 'none left undone.', 'none at the moment.', 'none blocking', 'nothing.', 'nothing so far.', 'nothing else outstanding']
+  const kinds = ['User asked: ', "**Open (needs the user's answer):** ", '']
+  assert.equal(earlierItems(await promptOf('open0009-0', [typed(sentOpen(none.flatMap((t) => kinds.map((k) => `- ${k}${t}`))), byKeeper)])), '')
+  const real = ['none open; the merge waits', 'none blocking: which colour?', 'nothing new in the log, look again', 'none for the shop', 'no pictures for now', 'nothing left to say on the open page', 'none yet, ask on Monday', 'open', 'new']
+  assert.equal(earlierItems(await promptOf('open0010-0', [typed(sentOpen(real.map((t) => '- User asked: ' + t)), byKeeper)])), real.map((t, i) => `${i + 1}. User asked: ${t}`).join('\n'))
+  assert.equal(earlierItems(await promptOf('open0011-0', [typed(sentOpen(['- User asked: none open:', '  - but this']), byKeeper)])), '1. User asked: none open:\n  - but this')
+})
+
 await check('a chat that started from no handoff has no block of earlier items', async () => {
   const quoted = sentOpen(OPEN_ITEMS)
   const p = await promptOf('open0006-0', [typed('look at this:\n' + quoted), typed(quoted, { origin: { kind: 'peer' } })])
