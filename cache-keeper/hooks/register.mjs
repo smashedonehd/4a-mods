@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, openItems, ownWords, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, userRows, handoffIn, openItems, ownWords, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -667,6 +667,15 @@ async function prWithState($, ref) {
   }
 }
 
+// No word of the user's, no tool call, no handoff it started from: what such a chat
+// writes says nothing, and as the newest it would hide one that was not delivered (a
+// crash in the middle of a clear)
+async function isEmptyChat(messages, rowsP) {
+  if (messages.some((m) => m && m.toolUses && m.toolUses.length)) return false
+  const rows = await rowsP
+  return !rows.some((r) => handoffIn(r.text).handoff) && !ownWords(rows).length
+}
+
 // Runs the six steps now, or once the running turn ends. after: see P.after.
 async function runPipeline($, after = 'ask') {
   // A later press that only asks never overrides a choice made earlier: a clear
@@ -697,6 +706,7 @@ async function runPipeline($, after = 'ask') {
     const read = await runStep($, 0, () => readMessages($), (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
     const messages = read.messages
     const rowsP = userMessages($, messages)
+    if ((await isEmptyChat(messages, rowsP)) && !(await loadLatestHandoff($))) throw new Error(`this chat has nothing of its own to hand off, and this folder's last handoff was not sent yet: /${names.handoff} continue sends it`)
     const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
     const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
     // Asked alongside the next step, each kept as it comes in: a slow one costs only its own state

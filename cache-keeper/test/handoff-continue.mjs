@@ -2939,6 +2939,35 @@ await check('auto handoff: /cache handoff auto on|off, the offer card\'s toggle,
   await s.run('cache', 'handoff 300k')
 })
 
+// ======================= an empty chat does not replace an undelivered handoff =======================
+
+await check('an empty chat writes no handoff over one of its folder not sent yet: it says so, and continue sends that one', async () => {
+  await saveAs('/w/empty', 'em000001-0', 'chat EM')
+  T += 60e3
+  // Only slash commands so far, and Claude did nothing: a handoff asked for right after a restart
+  const messages = [{ role: 'user', text: '<command-name>/clear</command-name>', toolUses: [] }, { role: 'assistant', text: 'No response requested.', toolUses: [] }]
+  const s = await boot('/w/empty', 'em000002-0', { messages })
+  await s.run('handoff')
+  assert.equal(s.prompts.length, 0, 'the model is not asked')
+  assert.ok(!cleared(s.log))
+  assert.match(texts(await s.render()), /nothing of its own .*\/handoff continue/)
+  assert.ok(!latestFor('/w/empty', 'em000002'))
+  await s.run('handoff', 'continue')
+  assert.deepEqual(whoSent(s), ['chat EM'])
+})
+
+await check('a chat with a message of the user\'s, a tool call or a handoff it started from, or a folder with nothing waiting, writes its handoff as ever', async () => {
+  await saveAs('/w/empty2', 'en000001-0', 'chat EN')
+  T += 60e3
+  const worked = [{ role: 'assistant', text: '', toolUses: [{ tool: 'Bash', input: { command: 'ls' } }] }]
+  for (const [cwd, id, messages] of [['/w/empty2', 'en000002-0', [{ role: 'user', text: 'hi', toolUses: [] }]], ['/w/empty2', 'en000005-0', [{ role: 'user', text: HANDOFF_LEAD + ' (saved at x)\n\n' + GOOD, toolUses: [] }]], ['/w/empty2', 'en000003-0', worked], ['/w/empty3', 'en000004-0', []]]) {
+    const s = await boot(cwd, id, { messages })
+    await s.run('handoff', 'keep')
+    assert.equal(s.prompts.length, 1, id)
+    assert.ok(latestFor(cwd, id.slice(0, 8)), id)
+  }
+})
+
 // ======================= a transcript file that is not where it should be =======================
 
 await check('a transcript file in another project folder is found: a message sent while Claude worked stays in the handoff', async () => {
