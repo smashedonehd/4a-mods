@@ -9,7 +9,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
 import { clip } from '../../hooks/fmt.mjs'
-import { HANDOFF_LEAD, openItems, ownWords, redact, userRows } from '../../hooks/handoff.mjs'
+import { handoffIn, openItems, ownWords, redact, userRows, wordsIn } from '../../hooks/handoff.mjs'
 
 const MIN = 60_000
 const FILE_MAX = 60_000 // characters one agent reads whole
@@ -219,14 +219,15 @@ export function history({ parts, root, outDir }) {
           passed({ kind: 'comment', from: /^Artifact: (\S+)/m.exec(bare)?.[1] ?? '', where: [where, element].filter(Boolean).join(', ') }, said, bare)
           continue
         }
-        if (bare.startsWith(HANDOFF_LEAD)) {
-          const [text, words = ''] = w.text.split("\n## The user's own words\n")
+        const { handoff } = handoffIn(w.text)
+        if (handoff) {
+          const [text] = handoff.split("\n## The user's own words\n"), { words } = wordsIn(handoff)
           if (handoffs.at(-1)?.text !== text) handoffs.push({ at, part, items: openItems([w]), text })
           // It carries the words of the parts before: they matter only when the transcript of one is gone.
-          for (const t of ownWords([w])) {
-            const carried = words.includes(`- ${t.split('\n')[0]}`)
+          for (const [i, t] of ownWords([w]).entries()) {
+            const carried = i < words.length
             if (/^\[Oldest messages left out/.test(t) || (carried && known(norm(t.split(' [... cut ...] ')[0])))) continue
-            const e = add({ at, carried, text: t })
+            const e = add({ at, carried, text: t, aloud: !carried && /^Spoken on a voice call/m.test(w.text) })
             if (!carried) last = e
           }
           continue

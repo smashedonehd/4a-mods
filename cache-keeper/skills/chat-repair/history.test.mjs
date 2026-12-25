@@ -127,6 +127,14 @@ assert.deepEqual(h.dropped.map(d => d.item), ['User asked: export into spreadshe
 assert.deepEqual(h.broken.map(b => b.split(':')[0]), ['part 2 (leads)', 'part 3 (missing)', 'part 4 (two)', 'part 5 (zero)', 'part 6 (three)'])
 assert.deepEqual(droppedItems([{ items: ['Open: check the export numbers'], text: '' }, { items: [], text: 'Export numbers: checked.' }]), [])
 
+// A handoff the app joined behind a line from a call: the line is a message of its own, said aloud, the rest is the handoff.
+const sentAt = (min, items, words, before = '') => { const r = handoff(min, items, words); r.message.content = before + r.message.content; r.origin.asUser = true; return r }
+const called = said => `<system-reminder>\nFrom a voice call.\n</system-reminder>\n\n\nSpoken on a voice call, by a caller who may not know: ${said}\n`
+part('call', [ask(50, 'go'), talk(59, 'User', 'go'), sentAt(60, ['User asked: a sitemap'], ['go', 'lost words'], called('go')), say(61, 'Going.')])
+const call = history({ parts: ['call'], root, outDir })
+assert.deepEqual(call.events.map(e => [e.text, !!e.carried, !!e.aloud, replies(e).length]), [['go', false, false, 0], ['lost words', true, false, 0], ['go', false, true, 1]])
+assert.deepEqual(call.handoffs.map(x => [x.items, x.text.includes('voice call')]), [[['User asked: a sitemap'], false]])
+
 // The files: whole messages, none over the limit, and only those of this run. The summary stays short.
 put(path.join(outDir, 'history-09.md'), 'Chat local_1\nold')
 const long = 'x'.repeat(100_000)
