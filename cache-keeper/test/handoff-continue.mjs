@@ -8,6 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate } from '../hooks/register.mjs'
+import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
 const check = async (name, fn) => {
@@ -4198,6 +4199,30 @@ await check('a transcript that stays unreadable is tried three times, a second a
   files.delete(file)
   assert.equal(s.log.filter((l) => l.startsWith('toast:Could not read all your messages')).length, 1)
   assert.match(files.get(handoffs().at(-1)), /may be missing here/)
+})
+
+// ======================= prices =======================
+
+await check('prices: a current model has its own, one newer than the table its family\'s newest, an older one keeps its own', () => {
+  const rate = (model, prompt) => {
+    const { input, output, read } = priceFor(model, prompt)
+    return [input, output, read]
+  }
+  const newest = { 'opus-5-6': [4, 20, 0.2], 'sonnet-5-6': [2, 10, 0.1], 'haiku-5-5': [0.1, 0.5, 0.01], 'fable-5-2': [8, 40, 0.2], 'mythos-5-2': [8, 40, 0.2] }
+  for (const [id, price] of Object.entries(newest)) {
+    const family = id.split('-')[0]
+    for (const model of [id, `${id}[1m]`, `${id}-20261201`, `${id}-20261201[1m]`, `${family}-5-9`, `${family}-6`, `${family}-6-20270101`]) assert.deepEqual(rate('claude-' + model), price, model)
+    assert.deepEqual(rate(`us.anthropic.claude-${id}-20261201-v1:0`), price)
+    assert.equal(priceFor(`claude-${id}[1m]`).id, id)
+    assert.deepEqual(rate(family), price)
+  }
+  const older = { 'opus-5': [5, 25, 0.5], 'opus-4-5-20251101': [5, 25, 0.5], 'opus-4-1-20250805': [15, 75, 1.5], 'opus-4-20250514': [15, 75, 1.5], 'sonnet-5': [2, 10, 0.2], 'sonnet-4-20250514': [3, 15, 0.3], 'haiku-4-5-20251001': [1, 5, 0.1], 'fable-5': [10, 50, 1], 'fable-5-1': [10, 50, 0.25] }
+  for (const [id, price] of Object.entries(older)) assert.deepEqual(rate('claude-' + id), price, id)
+  assert.deepEqual(rate(''), newest['opus-5-6'])
+  // Haiku 5.5 costs more once the prompt, its cached part included, is over 100,000 tokens
+  assert.deepEqual(rate('claude-haiku-5-5', 100001), [0.5, 2.5, 0.05])
+  assert.equal(rewriteCost(200000, 'claude-haiku-5-5'), 0.2)
+  assert.equal(requestCost({ input_tokens: 1000, cache_read_input_tokens: 100000 }, 'claude-haiku-5-5'), 0.0055)
 })
 
 // ======================= a reload with a handoff due =======================
