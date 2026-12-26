@@ -55,8 +55,8 @@ const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
     const endCommand = () => {
       endWord()
       isTarget = false
-      words.forEach((w, i) => {
-        const [, name, value = ''] = /^\$?(\w+)=([\s\S]*)$/.exec(isPowerShell && words[i + 1] === '=' ? `${w}=${words[i + 2] ?? ''}` : w) ?? []
+      words.forEach((w, n) => {
+        const [, name, value = ''] = /^\$?(\w+)=([\s\S]*)$/.exec(isPowerShell && words[n + 1] === '=' ? `${w}=${words[n + 2] ?? ''}` : w) ?? []
         if (name) vars.set(name, filled(value))
       })
       const [name = '', ...rest] = bare(words).map(filled)

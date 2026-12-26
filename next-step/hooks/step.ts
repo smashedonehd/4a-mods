@@ -153,7 +153,7 @@ export const isQuiet = (f: Facts, checks: readonly Check[]): boolean =>
   !!f.from &&
   !isPressing(f, checks) &&
   openReview(f, checks)?.verdict !== 'NOT READY' &&
-  !(isReviewed(f, checks) ? f.changed : f.sensitive).some(p => f.sensitive.includes(p))
+  !(isReviewed(f, checks) ? f.changed.some(p => f.sensitive.includes(p)) : f.sensitive.length)
 
 /** Tells two steps apart by what is to be done, not by line counts that move with every commit. */
 export const stepKey = (f: Facts, checks: readonly Check[]): string => {

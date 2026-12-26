@@ -103,6 +103,9 @@ const keep = async ($: EngineInterface, key: string, change: (held: Held) => voi
 type Was = { branch: string; head: string }
 
 const DIFF = ['-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+const NUMSTAT = [...DIFF, '--numstat', '-z']
+/** What `diff-tree --stdin` is fed: each range as its commit, then what it is compared with. */
+const pairs = (ranges: string[][]) => ranges.map(([seen, to]) => `${to} ${seen}\n`).join('')
 
 /**
  * The commit a branch is counted from that has long been worked on when it is first seen here, or has only an upstream
@@ -112,7 +115,7 @@ const startOf = async ($: EngineInterface, { repo, branch }: Branch, usual: stri
   // A command may have switched branches before it committed
   const start = was.branch === branch ? was.head : (await git($, repo, ['merge-base', was.head, `refs/heads/${branch}`])).trim()
   if (!usual) return start
-  return linesOf(parseNumstat(await git($, repo, ['diff', ...DIFF, '--numstat', '-z', `${usual}...${start}`, '--'])), new Set()) > LONG ? start : ''
+  return linesOf(parseNumstat(await git($, repo, ['diff', ...NUMSTAT, `${usual}...${start}`, '--'])), new Set()) > LONG ? start : ''
 }
 
 /** Watches the branch checked out at `place`, where work was just done on top of what was there before, unless nothing can ever be due on it. */
@@ -196,19 +199,23 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   /** The diff of `whole`, or of all of `ranges` in one go. */
   const read = (args: string[], whole: string[], ranges?: string[][]) =>
     ranges
-      ? git($, repo, ['-c', 'core.quotePath=off', 'diff-tree', '--stdin', '--no-commit-id', '-r', ...args], ranges.map(([seen, to]) => `${to} ${seen}\n`).join(''))
+      ? git($, repo, ['-c', 'core.quotePath=off', 'diff-tree', '--stdin', '--no-commit-id', '-r', ...args], pairs(ranges))
       : git($, repo, ['-c', 'core.quotePath=off', 'diff', ...args, ...whole, '--'])
   // The whole branch need not be read then, unless it was rebased since
   const fromStart = start ? ownRanges(start, head) : undefined
+  const whole = [`${base}...${head}`]
   facts.hasMerges = !!fromStart && commits.some(([c = '', , merged]) => merged && !old?.has(c))
-  const files = parseNumstat(await read([...DIFF, '--numstat', '-z'], [`${base}...${head}`], fromStart))
-  const generated = generatedIn(await read([...DIFF, '-U0'], [`${base}...${head}`], fromStart))
+  const files = parseNumstat(await read(NUMSTAT, whole, fromStart))
+  const generated = generatedIn(await read([...DIFF, '-U0'], whole, fromStart))
   if (fromStart && linesOf(files, generated) > LONG) {
     // So many lines in one commit are pages or drawings that were stored, not work: the count goes on behind the last such commit
     const single: string[][] = []
-    for (let c = head; c !== fork; c = parents.get(c)?.[0] ?? '') if (parents.get(c)?.length === 1) single.push([parents.get(c)?.[0] ?? '', c])
-    const said = await git($, repo, ['diff-tree', '--stdin', '-r', ...DIFF, '--numstat', '-z'], single.map(([seen, c]) => `${c} ${seen}\n`).join(''))
-    const stored = said.split(/(?:^|\0)(?=[\da-f]{40}\0)/).find(part => linesOf(parseNumstat(part.slice(41)), generated) > LONG)?.slice(0, 40)
+    for (let c = head; c !== fork; c = parents.get(c)?.[0] ?? '') {
+      const [first, second] = parents.get(c) ?? []
+      if (first && !second) single.push([first, c])
+    }
+    const each = await git($, repo, ['diff-tree', '--stdin', '-r', ...NUMSTAT], pairs(single))
+    const stored = each.split(/(?:^|\0)(?=[\da-f]{40}\0)/).find(part => linesOf(parseNumstat(part.slice(41)), generated) > LONG)?.slice(0, 40)
     if (stored && (await keep($, key, held => void (held.from = stored)))) return stateOf($, { repo, branch }, ref)
   }
   const paths = new Set(files.map(f => f.path))
@@ -238,7 +245,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   if (last && last !== head) {
     // Not the open review, so its commit may be gone
     facts.last = await attempt($, async () => {
-      const lines = start ? (await since(start, last)).changedLines : linesOf(parseNumstat(await read([...DIFF, '--numstat', '-z'], [`${base}...${last}`])), generated)
+      const lines = start ? (await since(start, last)).changedLines : linesOf(parseNumstat(await read(NUMSTAT, [`${base}...${last}`])), generated)
       return { commit: last, lines, changedLines: (await since(last)).changedLines }
     })
   }
