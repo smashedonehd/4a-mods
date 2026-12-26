@@ -516,8 +516,9 @@ const runModel = (a: AgentRun): string => (a.effort ? `${modelName(a.model)} · 
 // matches a model id wins. A family's last row is its newest price and takes every release
 // not named above it, so one that came after this table costs like the newest one here.
 // When a price changes, name the older releases in a row of their own.
-// The engine reports tokens, not money, so the panel's cost is an estimate. The cache
-// write here is the 1-hour rate (2x input); `costOf` prices the 5-minute ones.
+// The panel's cost is an estimate from the tokens; the cost the engine reports per agent
+// is not read. The cache write here is the 1-hour rate (2x input); `costOf` prices the
+// 5-minute ones.
 type Price = [input: number, output: number, cacheRead: number, cacheWrite: number]
 
 const HAIKU: Price = [0.1, 0.5, 0.01, 0.2]
@@ -555,7 +556,7 @@ type Usage = {
 const WRITE_5M = 1.25 // times the input price
 
 const priceOf = (model: string, prompt: number): Price => {
-  const id = model.toLowerCase()
+  const id = model.toLowerCase().replaceAll('.', '-') // a gateway writes `opus-4.8`
   const price = PRICES.find(([re]) => re.test(id))?.[1] ?? [4, 20, 0.2, 8]
   return price === HAIKU && prompt > HAIKU_LONG_PROMPT ? HAIKU_LONG : price
 }

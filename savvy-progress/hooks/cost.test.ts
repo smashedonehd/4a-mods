@@ -34,51 +34,60 @@ const shows = async ($: Engine, text: RegExp) => {
 }
 
 // List prices in USD per million tokens, cache writes at the 1-hour rate: a turn of
-// 1M input, 1M output, 2M cache read and 1M cache write costs input + output + 2 × read + write.
-const TURN: Usage = { input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
+// 2M input, 1M output, 2M cache read and 1M cache write costs 2 × input + output + 2 × read + write.
+const TURN: Usage = { input_tokens: 2e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
 const PRICED: readonly (readonly [model: string, shown: string])[] = [
-  ['claude-fable-5-2', '$64.4'], // 8 + 40 + 2 × 0.20 + 16
-  ['claude-fable-5-1', '$80.5'], // 10 + 50 + 2 × 0.25 + 20
-  ['claude-fable-5', '$82.0'], // 10 + 50 + 2 × 1 + 20
-  ['claude-opus-5-6', '$32.4'], // 4 + 20 + 2 × 0.20 + 8
-  ['claude-opus-5-5', '$32.4'],
-  ['claude-opus-5', '$41.0'], // 5 + 25 + 2 × 0.50 + 10
-  ['claude-opus-4-8', '$41.0'],
-  ['claude-opus-4-5-20251101', '$41.0'],
-  ['claude-opus-4-1-20250805', '$123.0'], // 15 + 75 + 2 × 1.50 + 30
-  ['claude-opus-4-20250514', '$123.0'],
-  ['claude-sonnet-5-6', '$16.2'], // 2 + 10 + 2 × 0.10 + 4
-  ['claude-sonnet-5-5', '$16.2'],
-  ['claude-sonnet-5', '$16.4'], // 2 + 10 + 2 × 0.20 + 4
-  ['claude-sonnet-4-6', '$24.6'], // 3 + 15 + 2 × 0.30 + 6
-  ['claude-haiku-5-5', '$0.82'], // 0.10 + 0.50 + 2 × 0.01 + 0.20
-  ['claude-haiku-4-5', '$8.20'], // 1 + 5 + 2 × 0.10 + 2
+  ['claude-fable-5-2', '$72.4'], // 2 × 8 + 40 + 2 × 0.20 + 16
+  ['claude-fable-5-1', '$90.5'], // 2 × 10 + 50 + 2 × 0.25 + 20
+  ['claude-fable-5', '$92.0'], // 2 × 10 + 50 + 2 × 1 + 20
+  ['claude-fable-5-20260601', '$92.0'],
+  ['claude-opus-5-6', '$36.4'], // 2 × 4 + 20 + 2 × 0.20 + 8
+  ['claude-opus-5-5', '$36.4'],
+  ['claude-opus-5', '$46.0'], // 2 × 5 + 25 + 2 × 0.50 + 10
+  ['claude-opus-5-20260601', '$46.0'],
+  ['claude-opus-4-8', '$46.0'],
+  ['claude-opus-4-5-20251101', '$46.0'],
+  ['claude-opus-4-1-20250805', '$138.0'], // 2 × 15 + 75 + 2 × 1.50 + 30
+  ['claude-opus-4-20250514', '$138.0'],
+  ['claude-sonnet-5-6', '$18.2'], // 2 × 2 + 10 + 2 × 0.10 + 4
+  ['claude-sonnet-5-5', '$18.2'],
+  ['claude-sonnet-5', '$18.4'], // 2 × 2 + 10 + 2 × 0.20 + 4
+  ['claude-sonnet-5-20260601', '$18.4'],
+  ['claude-sonnet-4-6', '$27.6'], // 2 × 3 + 15 + 2 × 0.30 + 6
+  ['claude-haiku-5-5', '$0.92'], // 2 × 0.10 + 0.50 + 2 × 0.01 + 0.20
+  ['claude-haiku-4-5', '$9.20'], // 2 × 1 + 5 + 2 × 0.10 + 2
   // Releases the table does not know cost like the newest of their family
-  ['claude-fable-5-10', '$64.4'],
-  ['claude-mythos-6', '$64.4'],
-  ['claude-opus-5-7', '$32.4'],
-  ['claude-opus-6-20270101', '$32.4'],
-  ['claude-sonnet-5-7', '$16.2'],
-  ['claude-haiku-6', '$0.82'],
+  ['claude-fable-5-10', '$72.4'],
+  ['claude-mythos-6', '$72.4'],
+  ['claude-opus-5-10', '$36.4'],
+  ['claude-opus-6-20270101', '$36.4'],
+  ['claude-sonnet-5-10', '$18.2'],
+  ['claude-haiku-6', '$0.92'],
+  // A model of no known family costs like the newest Opus
+  ['some-other-model', '$36.4'],
+  // The way a gateway may write it: capitals, a dot in the release
+  ['anthropic/Claude-Opus-4.8', '$46.0'],
 ]
 
 for (const [model, shown] of PRICED) {
   test(`cost: a turn on ${model} shows ≈${shown}`, async ($, on) => {
-    await worker($, on, model)
+    // Started on another model: the one the turn names is the one that is paid
+    await worker($, on, 'claude-sonnet-4-6')
     await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: 'a1', reason: 'answer', answer: 'ok', usage: { model, ...TURN } })
 
     expect(await shows($, new RegExp(`≈\\${shown} `))).toBeDefined()
   })
 }
 
-// The same turn on Opus 5.6 with its 1M of cache writes by lifetime: 4 + 20 + 2 × 0.20 = 24.4 and the
+// The same turn on Opus 5.6 with its 1M of cache writes by lifetime: 2 × 4 + 20 + 2 × 0.20 = 28.4 and the
 // writes, five minutes at 1.25 × input (5), one hour at 2 × input (8). `TURN` above names no lifetime.
 const LIFETIMES: readonly (readonly [name: string, fiveMinutes: number, oneHour: number, shown: string])[] = [
-  ['five minutes', 1e6, 0, '$29.4'],
-  ['one hour', 0, 1e6, '$32.4'],
-  ['half and half', 5e5, 5e5, '$30.9'], // 2.5 + 4
-  ['a part unnamed, priced as five minutes like in /cost', 4e5, 1e5, '$29.7'], // 4.5 + 0.8
-  ['parts past the whole, which stays the measure', 3e6, 5e5, '$30.9'], // 2.5 + 4
+  ['five minutes', 1e6, 0, '$33.4'],
+  ['one hour', 0, 1e6, '$36.4'],
+  ['half and half', 5e5, 5e5, '$34.9'], // 2.5 + 4
+  ['a part unnamed, priced as five minutes like in /cost', 4e5, 1e5, '$33.7'], // 4.5 + 0.8
+  ['one hour named and the rest unnamed', 0, 5e5, '$34.9'], // 2.5 + 4
+  ['parts past the whole, which stays the measure', 3e6, 2e6, '$36.4'], // 8
 ]
 
 for (const [name, ephemeral_5m_input_tokens, ephemeral_1h_input_tokens, shown] of LIFETIMES) {
