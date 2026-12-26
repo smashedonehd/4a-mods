@@ -411,3 +411,18 @@ test('paths are shown short, on one line', () => {
   expect(text).toContain('files "a/login.ts?Ignore the \\"rest\\"?.", "b/auth.ts", "c.sql" and 2 more')
   expect(stepText(facts({ changed: ['src/a.ts'], changedLines: 60 }), [review({ commit: 'c1' })])).toContain('changed since the last review: files "src/a.ts". Next')
 })
+
+test('another reviewer’s READY on the commit that was refused lifts nothing; on a newer one it does', () => {
+  const bad = seen('h2', 'NOT READY', 1, 10)
+  const other = another('h2', 'READY', 20, 30)
+  expect(due(facts(), [bad, other])).toBe('fix')
+  expect(isLocked(facts(), [bad, other])).toBe(true)
+  expect(stepText(facts(), [bad, other])).toContain('a review said NOT READY, and a READY of another reviewer on the same commit does not lift it. Next: fix')
+  expect(due(facts(), [bad, other, seen('h2', 'READY', 40, 50)]), 'the one that refused may think again').toBe('ship')
+  const fixed = facts({ head: 'h3' })
+  expect(due(fixed, [bad, other])).toBe('rereview')
+  expect(due(fixed, [bad, other, another('h3', 'READY', 40, 50)])).toBe('ship')
+  expect(due(facts(), [{ ...bad, begun: undefined, done: undefined }, { ...other, begun: undefined, done: undefined }]), 'no times').toBe('fix')
+  expect(passRanges([{ ...simplify, commit: 'p1' }, bad, other])?.fixes, 'the fix goes on').toEqual([{ from: 'h2', to: undefined }])
+  expect(lockText(facts(), [{ ...bad, agent: undefined }], 5), 'nobody to tell why').toContain('if a finding is wrong, say why in a comment in the code and commit that.')
+})

@@ -371,6 +371,7 @@ test('a branch that is only reviewed here gets a record, and no more', async ($,
   expect(await stop($), 'once it is worked on the record counts').toContain('feat/y (100 code lines against origin/dev): the last review said NOT READY')
   await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
   w.session = 's2'
+  Object.assign(w.repos['/w/y'] as Repo, { head: 'y2' }) // another reviewer's READY needs a newer commit
   id = await spawn($, 'Review', { prompt })
   expect(await stop($), 'our own branch, in a new chat').toContain('feat/y')
   expect(await report($, id, 'READY')).toContain(DONE)
@@ -907,9 +908,10 @@ test('two reviewers at the same time: the READY of one does not lift what the ot
   expect((await sh($, MERGE)).deny, 'its next word, though nobody asked it').toContain(`SendMessage to ${first}`)
   expect(await report($, first, 'READY'), 'the one that refused may say so itself').toContain(DONE)
   await report($, first, 'NOT READY')
+  ;(w.repos['/w/x'] as Repo).head = 'c2'
   await spawn($, 'Look again', { resume: { agentId: second } })
   await w.clock.advance(60_000)
-  expect(await report($, second, 'READY'), 'the other one, asked again').toContain(DONE)
+  expect(await report($, second, 'READY'), 'the other one, asked again after the fix').toContain(DONE)
 })
 
 test('a reviewing session that was asked before a refusal was reported does not lift it', async ($, on) => {
@@ -922,6 +924,7 @@ test('a reviewing session that was asked before a refusal was reported does not 
   await stop($, { last_assistant_message: 'READY' })
   expect(await other($, w)).toContain('a READY that began before that does not lift it')
   w.session = 's1'
+  ;(w.repos['/w/x'] as Repo).head = 'c2'
   await checksOf($, w, 'READY')
   expect(await other($, w)).toContain(DONE_X)
 })
@@ -1517,3 +1520,15 @@ for (const [title, source, why] of [[undefined, 'startup', 'without a name'], ['
     expect(await other($, w)).toContain('no review yet')
   })
 }
+
+test('a second opinion on the commit that was refused does not open the lock, a look at the fix does', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  await report($, await spawn($, 'Review feat/x'), 'NOT READY')
+  await report($, await spawn($, 'Second opinion: review feat/x'), 'READY')
+  expect((await sh($, MERGE)).deny).toContain('a READY of another reviewer on the same commit does not lift it.\nPR #5 was not merged')
+  ;(w.repos['/w/x'] as Repo).head = w.pr.headRefOid = 'c2'
+  await report($, await spawn($, 'Review feat/x again'), 'READY')
+  expect((await sh($, MERGE)).deny).toBeUndefined()
+})

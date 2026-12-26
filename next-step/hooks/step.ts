@@ -64,7 +64,8 @@ const counted = (f: Facts, checks: readonly Check[]) =>
 const isAfter = (c: Check, other: Check) => (c.begun ?? Infinity) >= (other.done ?? 0)
 /** By the same agent or session; a skill, and an agent that may not be asked again, has neither. */
 const isSame = (c: Check, other: Check) => (c.agent ?? c.session) !== undefined && c.agent === other.agent && c.session === other.session
-const lifts = (c: Check, refusal: Check) => c.verdict === 'READY' && (isSame(c, refusal) || isAfter(c, refusal))
+/** Another reviewer's READY on the commit that was refused is a second opinion, not a look at the fix. */
+const lifts = (c: Check, refusal: Check) => c.verdict === 'READY' && (isSame(c, refusal) || (c.commit !== refusal.commit && isAfter(c, refusal)))
 
 /** The review a re-review goes on from: a NOT READY that no later review lifted, else the last one. */
 export const openReview = (f: Facts, checks: readonly Check[]): Check | undefined => {
@@ -192,8 +193,9 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
 const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const last = lastReview(checks)
   const open = openReview(f, checks)
-  const isDoubted = open?.verdict === 'NOT READY' && counted(f, checks).at(-1)?.verdict === 'READY'
-  if (isDoubted && (step === 'fix' || step === 'rereview')) return 'a review said NOT READY, and a READY that began before that does not lift it'
+  const since = counted(f, checks).at(-1)
+  if (open?.verdict === 'NOT READY' && since?.verdict === 'READY' && (step === 'fix' || step === 'rereview'))
+    return `a review said NOT READY, and a READY ${isAfter(since, open) ? 'of another reviewer on the same commit' : 'that began before that'} does not lift it`
   switch (step) {
     case 'simplify':
       return passRanges(checks) ? `${unseen(f, checks)} code lines are new since the last simplify pass` : `over ${LARGE} and no simplify pass yet`
@@ -231,7 +233,7 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const asked = `with ${f.branch} in the message`
   const record =
     !isPass && open?.verdict === 'NOT READY'
-      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why.`
+      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why' : 'say why in a comment in the code and commit that'}.`
       : due(f, checks) === 'review' && last && !toAsk(f, last)
         ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review')}) that ends with READY or NOT READY.`
         : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
