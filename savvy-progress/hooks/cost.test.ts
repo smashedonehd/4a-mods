@@ -35,16 +35,29 @@ const shows = async ($: Engine, text: RegExp) => {
 // 1M input, 1M output, 2M cache read and 1M cache write costs input + output + 2 × read + write.
 const TURN: Usage = { input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
 const PRICED: readonly (readonly [model: string, shown: string])[] = [
+  ['claude-fable-5-2', '$64.4'], // 8 + 40 + 2 × 0.20 + 16
   ['claude-fable-5-1', '$80.5'], // 10 + 50 + 2 × 0.25 + 20
   ['claude-fable-5', '$82.0'], // 10 + 50 + 2 × 1 + 20
-  ['claude-opus-5-5', '$32.4'], // 4 + 20 + 2 × 0.20 + 8
+  ['claude-opus-5-6', '$32.4'], // 4 + 20 + 2 × 0.20 + 8
+  ['claude-opus-5-5', '$32.4'],
   ['claude-opus-5', '$41.0'], // 5 + 25 + 2 × 0.50 + 10
   ['claude-opus-4-8', '$41.0'],
-  ['claude-sonnet-5-5', '$16.2'], // 2 + 10 + 2 × 0.10 + 4
+  ['claude-opus-4-5-20251101', '$41.0'],
+  ['claude-opus-4-1-20250805', '$123.0'], // 15 + 75 + 2 × 1.50 + 30
+  ['claude-opus-4-20250514', '$123.0'],
+  ['claude-sonnet-5-6', '$16.2'], // 2 + 10 + 2 × 0.10 + 4
+  ['claude-sonnet-5-5', '$16.2'],
   ['claude-sonnet-5', '$16.4'], // 2 + 10 + 2 × 0.20 + 4
   ['claude-sonnet-4-6', '$24.6'], // 3 + 15 + 2 × 0.30 + 6
   ['claude-haiku-5-5', '$0.82'], // 0.10 + 0.50 + 2 × 0.01 + 0.20
   ['claude-haiku-4-5', '$8.20'], // 1 + 5 + 2 × 0.10 + 2
+  // Releases the table does not know cost like the newest of their family
+  ['claude-fable-5-10', '$64.4'],
+  ['claude-mythos-6', '$64.4'],
+  ['claude-opus-5-7', '$32.4'],
+  ['claude-opus-6-20270101', '$32.4'],
+  ['claude-sonnet-5-7', '$16.2'],
+  ['claude-haiku-6', '$0.82'],
 ]
 
 for (const [model, shown] of PRICED) {
@@ -59,12 +72,14 @@ for (const [model, shown] of PRICED) {
 // Haiku 5.5 is priced by prompt length, per request: 120K of prompt is over the 100K line.
 const LONG: Usage = { input_tokens: 20_000, output_tokens: 10_000, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 50_000 }
 
-test('cost: a Haiku 5.5 request over 100K prompt tokens pays the long-prompt prices', async ($, on) => {
-  await worker($, on, 'claude-haiku-5-5', LONG)
-  await step($, 'claude-haiku-5-5')
-  // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 1.00) / 1M = 0.0875; at the short-prompt prices it is 0.0175.
-  expect(await shows($, /≈\$0\.09 /)).toBeDefined()
-})
+for (const model of ['claude-haiku-5-5', 'claude-haiku-5-6']) {
+  test(`cost: a ${model} request over 100K prompt tokens pays the long-prompt prices`, async ($, on) => {
+    await worker($, on, model, LONG)
+    await step($, model)
+    // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 1.00) / 1M = 0.0875; at the short-prompt prices it is 0.0175.
+    expect(await shows($, /≈\$0\.09 /)).toBeDefined()
+  })
+}
 
 test('cost: Haiku 4.5 has one price whatever the prompt length', async ($, on) => {
   await worker($, on, 'claude-haiku-4-5', LONG)
