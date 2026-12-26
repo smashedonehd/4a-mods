@@ -4583,15 +4583,16 @@ await check('a turn\'s end heard as the new module loads leaves the handoff that
   store.set('settings', { ...OFF, autoHandoff: true })
   // Busy: a background agent works on
   for (const [id, args, clears, status] of [['rl000054-0', 'keep', 0, 'idle'], ['rl000055-0', '', 1, 'idle'], ['rl000056-0', '', 1, 'busy']]) {
-    let isHeard = false
+    let kept
     const onList = async (fire) => {
-      if (isHeard) return
-      isHeard = true
+      if (kept) return
+      kept = 'loading'
       await fire('turn.complete', { reason: 'answer', turnId: 'busy' })
+      kept = states.get(`${id}:due`).value.after // what one more reload right now would find
     }
     const r = await reloaded(id, (s) => s.fire('tool.call', { ...SKILL, args }), AT_LIMIT, { status, onList })
     await flush(r.timers)
-    assert.deepEqual([isHeard, r.files(), r.clears()], [true, 1, clears], id)
+    assert.deepEqual([kept, r.files(), r.clears()], [args ? 'none' : 'clear', 1, clears], id)
   }
   store.set('settings', { ...OFF })
 })

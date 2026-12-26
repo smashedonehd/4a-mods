@@ -265,21 +265,26 @@ async function keepDue($, after = P.pending || (P.phase === 'working' ? P.after 
   return isMine
 }
 
-// Takes over the record of what the module before this one had due. Resolves to it, null for
-// nothing; then takeDue
-function claimDue($) {
-  return changeDue($, (was) => was && was.after && was.by < me && { ...was, by: me })
+// Takes over the record of what the module before this one had due, for takeDue to go on with
+let claimed = null
+async function claimDue($) {
+  claimed = await changeDue($, (was) => was && was.after && was.by < me && { ...was, by: me })
 }
 
 // The handoff claimed goes on here, with its choice, or waits on for the running turn's end. At
 // the start, before what was held is let go, and at each tick: a turn's end that came as this
 // module loaded was heard by the old one alone.
-async function takeDue($, due) {
+async function takeDue($) {
+  const due = claimed
   if (!due) return
   // A /clear since, or left behind (one with no true time too). The end of a running turn
   // starts an auto handoff by itself
-  if (due.id !== S.id || !(Math.abs(now - due.at) <= DUE_MAX) || (S.working && due.after === 'auto')) return void (await keepDue($, ''))
+  if (due.id !== S.id || !(Math.abs(now - due.at) <= DUE_MAX) || (S.working && due.after === 'auto')) {
+    claimed = null
+    return void (await keepDue($, ''))
+  }
   await readUsage($)
+  claimed = null
   P.pending = due.after
   if (S.working) return startLanding()
   offHook($, () => {
@@ -2361,7 +2366,11 @@ async function tick($) {
     S.working = false
     startQueued($, 0)
   }
-  await (P.pending || P.phase ? keepDue($) : takeDue($, await claimDue($)))
+  if (P.pending || P.phase) await keepDue($)
+  else {
+    await claimDue($)
+    await takeDue($)
+  }
   await readRecording($)
   await applyRemoteCommands($)
   await keepWarmStep($)
@@ -2444,7 +2453,7 @@ export function register(on, options) {
     // Above the last module's also once the clock was set back, or this one gives way to it for good
     await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
     // Before another hook of this module can write over it
-    const due = await claimDue($)
+    await claimDue($)
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     S.id = await $.session.id()
     // Read before a turn's start or end during this hook writes a new one
@@ -2463,8 +2472,8 @@ export function register(on, options) {
     }
     // A turn that runs as this module loads: the old one heard its start. Its end may have come
     // here during this hook
-    if ((due ? due.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!due)) && !S.lastTurnEnd) S.working = true
-    await takeDue($, due)
+    if ((claimed ? claimed.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
+    await takeDue($)
     await loadHeld($)
     await readRecording($)
     names.cache = (await registerCommand($, 'cache', 'Cache Keeper status and settings', '[ttl 5|60|auto] [guard on|off] [big 150k] [alerts on|off] [handoff 300k|off|auto on|off] [autoclear on|off]')) || names.cache
@@ -2684,7 +2693,7 @@ export function register(on, options) {
       if (P.phase === 'ready' && !H.continuing) autoClearGo($, true)
       else offHook($, () => releaseIfFree($))
     } else if (H.clearDue && !H.continuing) clearAndContinueLater($, 300, true)
-    else if (!overlapped && e.reason !== 'interrupted' && autoHandoffDue()) {
+    else if (!claimed && !overlapped && e.reason !== 'interrupted' && autoHandoffDue()) {
       await keepDue($, 'auto')
       offHook($, () => startAutoHandoff($), 50)
     }
