@@ -65,6 +65,24 @@ export const parseNumstat = (text: string): Changed[] => {
   return files
 }
 
+/** What a `git diff --full-index` changes in a file: the blob it starts from, and its hunks with their context but without line numbers. */
+export type Own = { from: string; hunks: string }
+
+export const ownIn = (patch: string): Map<string, Own> => {
+  const found = new Map<string, Own>()
+  for (const part of patch.split(/(?<=\n)(?=diff --git )/)) {
+    const at = part.indexOf('\n@@')
+    const head = part.slice(0, at)
+    const path = (/^\+\+\+ b\/(.*?)\t?$/m.exec(head) ?? /^--- a\/(.*?)\t?$/m.exec(head))?.[1]
+    const from = /^index ([\da-f]+)/m.exec(head)?.[1]
+    if (at >= 0 && path && from) found.set(path, { from, hunks: part.slice(at).replace(/\n@@ [^@\n]*@@/g, '\n@@') })
+  }
+  return found
+}
+
+/** Whether a file that changed did so only where the base did: it starts from another blob, and the branch's own part is as it was. */
+export const isOnlyBase = (then: Own | undefined, now: Own | undefined): boolean => !!then && !!now && then.from !== now.from && then.hunks === now.hunks
+
 /** The files of a `git diff -U0` whose changed lines among the first five say that they are generated. */
 export const generatedIn = (patch: string): Set<string> => {
   const found = new Set<string>()
