@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { generatedIn, isCode, isSensitive, parseNumstat } from './files'
+import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat } from './files'
 
 const NONE = new Set<string>()
 
@@ -31,6 +31,20 @@ test('numstat: a plain file, a binary one, a renamed one, a name with a tab', ()
     { path: 'a\tb.ts', lines: 8 },
   ])
   expect(parseNumstat('')).toEqual([])
+})
+
+test('a file that only the base changed: another blob to start from, the same hunks elsewhere in the file', () => {
+  const patch = (from: string, line: number, body: string, path = 'src/a.ts') =>
+    `diff --git a/${path} b/${path}\nindex ${from}..9f 100644\n--- a/${path}\n+++ b/${path}\n@@ -${line},2 +${line},3 @@ const f = () => {\n${body}\n`
+  const own = (...parts: string[]) => ownIn(parts.join('')).get('src/a.ts')
+  const then = own(patch('a1', 1, ' x', 'src/0.ts'), patch('a1', 10, ' x\n+check()\n y'), patch('a1', 1, ' x', 'src/z.ts'))
+  expect(isOnlyBase(then, own(patch('b2', 90, ' x\n+check()\n y')))).toBe(true)
+  expect(isOnlyBase(then, own(patch('a1', 90, ' x\n+check()\n y'))), 'the base left it alone: the line was moved').toBe(false)
+  expect(isOnlyBase(then, own(patch('b2', 10, ' z\n+check()\n y'))), 'moved to other lines around it').toBe(false)
+  expect(isOnlyBase(then, own(patch('b2', 10, ' x\n+other()\n y')))).toBe(false)
+  for (const [a, b] of [[then, undefined], [undefined, then], [undefined, undefined]]) expect(isOnlyBase(a, b), 'cut off, binary or renamed only').toBe(false)
+  const gone = ownIn('diff --git a/old.ts b/old.ts\ndeleted file mode 100644\nindex a1..00\n--- a/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-++ b/x.ts\n')
+  expect([...gone]).toEqual([['old.ts', { from: 'a1', hunks: '\n@@\n-++ b/x.ts\n' }]])
 })
 
 test('a generated mark counts in the first five lines only', () => {

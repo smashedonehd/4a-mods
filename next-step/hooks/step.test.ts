@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { due, modelsText, openReview, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, isForLater, isLocked, isPressing, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 const facts = (over: Partial<Facts> = {}): Facts => ({ branch: 'feat/x', base: 'origin/dev', head: 'h2', ahead: 2, lines: 100, sensitive: [], changed: [], changedLines: 0, ...over })
 const review = (over: Partial<Check> = {}): Check => ({ kind: 'review', agent: 'r1', model: 'claude-opus-5-6', commit: 'h2', verdict: 'READY', ...over })
@@ -15,12 +15,251 @@ test('none: no commits, the base branch, no remote base, a merged head', () => {
   expect(due(facts({ merged: 'h1' }), []), 'commits after the merge').toBe('review')
 })
 
-test('simplify: over 400 code lines, once, before the review', () => {
+test('simplify: over 400 code lines, before the review', () => {
   expect(due(facts({ lines: 400 }), [])).toBe('review')
   expect(due(facts({ lines: 401 }), [])).toBe('simplify')
-  expect(due(facts({ lines: 401 }), [review({ verdict: 'NOT READY' })]), 'before the fixes too').toBe('simplify')
+  expect(due(facts({ lines: 401 }), [review({ verdict: 'NOT READY', commit: 'h1' })]), 'before the re-review').toBe('simplify')
   expect(due(facts({ lines: 401 }), [simplify])).toBe('review')
   expect(due(facts({ lines: 401 }), [simplify, review()])).toBe('ship')
+})
+
+const passed = (lines: number, over: Partial<Facts> = {}, fixes: number[] = []) => facts({ lines: 1000, sincePass: { lines, fixes }, ...over })
+
+test('simplify comes back: over 400 new lines at once, over 200 before the merge of a branch over 400', () => {
+  const done = [simplify, review()]
+  for (const [lines, whole, step, pressing] of [
+    [401, 1000, 'simplify', true],
+    [400, 1000, 'simplify', false],
+    [201, 1000, 'simplify', false],
+    [200, 1000, 'ship', false],
+    [201, 400, 'ship', false],
+    [401, 400, 'simplify', true],
+  ] as const) {
+    const f = passed(lines, { lines: whole })
+    expect([due(f, done), isPressing(f, done)], `${lines} new of ${whole}`).toEqual([step, pressing])
+  }
+  expect(isPressing(facts({ lines: 401 }), []), 'the first pass').toBe(true)
+  expect(due(facts({ lines: 1000 }), done), 'the commit of the pass is gone').toBe('ship')
+})
+
+test('fixes after a review ask for no simplify pass, unless they are a piece of work themselves', () => {
+  const done = [simplify, review()]
+  expect(due(passed(200, {}, [250]), done)).toBe('ship')
+  expect(due(passed(201, {}, [250]), done)).toBe('simplify')
+  expect(due(passed(190, {}, [100, 100]), done), 'two rounds').toBe('ship')
+  expect(due(passed(0, {}, [400]), done)).toBe('ship')
+  expect(due(passed(0, {}, [401]), done)).toBe('simplify')
+  expect(stepText(passed(100, {}, [401, 50]), done), 'only the large round').toContain('501 code lines are new')
+})
+
+test('which changes since a pass are fixes: from a NOT READY to the next verdict', () => {
+  const bad = (commit: string) => review({ verdict: 'NOT READY', commit })
+  const pass = (commit: string): Check => ({ ...simplify, commit })
+  expect(passRanges([review()])).toBeUndefined()
+  expect(passRanges([pass('p0'), bad('c1'), pass('p1')]), 'refused before the last pass, fixed after it').toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
+  expect(passRanges([bad('c0'), review({ commit: 'c1' }), pass('p1')])).toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
+  expect(passRanges([pass('p1'), bad('c1'), review({ commit: 'c2', verdict: undefined }), bad('c3'), review({ commit: 'c4' }), bad('c5')])).toEqual({
+    from: 'p1',
+    work: [{ from: 'p1', to: 'c1' }, { from: 'c4', to: 'c5' }],
+    fixes: [{ from: 'c1', to: 'c3' }, { from: 'c3', to: 'c4' }, { from: 'c5', to: undefined }],
+  })
+  expect(passRanges([pass('p1'), review({ commit: 'c1' }), review({ commit: 'c2' })]), 'a READY that lifts nothing splits nothing').toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
+})
+
+/** A look from one time to another. */
+const seen = (commit: string, verdict: Check['verdict'], begun: number, done: number) => review({ commit, verdict, begun, done })
+/** The same by another reviewer. */
+const another = (...look: Parameters<typeof seen>) => ({ ...seen(...look), agent: 'r2' })
+
+test('looks at the same time: what overlaps with a refusal ends no fix, what began during a pass begins where that ended', () => {
+  const pass = { ...simplify, commit: 'p1', begun: 10, done: 20 }
+  const fixing = { from: 'p1', work: [{ from: 'p1', to: 'c1' }], fixes: [{ from: 'c1', to: undefined }] }
+  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), another('c1', 'READY', 31, 41)])).toEqual(fixing)
+  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), seen('c2', 'READY', 40, 50)])?.fixes, 'one after it does').toEqual([{ from: 'c1', to: 'c2' }])
+  expect(passRanges([pass, seen('c0', 'NOT READY', 19, 40)])).toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
+  expect(passRanges([seen('c0', 'NOT READY', 1, 5), another('c0', 'READY', 2, 6), pass])?.fixes, 'before the pass too').toEqual([{ from: 'p1', to: undefined }])
+  expect(passRanges([seen('c0', 'NOT READY', 1, 5), pass, another('c0', 'READY', 2, 21)])?.fixes).toEqual([{ from: 'p1', to: undefined }])
+})
+
+test('the one that refused lifts its own refusal whenever it began; two that nobody can name are not the same one', () => {
+  const bad = seen('c1', 'NOT READY', 1, 10)
+  const good = seen('h2', 'READY', 1, 20)
+  expect(due(facts(), [bad, good])).toBe('ship')
+  expect(due(facts(), [{ ...bad, agent: undefined, session: 's1' }, { ...good, agent: undefined, session: 's1' }])).toBe('ship')
+  for (const other of [{ agent: 'r2' }, { agent: undefined }, { agent: undefined, session: 's1' }]) expect(due(facts(), [bad, { ...good, ...other }])).toBe('rereview')
+  expect(due(facts(), [{ ...bad, agent: undefined }, { ...good, agent: undefined }])).toBe('rereview')
+  expect(due(facts(), [{ ...bad, agent: undefined, session: 's1' }, { ...good, agent: undefined, session: 's2' }])).toBe('rereview')
+})
+
+test('a READY lifts a refusal only when it began after that was reported', () => {
+  const bad = seen('c1', 'NOT READY', 1, 10)
+  expect(due(facts({ head: 'c1' }), [bad, another('c1', 'READY', 2, 11)])).toBe('fix')
+  expect(stepText(facts({ head: 'c1' }), [bad, another('c1', 'READY', 2, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: fix')
+  expect(stepText(facts(), [bad, another('h2', 'READY', 9, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: the same reviewer')
+  expect(due(facts(), [bad, seen('h2', 'READY', 10, 20)])).toBe('ship')
+  expect(due(facts({ head: 'c1' }), [seen('c1', 'READY', 2, 9), bad]), 'the refusal came last').toBe('fix')
+  expect(due(facts(), [bad, seen('h2', 'NOT READY', 10, 20), another('h2', 'READY', 15, 25)]), 'a later refusal').toBe('fix')
+  expect(due(facts(), [bad, seen('c1', 'READY', 2, 11), seen('h2', 'READY', 12, 20)]), 'the look after the fix').toBe('ship')
+  for (const old of [review({ commit: 'c1', verdict: 'NOT READY' }), bad]) expect(due(facts(), [old, review()]), 'no times, as in records of 0.2.1').toBe('ship')
+  expect(due(facts(), [review({ commit: 'c1', verdict: 'NOT READY' }), seen('h2', 'READY', 1, 2)])).toBe('ship')
+})
+
+test('what a review refused is fixed first; whatever waits over 400 lines makes the step pressing', () => {
+  const bad = (commit: string) => [simplify, review({ commit, verdict: 'NOT READY' })]
+  const step = (f: Facts, checks: Check[]) => [due(f, checks), isPressing(f, checks), isForLater(f, checks)]
+  expect(step(passed(201), bad('h2')), 'nothing fixed yet').toEqual(['fix', false, false])
+  expect(step(passed(401), bad('h2')), 'a pass waits behind it').toEqual(['fix', true, false])
+  expect(step(facts({ lines: 401 }), bad('h2').slice(1)), 'the first pass too').toEqual(['fix', true, false])
+  expect(step(passed(201), bad('h1')), 'a refusal is no matter for later').toEqual(['simplify', false, false])
+  expect(step(passed(201), [simplify]), 'the first review waits behind the pass').toEqual(['simplify', true, false])
+  expect(step(passed(201, { changedLines: 401, changed: ['a.ts'] }), [simplify, review({ commit: 'h1' })]), 'a re-review does').toEqual(['simplify', true, false])
+  expect(step(passed(201, { changedLines: 400, changed: ['a.ts'] }), [simplify, review({ commit: 'h1' })])).toEqual(['simplify', false, true])
+  expect(due(passed(201), [simplify, { ...sonnet, verdict: 'NOT READY' }]), 'refused by one too weak to approve').toBe('fix')
+  expect(due(facts(), [{ ...sonnet, verdict: 'NOT READY', commit: 'h1' }]), 'its finding is fixed: now one that may approve').toBe('review')
+  expect(isPressing(facts({ lines: 401, skipped: 'h2' }), [])).toBe(false)
+  expect(stepText(passed(201), [simplify]), 'the whole branch, as only the review presses').toContain('Before you go on: one agent on Sonnet simplifies all the changed code of feat/x (')
+})
+
+test('the order for a simplify pass: the new code during the work, the whole branch first and last, compared with the project', () => {
+  const later = [{ ...simplify, commit: 'p1abcdefghijk' }, review()]
+  const now = stepText(passed(450), later, 'When finished')
+  expect(now).toContain('450 code lines are new since the last simplify pass. Before you go on: one agent on Sonnet simplifies the new code of feat/x, `git diff p1abcdefg..feat/x`, ("simplify" first')
+  expect(stepText(passed(250), later, 'When finished')).toContain('250 code lines are new since the last simplify pass. When finished: one agent on Sonnet simplifies all the changed code of feat/x (')
+  for (const text of [now, stepText(facts({ lines: 401 }), [])]) {
+    for (const part of ['commits its changes itself', 'every new function, component and type with the whole project, the rest of the branch included', 'is it there already', 'done in another way', 'fit the code around it', 'uses what is there', "edits only this branch's code", 'reports what older code would need', 'lists what it compared each with']) expect(text).toContain(part)
+  }
+})
+
+test('reviews by pieces: a first one or a re-review over 400 lines is due before going on, a smaller one only before the merge', () => {
+  const good = [simplify, review({ commit: 'c1' })]
+  const bad = [simplify, review({ commit: 'c1', verdict: 'NOT READY' })]
+  const since = (changedLines: number, over: Partial<Facts> = {}) => passed(0, { changed: ['a.ts'], changedLines, ...over })
+  const state = (f: Facts, checks: Check[]) => [due(f, checks), isPressing(f, checks), isForLater(f, checks)]
+  expect(state(since(50), good)).toEqual(['ship', false, false])
+  expect(state(since(51), good)).toEqual(['rereview', false, true])
+  expect(state(since(400), good)).toEqual(['rereview', false, true])
+  expect(state(since(401), good)).toEqual(['rereview', true, false])
+  expect(state(since(1, { sensitive: ['a.ts'] }), good), 'a sensitive file').toEqual(['rereview', false, true])
+  expect(state(since(1), bad), 'a NOT READY is no matter for later').toEqual(['rereview', false, false])
+  expect(state(since(0), [simplify]), 'the first review of a large branch').toEqual(['review', true, false])
+  expect(state(facts({ lines: 400 }), [])).toEqual(['review', false, false])
+  expect(state(passed(201), good)).toEqual(['simplify', false, true])
+  expect(stepText(since(401), good, 'When finished')).toContain('Before you go on: the same reviewer')
+  expect(stepText(since(400), good, 'When finished')).toContain('When finished: the same reviewer')
+})
+
+/** Every mix of sizes, files and checks. */
+const states = function* (): Generator<[Facts, Check[]]> {
+  const looks = [[], [review()], [review({ verdict: 'NOT READY' })], [review({ commit: 'c1', verdict: 'NOT READY' })], [review({ verdict: undefined })], [sonnet], ...[1, 5].flatMap(begun => ['c1', 'h2'].map(commit => [seen(commit, 'NOT READY', 1, 5), another('h2', 'READY', begun, 9)]))]
+  for (const lines of [0, 50, 51, 400, 401])
+    for (const pass of [undefined, 0, 200, 201, 401])
+      for (const changedLines of [0, 50, 51, 401])
+        for (const sensitive of [[], ['a.ts']])
+          for (const over of [{}, { skipped: 'h2' }, { skipped: 'h1' }, { merged: 'h2' }, { ahead: 0 }, { base: undefined }] as Partial<Facts>[])
+            for (const look of looks)
+              yield [facts({ lines, changedLines, changed: changedLines ? ['a.ts'] : [], sensitive, sincePass: pass === undefined ? undefined : { lines: pass, fixes: pass === 200 ? [401] : [] }, ...over }), [...(pass === undefined ? [] : [simplify]), ...look]]
+}
+
+test('the text says to ship exactly when the lock lets the merge through', () => {
+  const seen = new Set<string>()
+  for (const [f, checks] of states()) {
+    const step = due(f, checks)
+    seen.add(step)
+    if (step === 'none') expect(isLocked(f, checks)).toBe(false)
+    else expect(stepText(f, checks).includes('push, PR and merge as'), JSON.stringify([f, checks])).toBe(!isLocked(f, checks))
+  }
+  expect([...seen].sort()).toEqual(['fix', 'none', 'rereview', 'review', 'ship', 'simplify'])
+})
+
+test('what the person let through is shipped at that commit only', () => {
+  expect(due(facts({ skipped: 'h2' }), [])).toBe('ship')
+  expect(stepText(facts({ skipped: 'h2' }), [])).toContain('the person lets it be merged as it is. Next: push, PR and merge')
+  expect(due(facts({ skipped: 'h1' }), [])).toBe('review')
+  expect(due(facts({ skipped: 'h2', merged: 'h2' }), [])).toBe('none')
+})
+
+test('doing what is asked ends in a merge, also when a pass rewrites 500 lines and a fix 250', () => {
+  // A branch as a row of commits with the lines each changed; a check stands at the commit it saw
+  for (const work of [40, 450, 2500])
+    for (const rewrite of [0, 60, 500])
+      for (const fix of [10, 250, 400])
+        for (const refusals of [0, 1, 3]) {
+          const commits = [work]
+          const checks: Check[] = []
+          const at = (c: string) => Number(c.slice(1))
+          const between = (from: string, to = `c${commits.length}`) => commits.slice(at(from), at(to)).reduce((a, b) => a + b, 0)
+          const now = (): Facts => {
+            const head = `c${commits.length}`
+            const pass = passRanges(checks)
+            const f = facts({ head, lines: work, ...(pass && { sincePass: { lines: pass.work.reduce((n, r) => n + between(r.from, r.to), 0), fixes: pass.fixes.map(r => between(r.from, r.to)) } }) })
+            const open = openReview(f, checks)
+            const changedLines = open ? between(open.commit) : 0
+            return { ...f, changedLines, changed: changedLines ? ['a.ts'] : [] }
+          }
+          const steps: string[] = []
+          let left = refusals
+          for (let step = due(now(), checks); step !== 'ship'; step = due(now(), checks)) {
+            steps.push(step)
+            const why = `${JSON.stringify({ work, rewrite, fix, refusals })}: ${steps.join(' ')}`
+            expect(steps.length, why).toBeLessThan(12)
+            if (step === 'simplify') {
+              if (rewrite) commits.push(rewrite)
+              checks.push({ ...simplify, commit: `c${commits.length}` })
+            } else if (step === 'fix') commits.push(fix)
+            else checks.push(review({ commit: `c${commits.length}`, verdict: left-- > 0 ? 'NOT READY' : 'READY' }))
+          }
+          expect(steps.filter(s => s === 'simplify').length, steps.join(' ')).toBe(work > 400 ? 1 : 0)
+        }
+})
+
+test('a denied merge: what is missing, what records a check that ran, and who lets it through', () => {
+  const text = lockText(facts(), [], 5)
+  for (const part of ['PR #5 was not merged', 'denied until that is done', 'it was not recorded', 'reloaded', 'workflow or another tool', 'no clear verdict', 'it committed on the branch itself', 'its description and name did not say "review"', 'Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool, was not called "review" or committed on the branch', 'So is a new agent ("review" first in its description or name, the branch in its prompt', 'Only the person', '`/next-step skip feat/x`', 'Never ask for that only to save time']) expect(text).toContain(part)
+  const pass = lockText(facts({ lines: 401 }), [], 5)
+  expect(pass).toContain('"simplify" first in its description')
+  expect(pass).toContain('its description and name did not say "simplify"')
+  for (const part of ['READY', 'committed on']) expect(pass).not.toContain(part)
+})
+
+test('a denied merge under a refusal: the fix first, and no new agent as a way round it', () => {
+  const bad = review({ commit: 'c1', verdict: 'NOT READY' })
+  for (const f of [facts(), facts({ head: 'c1' })]) {
+    const text = lockText(f, [bad], 5)
+    expect(text).toContain('Ask the same reviewer (SendMessage to r1) again once it is fixed, with feat/x in the message')
+    expect(text).toContain('Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why.')
+    expect(text).not.toContain('new agent')
+  }
+  const nobody = lockText(facts(), [{ ...bad, agent: undefined }], 5)
+  expect(nobody, 'one that cannot be asked').toContain('Have a reviewer on Opus ("review" first in its description or name, the branch in its prompt) look at the fix: that is recorded')
+  expect(nobody).not.toContain('the same reviewer')
+  expect(lockText(passed(401), [simplify, bad], 5), 'a pass is missing').toContain('Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool or was not called "simplify". So')
+})
+
+test('a denied merge after a review that does not count: only a new one that does is named', () => {
+  const login = facts({ lines: 5, sensitive: ['src/login.ts'] })
+  for (const [f, last] of [[facts(), sonnet], [login, sonnet], [login, review({ agent: undefined, verdict: undefined })]] as const) {
+    const text = lockText(f, [last], 5)
+    expect(text).toContain('The review that ran does not count here. A new one does, by an agent on Opus ("review" first in its description or name, the branch in its prompt) that ends with READY or NOT READY.\nOnly the person')
+    for (const part of ['the same agent', 'not recorded']) expect(text).not.toContain(part)
+  }
+  expect(lockText(login, [review({ verdict: undefined })], 5), 'one that gave no verdict can still give it').toContain('Ask the same agent again')
+  expect(lockText(facts({ lines: 401 }), [sonnet], 5), 'a pass is due first').toContain('"simplify" first')
+})
+
+test('doing what the texts say lifts a refusal, also that of a reviewer too weak to approve', () => {
+  const weak = (model: string) => review({ agent: 'w1', model, commit: 'c1', verdict: 'NOT READY' })
+  for (const lines of [40, 100])
+    for (const model of ['claude-haiku-4-5', 'claude-sonnet-5', 'claude-opus-5-6'])
+      for (const before of [[], [review({ commit: 'c0' })]]) {
+        const checks = [...before, weak(model)]
+        const f = facts({ lines, changed: ['a.ts'], changedLines: 5 })
+        for (const text of [lockText(f, checks, 5), ...(due(f, checks) === 'rereview' ? [stepText(f, checks)] : [])]) {
+          const isSame = text.includes('SendMessage to w1')
+          if (!isSame) expect(text).toContain(`a reviewer on ${lines > 50 ? 'Opus' : 'Sonnet'} (`)
+          const next = review({ agent: isSame ? 'w1' : 'n1', model: isSame ? model : lines > 50 ? 'claude-opus-5-6' : 'claude-sonnet-5' })
+          expect(due(facts({ lines }), [...checks, next]), `${lines} ${model} ${before.length}: ${text}`).toBe('ship')
+        }
+      }
 })
 
 test('review: Sonnet up to 50 lines and for text, Opus above it and for sensitive files', () => {
@@ -57,7 +296,7 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
   expect(due(facts({ changed: ['a.ts'], changedLines: 51 }), good)).toBe('rereview')
   expect(due(facts({ changed: ['src/login.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good)).toBe('rereview')
   expect(due(facts({ changed: ['a.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good), 'the sensitive one is as it was').toBe('ship')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left, then push')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines or in a sensitive file: then the same reviewer looks once more), then push, PR and merge as')
 })
 
 test('small fixes after Sonnet’s READY that take the branch over 50 lines need no Opus; anything more does', () => {
@@ -111,7 +350,8 @@ test('a weak review may object but never approve', () => {
   expect(due(facts(), [bad, weak])).toBe('rereview')
   expect(due(facts({ head: 'c1' }), [bad, { ...weak, commit: 'c1' }])).toBe('fix')
   expect(due(facts(), [good, { ...weak, verdict: 'NOT READY' }]), 'it may object').toBe('fix')
-  expect(due(facts(), [{ ...weak, verdict: 'NOT READY' }]), 'nor stand for the strong review that is needed').toBe('review')
+  expect(due(facts(), [{ ...weak, verdict: 'NOT READY' }]), 'also as the only one').toBe('fix')
+  expect(due(facts(), [{ ...weak, verdict: 'NOT READY', commit: 'c1' }]), 'nor stand for the strong review that is needed').toBe('review')
   expect(due(facts({ lines: 50 }), [bad, weak]), 'strong enough for a small change').toBe('ship')
 })
 
@@ -129,16 +369,16 @@ test('rereview: code changed since the last review; no verdict counts as done', 
   expect(due(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toBe('rereview')
   expect(due(facts({ changed: [] }), [old])).toBe('ship')
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain('git diff h1abcdefg..feat/x')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer (')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer on Opus (')
 })
 
 test('every new agent is asked for with what makes it known: its description and the branch in its prompt', () => {
   const known = (kind: string) => `"${kind}" first in its description or name, the branch in its prompt`
-  expect(stepText(facts({ lines: 401 }), [])).toContain(`simplifies the changed code of feat/x (${known('simplify')})`)
+  expect(stepText(facts({ lines: 401 }), [])).toContain(`simplifies all the changed code of feat/x (${known('simplify')}) and commits its changes itself.`)
   expect(stepText(facts(), [])).toContain(known('review'))
   const old = review({ commit: 'c1' })
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain(`SendMessage to r1, or if it cannot be reached a new agent with ${known('review')}`)
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }])).toContain(`a reviewer (${known('review')})`)
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }])).toContain(`a reviewer on Opus (${known('review')})`)
 })
 
 test('a step is the same while only the line count moves, and another one when more is asked or missing', () => {
@@ -146,6 +386,9 @@ test('a step is the same while only the line count moves, and another one when m
   expect(stepKey(facts({ lines: 50 }), [])).not.toBe(stepKey(facts({ lines: 51 }), []))
   expect(stepKey(facts(), [])).not.toBe(stepKey(facts({ sensitive: ['src/login.ts'] }), []))
   expect(stepKey(facts(), [])).not.toBe(stepKey(facts(), [sonnet]))
+  expect(stepKey(passed(250), [simplify, review()]), 'the pass that is due now is another one').not.toBe(stepKey(passed(450), [simplify, review()]))
+  expect(stepKey(passed(250), [simplify]), 'a pass later').not.toBe(stepKey(passed(250), [simplify, { ...simplify, commit: 'p2' }]))
+  expect(stepKey(facts({ changedLines: 60, changed: ['a.ts'] }), [review()]), 'pressing').not.toBe(stepKey(facts({ changedLines: 401, changed: ['a.ts'] }), [review()]))
   const big = (path: string) => facts({ changed: [path], changedLines: 60 })
   expect(stepKey(big('a.ts'), [review()])).toBe(stepKey(big('b.ts'), [review()]))
   expect(stepKey(big('a.ts'), [review()]), 'another range to look at').not.toBe(stepKey(big('a.ts'), [review(), review({ commit: 'h3' })]))
