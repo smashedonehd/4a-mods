@@ -8,7 +8,7 @@ claude plugin install next-step@4a-mods
 
 ## What is due
 
-Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. The first that fits:
+Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
 2. **Fix:** the last review said NOT READY and nothing was committed since.
@@ -27,13 +27,15 @@ READY means that nothing of medium weight or worse is open. Small findings are l
 
 Lines of code are added plus deleted ones. Text, data, lock files and generated files do not count; a file of an unknown kind does.
 
+**A long-lived branch is counted from where it was first seen.** Nobody goes over 30,000 lines any more. So a branch that is over 5,000 when a chat here first works on it, with no simplify pass on record, counts from the commit it was at before that work; and so does one that can only be compared with an upstream, where work is collected and pushed. That start stays over `/clear`, new chats and restarts; a merge or a push moves it on. New work gets its simplify pass and its review by whole pieces of 400 lines, and the order names the range. What a merge brings in is not counted, as it was asked about on its own branch, and neither is a single commit of over 5,000 lines nor what lies before it: those are pages or drawings that were stored, not work. Less than a piece is worth no word there, since such a branch may never be merged, unless a sensitive file waits for its review or a review said NOT READY. A merge of the branch is held back for all that is new, however small, but not for what was there before: the mod cannot know whether that was checked. A branch that grows over 5,000 lines while chats here work on it is no such branch.
+
 ## When it speaks
 
 A step is told in full once. After that this chat reads only what is still missing, and of a finished branch nothing more.
 
-- **After a commit** by the main conversation: the step that is due, unless this chat was told the same last. A step that has grown over 400 lines is told again, as one to do before going on.
+- **After a commit** by the main conversation: the step that is due, unless this chat was told the same last. A step that has grown over 400 lines is told again, as one to do before going on. In a checkout that cannot be compared, as nothing on the remote has a history in common with it, that is said once in a chat; no check is asked for there and no merge held back. Without anything on a remote the mod is silent.
 - **With a subagent's report**, if the agent is a check of a branch worked on here or worked on one itself: the step that is due, unless told already.
-- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. What can wait for the merge, after an earlier pass or a review that did not refuse, is told once and not at every new commit. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
+- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. What can wait for the merge, after an earlier pass or a review that did not refuse, is told once and not at every new commit; on a long-lived branch so is every step. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
 - **Before `gh pr merge`** of a branch with a record, from any chat and folder, when a step is missing: denied, each time, with what is missing.
 - **After a merge** by `gh pr merge`: once, to get the change to where it is really used and to check there that it works.
 
@@ -55,7 +57,7 @@ Only you can do this. The command counts when typed in a terminal, in the deskto
 - a skill did the review of a branch with sensitive files, or of one that was refused before,
 - it committed on the branch itself, which no reviewer may.
 
-The same agent, asked again with the branch in the message, is recorded, unless it ran in a workflow or another tool, was not called a review or committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so. After a review that was recorded but is not enough, as one by Sonnet on more than 50 lines, only a new one that is counts, and the denial names no other way. A finding that is wrong needs no fix: tell the reviewer that the denial names why, and its READY lifts the refusal.
+The same agent, asked again with the branch in the message, is recorded, unless it ran in a workflow or another tool, was not called a review or committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so. After a review that was recorded but is not enough, as one by Sonnet on more than 50 lines, only a new one that is counts, and the denial names no other way. A finding that is wrong needs no fix: tell the reviewer that the denial names why, and its READY lifts the refusal. Where it names none, say why in a comment in the code and commit that.
 
 ## Models of subagents
 
@@ -67,9 +69,9 @@ When Claude names no model all the same, a `general-purpose` or `claude` agent g
 
 An agent whose description, name or type says simplify, review or audit (or `kontrola`, `revize`), unless the description starts with a builder's verb ("Fix review findings", "Add review page"), and the skills `simplify`, `code-review` and `security-review`, run by Claude or typed. The simplify skill's own helpers ("Reuse review", "Efficiency review", "Altitude review") count as simplify. A review by an agent that itself committed on the branch does not count.
 
-**Verdict:** the last line that starts with `Verdict:` (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too) says READY as its first word, or NOT READY ("not quite ready", "isn't ready"); anything else there is no verdict. Without such a line the last READY or NOT READY in capitals counts. A READY with a condition in the same sentence ("once that is fixed") is none. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with no verdict counts as done, but not on a branch with sensitive files, and it lifts no NOT READY. Neither does a READY that began before the NOT READY was reported, as when two reviewers work at the same time, unless it comes from the reviewer that refused.
+**Verdict:** the last line that starts with `Verdict:` (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too) says READY as its first word, or NOT READY ("not quite ready", "isn't ready"); anything else there is no verdict. Without such a line the last READY or NOT READY in capitals counts. A READY with a condition in the same sentence ("once that is fixed") is none. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with no verdict counts as done, but not on a branch with sensitive files, and it lifts no NOT READY. Neither does a READY that began before the NOT READY was reported, as when two reviewers work at the same time, or one on the very commit that was refused, unless it comes from the reviewer that refused.
 
-**Branch:** the branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A prompt that names several, one that is only on the remote, the base branch's folder, or only a pull request's number (`Review PR 12`) is about none, and the check is not recorded. A skill's arguments are read the same way; without a branch in them, a subagent's skill is about the checkout it worked in last, and `simplify` in the main conversation may be about the only branch this chat works on.
+**Branch:** the branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A checkout in a folder called `.claude` counts by its folder only when the chat works in it and no other is named, since every brief and note lies there. A prompt that names several, one that is only on the remote, the base branch's folder, or only a pull request's number (`Review PR 12`) is about none, and the check is not recorded. A skill's arguments are read the same way; without a branch in them, a subagent's skill is about the checkout it worked in last, and `simplify` in the main conversation may be about the only branch this chat works on.
 
 **Only reviewed:** a branch no chat here ever edited or committed on gets a record of its review and no more: no next step with the report, none at the end of the turn. The edits a reviewer makes to try things out do not count as work. A branch named by one plain word (`docs`) is recognised only as `origin/docs`, in quotes or after "branch".
 
@@ -81,23 +83,25 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 
 ## Limits
 
-- A chat works on a branch once it edited a file in its checkout (Edit, Write, NotebookEdit), committed there, or started a check of one that an earlier chat worked on. `/clear` starts that over.
+- A chat works on a branch once it edited a file in its checkout (Edit, Write, NotebookEdit; not one that git ignores), committed there, or started a check of one that an earlier chat worked on. `/clear` starts that over.
 - When the mod reloads or Claude Code restarts while a reviewer runs, that review and its verdict are lost. A reviewing session continued with `--resume` is an ordinary chat.
 - A reviewing session whose prompt names only a file (`Read brief.md and do what it says`) is not recorded, unless its name has the branch. Neither is one for a branch name that two known repositories share.
 - Names are read, not understood: `Review PR 12` followed by "it goes after feat/x" counts for feat/x, and `PR-12` or `#12` within a sentence is not seen as a pull request.
 - `READY (small findings, fix them after the merge)` and `Verdict: feat/x is READY` are no verdict. READY as the first word, with nothing conditional behind it, always is.
 - A session counts as a check only by the name it was started with. One given a title later is none; one you start as `claude -n 'Review …'` and then build in gets no next steps.
 - A reviewing session that still runs is not known, so a chat that waits for it may read once more that the review is missing.
-- `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A commit after `cd "$DIR"` or `cd ~/…` is missed, as the folder can't be told.
+- `git commit` and `gh pr merge` are found in Bash and PowerShell commands, behind a `cd`, a wrapper or an `if` too, but not in a script file, an alias or a quoted `bash -c "…"`. A folder in a variable is known when the same command sets it to a plain value (`W=/d/x; git -C "$W" commit`). Otherwise, and after `cd ~/…`, the commit is missed, as the folder can't be told.
 - Agents of a workflow, teammates and remote agents hand in no report a mod can read, so their checks are not recorded. Neither is a skill's verdict: its review counts as done, except on a branch with sensitive files.
 - A session counts as headless unless the engine says that somebody attends it (`CLAUDE_CODE_SESSION_ATTENDED` of `$.process.hookEnv()` is `1`). When the engine cannot say, the mod is silent at the end of a turn. A `claude -p` with the app's `CLAUDE_CODE_ENTRYPOINT=claude-desktop` in its environment but no `CLAUDE_CODE_CHILD_SESSION` counts as attended, so it is told too.
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
-- When the reviewed commit no longer exists in the repository, the mod says nothing about the branch and lets its merge through. A simplify pass whose commit is gone counts as done.
+- When the reviewed commit, or the one a long-lived branch is counted from, no longer exists in the repository, the mod says nothing about the branch and lets its merge through. A simplify pass whose commit is gone counts as done.
 - What a simplify pass rewrote is known from the commits of its own agent or session. When another one commits it, as after the `simplify` skill in the main conversation, or the commit is missed (above), it counts as new code and may ask for one more pass.
 - A merge is held back only in Claude's Bash and PowerShell commands that are found as above. A merge on the web, by `gh api`, in a script file or in your own terminal is not.
 - `git push && gh pr merge` in one command is judged at the head before the push.
-- A merge whose pull request number is a shell variable, or is made in the same command, is not judged.
+- A merge whose pull request number is a shell variable that the command does not set to a plain value, or is made in the same command, is not judged.
+- Where a branch that was reviewed is merged into a long-lived one as a fast-forward, its lines count as new there: nothing tells them from commits made there.
 - A terminal opened without Claude's environment, and started with the command (`claude "/next-step skip feat/x"`), looks like you typing. So does a program that types into a terminal, or that feeds the app's message format to a `claude` under the app's name. The lock is for a Claude that forgets, not for one that sets out to get around it.
+- In a repository that belongs to another user of the computer and that git trusts by the checkout's folder only (`safe.directory`), git refuses to answer in its `.git` folder, so the mod is silent there.
 - Built and tried on Claude Code 2.1.358, 0.2 on 2.1.357; the first version also on 2.1.355, older ones not.
 
 MIT, by 4AM.
