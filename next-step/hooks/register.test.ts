@@ -19,8 +19,8 @@ type Repo = {
   /** The base has no history in common with it */
   isUnrelated?: boolean
   upstream?: string
-  /** Commits that the base has by now */
-  inBase?: string[]
+  /** The last commit in common with one that is no longer on the branch */
+  forks?: Record<string, string>
   /** Paths that git ignores */
   ignored?: string[]
   ahead?: number
@@ -121,10 +121,9 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (args[0] === 'check-ignore') return answer('', r.ignored?.some(p => slashes(said).endsWith(p)) ? 0 : 1)
     if (args[0] === 'merge-base') {
       const [one = '', other = ''] = args.slice(-2)
-      if (args[1] === '--is-ancestor') return answer('', r.inBase?.includes(one) ? 0 : 1)
       const base = /^refs\/remotes\/(.*)/.exec(one)?.[1]
       const isKnown = base === undefined || all.some(x => x.upstream === base) || (base === r.base && !r.isUnrelated)
-      return answer(!isKnown ? '' : base === undefined && !one.startsWith('origin/') ? `${one}\n` : 'b0\n', isKnown ? 0 : 1)
+      return answer(!isKnown ? '' : base === undefined && !one.startsWith('origin/') ? `${r.forks?.[one] ?? one}\n` : 'b0\n', isKnown ? 0 : 1)
     }
     if (args[0] === 'symbolic-ref') return answer(r.base ? `${r.base}\n` : '', r.base ? 0 : 1)
     if (said.includes('@{')) {
@@ -136,10 +135,16 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (args[0] === 'rev-list') return answer((r.history ?? Array.from({ length: r.ahead ?? 0 }, (_, i) => `x${i} b0`)).map(l => `${l}\n`).join(''))
     if (args[0] === 'cat-file') return answer('', said.includes(r.head) ? 0 : 1)
     if (args[0] === 'status') return answer(r.isDirty ? ' M src/a.ts\n' : '')
+    const lines = (one: string, other: string, x = r) => (x.since[`${one}..${other}`] ?? x.since[one] ?? []).map(f => (typeof f === 'string' ? [f, 60] : f)).map(([p, n]) => `${n}\t0\t${p}\0`).join('')
+    if (args[0] === 'diff-tree') {
+      const pairs = (e.init?.stdin ?? '').split('\n').filter(Boolean).map(l => l.split(' '))
+      // The commits come by stdin, so the branch is the one that knows them
+      return answer(args.includes('--numstat') ? pairs.map(([other = '', one = '']) => lines(one, other, all.find(x => x.since[`${one}..${other}`] ?? x.since[one]))).join('') : '')
+    }
     const between = args[args.length - 3] ?? ''
     if (r.gone?.includes(between)) return answer('', 128)
     if (args.includes('--numstat') && !args.some(a => a.includes('...')))
-      return answer((r.since[`${between}..${args[args.length - 2]}`] ?? r.since[between] ?? []).map(f => (typeof f === 'string' ? [f, 60] : f)).map(([p, n]) => `${n}\t0\t${p}\0`).join(''))
+      return answer(lines(between, args[args.length - 2] ?? ''))
     if (args.includes('--numstat')) return answer(r.diff.map(([p, n]) => `${n}\t0\t${p}\0`).join(''))
     if (args.includes('-U0')) return answer('')
     if (args.includes('--full-index')) return r.patch === null ? answer('', 128) : answer(r.patch ?? '')
@@ -1566,6 +1571,17 @@ test('a branch that was long when it was first seen: silent until a piece of wor
   expect(await stop($), 'no turn end is held for it again').toBeUndefined()
 })
 
+test('a branch that was long when it was first seen: a subagent’s small commit is worth no word with its report', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 10]] })
+  await commit($, w, 'c2', { over: { agentId: 'a7' } })
+  expect(await report($, 'a7', 'Built.')).toBe('Built.')
+  grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 401]] })
+  await commit($, w, 'c3', { over: { agentId: 'a7' } })
+  expect(await report($, 'a7', 'Built.')).toContain(`401 code lines ${NEW}`)
+})
+
 test('a branch that was long when it was first seen: one pass and one review for each piece, a sensitive file at once', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)
@@ -1632,6 +1648,21 @@ test('a branch first seen at a commit is counted from what it was before: the li
   expect((await commit($, w, 'c2')).context?.[0]).toContain(`500 code lines ${NEW}`)
 })
 
+test('a chat whose first act is to amend the last commit of a long branch: what it changed is new, not all of that commit', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  Object.assign(w.repos['/w/x'] as Repo, { history: ['d1 c0', 'c0 b0'], forks: { c1: 'c0' }, since: { c1: [['src/a.ts', 401]], c0: [['src/a.ts', 9000]] } })
+  expect((await commit($, w, 'd1', { command: 'git commit --amend -m x' })).context?.[0]).toContain(`401 code lines ${NEW}`)
+})
+
+test('a branch cut from a long one in the command that commits is counted from where it was cut', async ($, on) => {
+  const w = world(on, { '/w/x': longOne({ branch: 'feat/long' }) })
+  await start($)
+  w.shell = () => void Object.assign(w.repos['/w/x'] as Repo, { branch: 'feat/x', head: 'c2', history: ['c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/a.ts', 500]] } })
+  expect((await sh($, 'git switch -c feat/x && git commit -m x')).context?.[0]).toContain(`feat/x (500 code lines ${NEW})`)
+  expect(w.calls).toContain('git --no-optional-locks merge-base c1 refs/heads/feat/x')
+})
+
 test('a new branch whose first commit is long is counted whole', async ($, on) => {
   const w = world(on, { '/w/x': longOne({ head: 'b0', history: ['c1 b0'], commits: { b0: { diff: [] } } }) })
   await start($)
@@ -1639,10 +1670,11 @@ test('a new branch whose first commit is long is counted whole', async ($, on) =
 })
 
 for (const [why, over, said] of [
-  ['the base came in since: its lines are none of the branch’s', { history: ['c3 c2 b9', 'c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/old.ts', 30], ['src/base.ts', 900]] } }, undefined],
-  ['the same with a piece of work', { history: ['c3 c2 b9', 'c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/old.ts', 401], ['src/base.ts', 900]] } }, `401 code lines ${NEW}`],
-  ['rebased since', { history: ['c3 d1', 'd1 b9'], since: { c1: [['src/old.ts', 401], ['src/base.ts', 900]] } }, `401 code lines ${NEW}`],
-  ['pushed or merged since: from where it leaves the base', { history: ['c3 b0'], inBase: ['c1'], since: { c1: [['src/a.ts', 900]], b0: [['src/a.ts', 401]] } }, '401 code lines since b0, where'],
+  ['what a merge of the base brought in is none of its work', { history: ['c3 c2 b9', 'c2 c1', 'c1 c0', 'c0 b0'], since: { 'c1..c2': [['src/a.ts', 30]], c1: [['src/a.ts', 930]] } }, undefined],
+  ['nor is what one of another branch did, but what was done around it', { history: ['c3 m1', 'm1 c2 s2', 's2 s1', 's1 c0', 'c2 c1', 'c1 c0', 'c0 b0'], since: { 'c1..c2': [['src/a.ts', 201]], 'm1..c3': [['src/a.ts', 200]], c1: [['src/a.ts', 9000]] } }, 'over 400 and no simplify pass yet. Before you go on: one agent on Sonnet simplifies the new code of feat/x, `git log -p --first-parent --no-merges c1..feat/x`'],
+  ['rebased since', { history: ['c3 d1', 'd1 b9'], forks: { c1: 'b0' }, since: { c1: [['src/old.ts', 401], ['src/base.ts', 900]] } }, `401 code lines ${NEW}`],
+  ['its commit was amended', { history: ['c3 c0', 'c0 b0'], forks: { c1: 'c0' }, since: { c1: [['src/a.ts', 401]] } }, `401 code lines ${NEW}`],
+  ['pushed or merged since: from where it leaves the base', { history: ['c3 b0'], since: { c1: [['src/a.ts', 900]], b0: [['src/a.ts', 401]] } }, '401 code lines since b0, where'],
   ['its commit is gone', { history: ['c3 d1', 'd1 b9'], gone: ['c1'] }, undefined],
 ] as const)
   test(`a long branch: ${why}`, async ($, on) => {
@@ -1654,6 +1686,26 @@ for (const [why, over, said] of [
     if (said) expect(context?.[0]).toContain(said)
     else expect(context).toBeUndefined()
   })
+
+test('a merge of another branch into a long one is nothing new, for the lock either', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['m1 c1 s1', 's1 c0'], { c1: [['src/a.ts', 9000]] })
+  expect((await commit($, w, 'm1')).context).toBeUndefined()
+  w.pr.headRefOid = 'm1'
+  expect((await sh($, MERGE)).deny).toBeUndefined()
+  expect(w.logged).toEqual([])
+})
+
+test('a pull request of a long branch that is behind the commit it is counted from has nothing new in it', async ($, on) => {
+  const w = world(on, { '/w/x': longOne({ forks: { c1: 'c0' }, since: { c1: [['src/a.ts', 900]] }, commits: { c0: { history: ['c0 b0'] } } }) })
+  await start($)
+  await edit($)
+  w.pr.headRefOid = 'c0'
+  expect((await sh($, MERGE)).deny).toBeUndefined()
+  expect(w.logged).toEqual([])
+})
 
 test('after a merge a long branch is counted from what was merged', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
@@ -1741,7 +1793,7 @@ test('a review whose brief lies in Claude’s own folder counts for the branch a
   await start($)
   await edit($)
   expect(await report($, await spawn($, 'Review', { prompt }), 'READY')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
-  w.cwd = '/u/.claude'
+  await edit($, '/u/.claude/hooks/a.py')
   expect(await report($, await spawn($, 'Review', { prompt }), 'READY'), 'a chat at work there').toContain(`main (100 code lines against origin/dev): ${DONE}`)
   await edit($, '/w/app/src/a.ts')
   expect(await report($, await spawn($, 'Review', { prompt: `${prompt} The work is in /w/app.` }), 'READY'), 'with the folder of the work beside it').toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)

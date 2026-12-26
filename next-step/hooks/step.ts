@@ -22,6 +22,8 @@ export type Facts = {
   head: string
   /** The commit this branch is counted from, in place of the base: it was long when it was first seen here, or only has an upstream */
   from?: string
+  /** Another branch, or the base, was merged into it since `from`; the lines are those without it */
+  hasMerges?: boolean
   /** Commits that the base does not have */
   ahead: number
   /** The head that was merged last */
@@ -111,7 +113,8 @@ const unseen = (f: Facts, checks: readonly Check[]): number => {
   return fixes.reduce((n, fix) => (fix > LARGE ? n + fix : n), lines)
 }
 
-const needsSimplify = (f: Facts, checks: readonly Check[]) => unseen(f, checks) > (f.lines > LARGE ? PASS_AGAIN : LARGE)
+// A long branch goes by whole pieces only: there may be no merge to do the rest for
+const needsSimplify = (f: Facts, checks: readonly Check[]) => unseen(f, checks) > (f.lines > LARGE && !f.from ? PASS_AGAIN : LARGE)
 
 const isReviewed = (f: Facts, checks: readonly Check[]) => counted(f, checks).some(c => isStrong(c, f))
 
@@ -181,7 +184,8 @@ const VERDICT = 'READY (nothing of medium weight or worse is open; small finding
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 
-const newCode = (f: Facts, from: string) => `the new code of ${f.branch}, \`git diff ${from.slice(0, 9)}..${f.branch}\`,`
+const showing = (f: Facts, from: string) => `\`git ${f.hasMerges ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\``
+const newCode = (f: Facts, from: string) => `the new code of ${f.branch}, ${showing(f, from)},`
 
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
@@ -200,7 +204,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'rereview':
       return (
         `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f)})` : `a reviewer on ${strongEnough(f)} (${known('review', f)})`} ` +
-        `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with ${VERDICT}.`
+        `looks at ${showing(f, open?.commit ?? '')} and ends with ${VERDICT}.`
       )
     default:
       return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}push, PR and merge as the person's or the project's rules say.`

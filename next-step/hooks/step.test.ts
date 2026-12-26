@@ -466,6 +466,9 @@ test('a branch counted from where it was first seen: every text names what is ne
   expect(stepText(long(), [])).toContain(`one agent on Opus reviews the new code of feat/x, ${from}, ${known('review')}`)
   const again = long({ lines: 900, sincePass: { lines: 450, fixes: [] } })
   expect(stepText(again, [{ ...simplify, commit: 'p1abcdefghijk' }, review()]), 'from the last pass').toContain('`git diff p1abcdefg..feat/x`')
-  expect(stepText({ ...again, sincePass: { lines: 250, fixes: [] } }, [simplify, review()])).toContain(from)
+  expect(due({ ...again, sincePass: { lines: 400, fixes: [] } }, [simplify, review()]), 'less than a piece asks for no other pass').toBe('ship')
+  const merged = '`git log -p --first-parent --no-merges '
+  expect(stepText(long({ lines: 401, hasMerges: true }), []), 'without what a merge brought in').toContain(`the new code of feat/x, ${merged}f1abcdefg..feat/x\`,`)
+  expect(stepText(long({ changed: ['a.ts'], changedLines: 401, hasMerges: true }), [review({ commit: 'c1' })])).toContain(`looks at ${merged}c1..feat/x\``)
   expect(lockText(long(), [], 5)).toContain(known('review'))
 })
