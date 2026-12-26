@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -910,7 +910,7 @@ async function liveState($) {
 // plan active, a line of its own names it: Plan Keeper reattaches it from that.
 // With a goal (/goal) active in the cleared chat, a line of its own carries its
 // condition: the fresh chat's first turn reads it there, and setGoalAgain sets
-// it once that turn is under way.
+// it once that turn is under way. It stays last: its lines run to the head's end.
 // isArmed false: the text for a handoff that was not sent, where nothing sets it.
 // A condition of several lines has the lines after its first indented: none
 // starts a line of the head, so none reads as the head's own (a "Plan: x.md"
@@ -918,7 +918,15 @@ async function liveState($) {
 function continuationHead(plan, goal = '', isArmed = true) {
   const meta = [H.path && `saved at ${H.path}`, H.at && `written ${minutes(now - H.at)} ago`].filter(Boolean).join(', ')
   const head = `${HANDOFF_LEAD}${meta ? ` (${meta})` : ''}. Open items it marks "My own idea" are the previous agent's proposals, not my requests: confirm them with me before acting on any. Start from "User asked" or "Open".`
-  return [head, plan && plan.path && `Plan: ${plan.path}`, goal && `Goal (my /goal from that session, still active; ${isArmed ? 'Cache Keeper sets it again right after this message, so work toward it and do not set it yourself' : 'not set in this chat yet, I set it again with /goal'}): ${goal.split(/\r?\n/).join('\n  ')}`].filter(Boolean).join('\n')
+  return [head, plan && plan.path && `Plan: ${plan.path}`, firstReply(H.at, H.path), goal && `Goal (my /goal from that session, still active; ${isArmed ? 'Cache Keeper sets it again right after this message, so work toward it and do not set it yourself' : 'not set in this chat yet, I set it again with /goal'}): ${goal.split(/\r?\n/).join('\n  ')}`].filter(Boolean).join('\n')
+}
+
+// The head's line that has Claude say where things stand before anything else: on a phone
+// the user sees only that a plugin sent a prompt, and a mod cannot change that label
+export function firstReply(at, path) {
+  const file = path ? ' After those lines, if you have the tool SendUserFile (it may be a deferred one), send me the handoff file with it; if you do not, say nothing of it.' : ''
+  const written = at ? ` written at ${fileStamp(at).replace(/-(\d\d)(\d\d)$/, ' $1:$2')}` : ''
+  return `${FIRST_REPLY} with two or three short lines in the language I write in: that you continue from the handoff${written}, what is in progress, and what waits for me. Then go on with the work as usual.${file}`
 }
 
 // The head, its first line saying that the handoff's last n messages of the user are new

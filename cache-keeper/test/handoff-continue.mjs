@@ -7,7 +7,7 @@ import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
-import { planFacts } from '../hooks/register.mjs'
+import { firstReply, planFacts, withLate } from '../hooks/register.mjs'
 
 let passed = 0
 const check = async (name, fn) => {
@@ -1836,6 +1836,27 @@ await check("the chat's own transcript cannot be read or is too big: the toast, 
   }
 })
 
+await check('the line about the first reply is never read: words, open items, a paste and a later handoff come out as without it', () => {
+  const plain = sentWith(['carried', 'and\n\nthis'], '\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n- Open: none\n')
+  const lined = (t) => t.replace('\n', `\n${firstReply(T, '/x.md')}\n`)
+  const forms = [
+    (t) => typed(t, byKeeper),
+    (t) => typed(withLate(t, 2), byKeeper),
+    (t) => typed(t + '\n\nstart with the tests'),
+    (t) => joined('make it green', t),
+    (t) => typed(`what is open?${pasted(t)}`),
+    (t) => typed(sentWith([`make it green\n${t}`, 'later']), byKeeper),
+  ]
+  for (const [i, form] of forms.entries()) {
+    assert.ok(form(lined(plain)).includes('SendUserFile'), `form ${i} has the line`)
+    assert.ok(wordsOf(form(plain)).includes('carried'), `form ${i} is read as a handoff`)
+    assert.deepEqual(wordsOf(form(lined(plain))), wordsOf(form(plain)), `words of form ${i}`)
+    assert.deepEqual(openItems(userRows(form(lined(plain)))), openItems(userRows(form(plain))), `items of form ${i}`)
+  }
+  assert.deepEqual(wordsOf(forms[0](lined(plain))), ['carried', 'and\n\nthis'])
+  assert.deepEqual(openItems(userRows(forms[0](lined(plain)))), ['User asked: a sitemap'])
+})
+
 await check('a section that holds the note alone: what is typed behind it, in front of it or with it stays a message of the user', async () => {
   const sent = `Handoff from my previous session (saved at /x.md).\n\n# Session Handoff: x\n\n## Where it started\nx\n\n## Deferred + open questions\n- User asked: a sitemap\n\n${wordsSection([], true)}`
   assert.ok(saysGap({ text: sent.trimEnd() }), 'the note ends the text')
@@ -1916,6 +1937,43 @@ await check('ready card: Clear and continue clears and sends the handoff with it
   assert.ok(s.sent[0].text.endsWith(SAVED))
   assert.equal(s.sent[0].asUser, true)
   assert.equal(texts(await s.render()).includes('Handoff ready'), false)
+})
+
+await check('the words that ask for the first reply: with the day and the file, and with neither', () => {
+  assert.equal(firstReply(new Date(2026, 11, 25, 15, 5).getTime(), '/x.md'), 'Start your reply to this message, before any tool call, with two or three short lines in the language I write in: that you continue from the handoff written at 2026-12-25 15:05, what is in progress, and what waits for me. Then go on with the work as usual. After those lines, if you have the tool SendUserFile (it may be a deferred one), send me the handoff file with it; if you do not, say nothing of it.')
+  assert.equal(firstReply(), 'Start your reply to this message, before any tool call, with two or three short lines in the language I write in: that you continue from the handoff, what is in progress, and what waits for me. Then go on with the work as usual.')
+})
+
+await check('the first reply is asked to say where things stand, with the time the handoff was written: sent, from disk and in the prompt box', async () => {
+  // The lines of the head that ask for it
+  const asks = (text) => text.split('\n\n')[0].split('\n').filter((l) => l.startsWith('Start your reply'))
+  const was = T
+  T = new Date(2026, 10, 10, 9, 5).getTime()
+  const s = await boot('/w/first', 'first001-0', {})
+  await s.run('handoff', 'keep')
+  T += 5 * HOUR
+  await s.press('ck-ho-clear')
+  assert.deepEqual(asks(s.sent[0].text), [firstReply(T - 5 * HOUR, '/x.md')])
+  assert.match(asks(s.sent[0].text)[0], /before any tool call.* written at 2026-11-10 09:05,/)
+  assert.match(asks(s.sent[0].text)[0], /SendUserFile/)
+  // From disk, in another chat, in the afternoon
+  T = new Date(2026, 10, 10, 15, 0).getTime()
+  const a = await boot('/w/first2', 'first002-0', {})
+  await a.run('handoff', 'keep')
+  const record = latestKey()
+  const saved = files.get(record)
+  T += HOUR
+  const b = await boot('/w/first2', 'first003-0', { box: true, onSubmit: () => ({ drop: 'a limit' }) })
+  await b.run('handoff', 'continue')
+  assert.match(asks(b.sent[0].text)[0], / written at 2026-11-10 15:00,/)
+  assert.deepEqual(asks(b.fills[0].text), asks(b.sent[0].text), 'in the prompt box too')
+  // One that has no file: none is asked for
+  files.set(record, JSON.stringify({ ...JSON.parse(saved), path: '' }))
+  const c = await boot('/w/first2', 'first004-0', {})
+  await c.run('handoff', 'continue')
+  assert.equal(asks(c.sent[0].text).length, 1)
+  assert.ok(!c.sent[0].text.split('\n\n')[0].includes('SendUserFile'))
+  T = was
 })
 
 await check('Plan Keeper\'s active plan: in the facts the fork reads, and on its own line of the continuation', async () => {
@@ -4394,6 +4452,7 @@ await check('a handoff that could not be sent: no /goal into the empty chat, and
   assert.ok(line.endsWith(': ' + COND), line)
   assert.match(line, /not set in this chat yet/)
   assert.ok(!/Cache Keeper sets it again/.test(s.fills[0].text))
+  assert.match(s.fills[0].text, /^Start your reply to this message/m, 'the first reply is asked there too')
 })
 
 await check('the desktop band keeps its auto clear tag and keep-warm Select, and no skill tags', async () => {
