@@ -1305,6 +1305,17 @@ export const register: Register = on => {
     return { text: 'Toggles pane opened.' }
   })
 
+  // Another mod asks for a tab by writing its name to a `togglesTab` value of
+  // its own state. /toggles would wait for the end of a running turn.
+  on('state.set', { key: 'togglesTab' as 'tab' }, async ($, e: any, next) => {
+    const r = await next(e)
+    if (TABS.includes(e.value)) {
+      await update($, tab, () => e.value)
+      await $.ui.open({ id: PANE, title: 'Toggles' })
+    }
+    return r
+  })
+
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button } = $.ui.resolve(e)
     const drawn = await next(e)

@@ -1657,3 +1657,28 @@ test("the Plugins tab measures a plugin's servers by its manifest name", async (
   expect(await ui.find({ type: 'Text', text: /^300$/ })).toBeFalsy()
   await ui.unmount()
 })
+
+test('a tab another mod asks for opens at once', { plugins: [{ name: 'asker', register(on: any) {
+  on('turn.start', async ($: any, e: any, next: any) => {
+    await $.state.set({ plugin: 'asker', key: 'togglesTab' }, e.text)
+    return next(e)
+  })
+} }] }, async ($, on) => {
+  const opened: string[] = []
+  on('command.list', () => ({ value: [] }) as any)
+  on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
+  on('settings.read', () => ({ value: {} }))
+  on('turn.start', (_, e): any => ({ turnId: e.turnId }))
+  on('ui.open', (_, e): any => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  const ui = await $.ui.mount(PANE)
+  await $.turn.start({ text: 'skills', turnId: 't1' } as any)
+  await ui.redraw()
+  expect([opened, (await ui.find({ type: 'Button', key: 'tab-skills' }))?.props.variant]).toEqual([['plugin-toggles'], 'primary'])
+  await $.turn.start({ text: 'nowhere', turnId: 't2' } as any)
+  await ui.redraw()
+  expect([opened.length, (await ui.find({ type: 'Button', key: 'tab-skills' }))?.props.variant]).toEqual([1, 'primary'])
+  await ui.unmount()
+})
