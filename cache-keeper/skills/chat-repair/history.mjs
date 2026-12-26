@@ -9,7 +9,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
 import { clip } from '../../hooks/fmt.mjs'
-import { handoffIn, openItems, ownWords, redact, userRows, wordsIn } from '../../hooks/handoff.mjs'
+import { FIRST_REPLY, handoffIn, openItems, ownWords, redact, userRows, wordsIn } from '../../hooks/handoff.mjs'
 
 const MIN = 60_000
 const FILE_MAX = 60_000 // characters one agent reads whole
@@ -118,7 +118,7 @@ function openedBy({ name, input }, content, page) {
 export function droppedItems(handoffs) {
   const out = []
   for (let i = 0; i + 1 < handoffs.length; i++) {
-    const next = norm(handoffs[i + 1].text)
+    const next = norm(handoffs[i + 1].text.replace(new RegExp(`^${FIRST_REPLY}.*`, 'm'), ''))
     for (const item of handoffs[i].items) {
       const words = [...new Set(norm(item.replace(/^\**(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:/, '').slice(0, 300)).split(' '))].filter(w => w.length > 4 || /\d{2}/.test(w))
       if (words.length && words.filter(w => next.includes(w)).length < words.length / 2) out.push({ ...handoffs[i], item })
