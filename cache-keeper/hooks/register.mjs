@@ -663,17 +663,26 @@ async function withEarlier($, own) {
 // The user's messages for the handoff as userRows() gives them, the handoff this
 // chat started from included: { rows, hasGap, isCut }. hasGap: some may be missing, here or
 // already in that handoff; isCut: the chat goes on from another one, see newTranscript().
-// Never rejects: without the transcript file it is what $.session.messages() has, and a
-// toast says what that lacks.
-async function userMessages($, messages) {
+// A read that fails starts over with nothing kept, `left` more times: a chat that changes its
+// folder as a turn ends has its transcript moved while it is read. Never rejects: without the
+// transcript file it is what $.session.messages() has, and a toast says what that lacks.
+const READ_AGAIN = 1000 // ms before the next try
+async function userMessages($, messages, left = 2) {
   const own = newTranscript()
   let found = { rows: [], hasGap: false }
   try {
     const file = await eachTranscriptPart($, (text) => readInto(own, text))
     own.file = file.replace(/\\/g, '/')
     if (file) found = await withEarlier($, own)
-    else if (messages.length) throw new Error('its transcript file was not found')
+    else if (messages.length) {
+      left = 0 // in no folder at all: no move takes it from all of them
+      throw new Error('its transcript file was not found')
+    }
   } catch (err) {
+    if (left) {
+      await new Promise((done) => $.clock.after(READ_AGAIN, done))
+      return userMessages($, messages, left - 1)
+    }
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
     found = { rows: messageRows(messages), hasGap: true }
   }

@@ -1355,7 +1355,8 @@ async function handOffAmong(id, transcripts, opts = {}) {
   const { log } = await s.run('handoff', 'keep')
   for (const path of Object.keys(transcripts)) files.delete(path), mtimes.delete(path)
   const saved = files.get(handoffs().find((k) => k.includes(id.slice(0, 8)))) || ''
-  assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
+  // Its own transcript, unreadable, is tried again
+  if (opts.readFail !== true) assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
   return { s, saved, words: wordsIn(saved).words, toasts: log.filter((l) => l.startsWith('toast:')), read: [...new Set(s.reads.map((r) => r.path))] }
 }
 const GAP = /^Copied by Cache Keeper [^\n]* quote Claude\. Messages of the user's may be missing here: a transcript that holds them could not be found or read\. [^\n]*ask the user\.$/m
@@ -4146,6 +4147,54 @@ await check('a transcript file found nowhere: a toast says that messages may be 
   assert.equal(r.log.filter((l) => /^toast:Could not read all your messages for the handoff: .*may be missing from it\.$/.test(l)).length, 1, r.log.join(' | '))
   r = await (await boot('/w/new2', 'mv000004-0', { messages: [] })).run('handoff', 'keep')
   assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
+})
+
+// The transcript of a chat with something in it that $.session.messages() has not: a message
+// sent while Claude worked and a reason for refusing. More than one read long
+const LONG = () => {
+  const pad = () => row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] } })
+  return [typed('FIRST typed'), pad(), queued('SECOND while you worked'), pad(), refused('THIRD, a reason')].join('\n') + '\n'
+}
+const heardOnce = (saved) => ['FIRST typed', 'SECOND while you worked', 'THIRD, a reason'].map((w) => saved.split(w).length - 1)
+
+await check('a transcript that moves to another folder while it is read is read again there: every message once, no word of missing ones', async () => {
+  for (const [id, failsAt] of [['mv000005-0', [2]], ['mv000006-0', [1, 3]]]) {
+    const [old, moved] = [`/home/.claude/projects/-w-before/${id}.jsonl`, `/home/.claude/projects/-w-after/${id}.jsonl`]
+    files.set(old, LONG())
+    let n = 0
+    const onRead = (p) => {
+      if (!failsAt.includes(++n)) return
+      // The first time the file is gone from under the read, then its new place cannot be read either
+      if (p === moved) throw new Error('EBUSY')
+      files.set(moved, files.get(old))
+      files.delete(old)
+    }
+    const s = await boot('/w/before', id, { transcript: old, onRead, messages: [MESSAGES[1], { role: 'user', text: 'FIRST typed', toolUses: [] }] })
+    const r = await s.run('handoff', 'keep')
+    const saved = files.get(handoffs().at(-1))
+    files.delete(moved)
+    assert.ok(handoffs().at(-1).includes(id.slice(0, 8)))
+    assert.deepEqual(heardOnce(saved), [1, 1, 1], id)
+    assert.ok(!saved.includes('may be missing here'))
+    assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
+  }
+})
+
+await check('a transcript that stays unreadable is tried three times, a second apart, then what is missing is said once', async () => {
+  const file = '/home/.claude/projects/-w-new4/mv000007-0.jsonl'
+  files.set(file, LONG())
+  const timers = []
+  const s = await boot('/w/new4', 'mv000007-0', { transcript: file, readFail: true, timers })
+  timers.length = 0
+  await s.run('handoff', 'keep')
+  for (const reads of [1, 2, 3]) {
+    await timers.shift()() // the pipeline's own start, then each wait
+    await settle()
+    assert.equal(s.reads.length, reads)
+  }
+  files.delete(file)
+  assert.equal(s.log.filter((l) => l.startsWith('toast:Could not read all your messages')).length, 1)
+  assert.match(files.get(handoffs().at(-1)), /may be missing here/)
 })
 
 // ======================= keep warm across a reload =======================
