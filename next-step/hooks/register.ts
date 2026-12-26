@@ -111,7 +111,8 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   const facts: Facts = { branch, base, head, merged, skipped, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
   const state = { facts, checks, subject, isWorkedOn }
   if (!base) return state
-  facts.ahead = Number(await git($, repo, ['rev-list', '--count', `${base}..${head}`, '--']))
+  const commits = (await git($, repo, ['rev-list', '--topo-order', '--parents', `${base}..${head}`, '--'])).split(/\r?\n/).filter(Boolean).map(l => l.split(' '))
+  facts.ahead = commits.length
   if (due(facts, checks) === 'none') return state
   const range = `${base}...${head}`
   const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
@@ -126,14 +127,20 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
     owns.set(commit, own)
     return own
   }
+  /** The commits of the base that one of the branch goes back to: as long as they are the same, only the branch changed anything. */
+  const rootsOf = (commit: string) => {
+    const found = new Set([commit])
+    for (const [c = '', ...parents] of commits) if (found.has(c)) for (const p of parents) found.add(p)
+    for (const [c = ''] of commits) found.delete(c)
+    return [...found].sort().join()
+  }
   const since = async (seen: string, to = head) => {
     const all = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, to, '--'])).filter(
       f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)),
     )
-    if (!all.length) return { changed: [], changedLines: 0 }
     // After a merge of the base or a rebase its lines are in there too
-    const [then, now] = await Promise.all([ownAt(seen), ownAt(to)])
-    const own = all.filter(f => !isOnlyBase(then.get(f.path), now.get(f.path)))
+    const [then, now] = !all.length || rootsOf(seen) === rootsOf(to) ? [] : await Promise.all([ownAt(seen), ownAt(to)])
+    const own = all.filter(f => !isOnlyBase(then?.get(f.path), now?.get(f.path)))
     return { changed: own.map(f => f.path), changedLines: linesOf(own, generated) }
   }
   const last = lastReview(checks)?.commit
@@ -252,13 +259,14 @@ type Pr = { number: number; headRefName: string; headRefOid: string; state: stri
 const viewPr = async ($: EngineInterface, target: string | undefined, repo: string | undefined, cwd: string | undefined): Promise<Pr> =>
   JSON.parse(await run($, ['gh', 'pr', 'view', ...(target ? [target] : []), ...(repo ? ['--repo', repo] : []), '--json', 'number,headRefName,headRefOid,state'], cwd))
 
-type Merging = { pr: Pr; repo?: string; cwd?: string; owner: Branch }
+type Merging = { pr: Pr; /** What to ask gh for afterwards: a number says little in another repository's folder */ target: string; repo?: string; cwd?: string; owner: Branch }
 
 /** The PR a merge command is about, when its branch has a record here. */
 const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise<Merging | undefined> => {
   const place = merge.dirs && (await placeOf($, cwd, merge.dirs))
   // A link says of itself which repository it is about
-  if (!place && !merge.repo && !/^https?:/.test(merge.target ?? '')) return undefined
+  const link = /^https?:/.test(merge.target ?? '') ? merge.target : undefined
+  if (!place && !merge.repo && !link) return undefined
   const pr = await viewPr($, merge.target, merge.repo, place?.top)
   const branch = pr.headRefName
   // The records of every chat: the one that merges may never have worked there. Only those of this branch, as there are many
@@ -267,7 +275,7 @@ const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise
     const owner = { repo, branch }
     // The commit tells two repositories with a branch of the same name apart
     const isHere = await git($, repo, ['cat-file', '-e', `${pr.headRefOid}^{commit}`]).then(() => true, () => false)
-    if (isHere) return { pr, repo: merge.repo, cwd: place?.top, owner }
+    if (isHere) return { pr, target: link ?? String(pr.number), repo: merge.repo, cwd: place?.top, owner }
   }
   return undefined
 }
@@ -437,8 +445,8 @@ export const register: Register = on => {
     folders.clear() // a commit may follow a `git switch -c` in the same command
     const notes: string[] = []
     await attempt($, async () => {
-      for (const { pr, repo, cwd: at, owner } of merging) {
-        if ((await viewPr($, String(pr.number), repo, at)).state !== 'MERGED') continue
+      for (const { pr, target, repo, cwd: at, owner } of merging) {
+        if ((await viewPr($, target, repo, at)).state !== 'MERGED') continue
         await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
         if (await isNews($, `merged ${keyOf(owner)} ${pr.headRefOid}`)) notes.push(`next-step: PR #${pr.number} is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.`)
       }
@@ -488,8 +496,6 @@ export const register: Register = on => {
         const { kind, model, commit, begun } = checker
         const done = await $.clock.now()
         const check: Check = { kind, agent: e.agentId, model, commit: wrote ?? commit, verdict: kind === 'review' ? verdictOf(e.text) : undefined, begun, done }
-        // What it says after this it says in the knowledge of this
-        checker.begun = done
         await keep($, keyOf(checker.owner), held => void held.checks.push(check))
       }
       const owner = checker?.owner ?? watched.get(worked.get(e.agentId) ?? '')

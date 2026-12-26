@@ -62,7 +62,9 @@ const counted = (f: Facts, checks: readonly Check[]) =>
 
 /** Whether a check began after another one had reported; two at the same time know nothing of each other. */
 const isAfter = (c: Check, other: Check) => (c.begun ?? Infinity) >= (other.done ?? 0)
-const lifts = (c: Check, refusal: Check) => c.verdict === 'READY' && isAfter(c, refusal)
+/** By the same agent or session; a skill, and an agent that may not be asked again, has neither. */
+const isSame = (c: Check, other: Check) => (c.agent ?? c.session) !== undefined && c.agent === other.agent && c.session === other.session
+const lifts = (c: Check, refusal: Check) => c.verdict === 'READY' && (isSame(c, refusal) || isAfter(c, refusal))
 
 /** The review a re-review goes on from: a NOT READY that no later review lifted, else the last one. */
 export const openReview = (f: Facts, checks: readonly Check[]): Check | undefined => {
@@ -111,11 +113,11 @@ const isReviewed = (f: Facts, checks: readonly Check[]) => counted(f, checks).so
 export const due = (f: Facts, checks: readonly Check[]): Step => {
   if (!f.base || f.base === `origin/${f.branch}` || !f.ahead || f.merged === f.head) return 'none'
   if (f.skipped === f.head) return 'ship'
-  const open = isReviewed(f, checks) ? openReview(f, checks) : undefined
+  const open = openReview(f, checks)
   const isRefused = open?.verdict === 'NOT READY'
   if (isRefused && open.commit === f.head) return 'fix'
   if (needsSimplify(f, checks)) return 'simplify'
-  if (!open) return 'review'
+  if (!isReviewed(f, checks)) return 'review'
   if (isRefused) return 'rereview'
   // Small fixes after a review need no other one
   return f.changedLines > SMALL || f.changed.some(p => f.sensitive.includes(p)) ? 'rereview' : 'ship'
@@ -223,12 +225,16 @@ export const reminder = (f: Facts, checks: readonly Check[]): string => `next-st
 export const lockText = (f: Facts, checks: readonly Check[], pr: number): string => {
   const isPass = due(f, checks) === 'simplify'
   const open = openReview(f, checks)
-  const lost = `was not recorded: the mod was reloaded meanwhile, it ran in a workflow or another tool, ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name the branch.`
+  const last = lastReview(checks)
+  const name = isPass ? 'simplify' : 'review'
+  const lost = `was not recorded: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name the branch.`
   const asked = `with ${f.branch} in the message`
   const record =
     !isPass && open?.verdict === 'NOT READY'
-      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it.`
-      : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(isPass ? 'simplify' : 'review')}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
+      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why.`
+      : due(f, checks) === 'review' && last && !toAsk(f, last)
+        ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review')}) that ends with READY or NOT READY.`
+        : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
   return (
     `PR #${pr} was not merged. The merge is denied until that is done.\n` +
     `${record}\n` +

@@ -17,6 +17,8 @@ type Repo = {
   isDirty?: boolean
   base?: string
   ahead?: number
+  /** What the base lacks, as `<commit> <parents>`; commits that no test knows when left out */
+  history?: string[]
   /** The repository it is a worktree of; its own when left out */
   git?: string
   /** The branch exists, but in no checkout */
@@ -115,7 +117,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     }
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
     if (args[0] === 'log') return answer(`${r.head}\n${r.subject}\n`)
-    if (args[0] === 'rev-list') return answer(`${r.ahead}\n`)
+    if (args[0] === 'rev-list') return answer((r.history ?? Array.from({ length: r.ahead ?? 0 }, (_, i) => `x${i} b0`)).map(l => `${l}\n`).join(''))
     if (args[0] === 'cat-file') return answer('', said.includes(r.head) ? 0 : 1)
     if (args[0] === 'status') return answer(r.isDirty ? ' M src/a.ts\n' : '')
     const between = args[args.length - 3] ?? ''
@@ -763,6 +765,25 @@ test('a merge from a folder and a chat that never touched the repository is held
   expect((await sh($, 'gh pr merge 5 --repo o/b')).deny).toBeUndefined()
 })
 
+test('after a merge by its link the link is asked again: the number alone is another pull request here', async ($, on) => {
+  const w = world(on, app(), { ...APP_OURS })
+  const link = 'https://example.com/o/b/pull/5'
+  w.prs['5'] = { number: 5, headRefName: 'feat/other', headRefOid: 'z9', state: 'MERGED' }
+  w.prs[link] = w.pr
+  await start($)
+  await report($, await spawn($, 'Review feat/x', { prompt: 'feat/x' }), 'READY')
+  expect((await sh($, `gh pr merge ${link} --merge`)).context, 'only queued').toBeUndefined()
+  w.shell = () => void (w.pr.state = 'MERGED')
+  expect((await sh($, `gh pr merge ${link} --merge`)).context?.[0]).toContain('PR #5 is merged')
+})
+
+test('a record of feat/x is none of x', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ branch: 'x', git: APP }) }, ours(`${APP}\nfeat/x`))
+  w.pr.headRefName = 'x'
+  await start($)
+  expect((await sh($, 'gh pr merge 5 --repo o/b')).deny).toBeUndefined()
+})
+
 test('of two merges in one command the second is judged and recorded too', async ($, on) => {
   const w = world(on, app(), APP_OURS)
   await start($)
@@ -772,7 +793,9 @@ test('of two merges in one command the second is judged and recorded too', async
   expect((await sh($, both)).deny).toMatch(/feat\/y [\s\S]*PR #6 was not merged/)
   await report($, await spawn($, 'Review feat/y', { prompt: 'feat/y' }), 'READY')
   w.shell = () => void (w.pr.state = y.state = 'MERGED')
+  w.calls.length = 0
   expect((await sh($, both)).context?.length).toBe(2)
+  expect(w.calls.filter(c => c.startsWith('gh pr view 6 ')).length, 'asked by its number before and after').toBe(2)
 })
 
 test('what is let through after more commits is the commit there now, and the answer names it', async ($, on) => {
@@ -880,12 +903,13 @@ test('two reviewers at the same time: the READY of one does not lift what the ot
   await w.clock.advance(60_000)
   expect(await report($, second, 'READY')).toContain('a review said NOT READY, and a READY that began before that does not lift it')
   expect((await sh($, MERGE)).deny).toContain(`SendMessage to ${first}`)
-  expect(await report($, second, 'READY'), 'its next word was said after that').toContain(DONE)
+  await report($, second, 'READY')
+  expect((await sh($, MERGE)).deny, 'its next word, though nobody asked it').toContain(`SendMessage to ${first}`)
+  expect(await report($, first, 'READY'), 'the one that refused may say so itself').toContain(DONE)
   await report($, first, 'NOT READY')
-  await spawn($, 'Look again', { resume: { agentId: first } })
+  await spawn($, 'Look again', { resume: { agentId: second } })
   await w.clock.advance(60_000)
-  await report($, first, 'READY')
-  expect((await sh($, MERGE)).deny, 'the same reviewer, asked again').toBeUndefined()
+  expect(await report($, second, 'READY'), 'the other one, asked again').toContain(DONE)
 })
 
 test('a reviewing session that was asked before a refusal was reported does not lift it', async ($, on) => {
@@ -957,6 +981,25 @@ for (const [why, patches, isDenied] of [
     const { deny } = await sh($, MERGE)
     expect(!!deny).toBe(isDenied)
     expect(w.calls.filter(c => c.includes('--full-index')).length, 'once for each commit').toBe(2)
+  })
+}
+
+for (const [why, history, full] of [
+  ['the base was not merged since', ['c2 c1', 'c1 b0'], 0],
+  ['the base was merged', ['c2 c1 b1', 'c1 b0'], 2],
+  ['the base came in with a branch listed after the reviewed commit', ['c2 c1 d1', 'c1 b0', 'd1 b1'], 2],
+  ['the reviewed commit is no longer on the branch', ['c2 b0'], 2],
+] as const) {
+  test(`the branch's own diffs are read only when they can matter: ${why}`, async ($, on) => {
+    const w = world(on)
+    const r = w.repos['/w/x'] as Repo
+    await start($)
+    await edit($)
+    await report($, await spawn($, 'Review feat/x'), 'READY')
+    Object.assign(r, { commits: { c1: {} }, head: (w.pr.headRefOid = 'c2'), history, since: { c1: [['src/a.ts', 51]] } })
+    w.calls.length = 0
+    expect((await sh($, MERGE)).deny).toContain('changed since the last review: files "src/a.ts"')
+    expect(w.calls.filter(c => c.includes('--full-index')).length).toBe(full)
   })
 }
 

@@ -68,25 +68,37 @@ test('which changes since a pass are fixes: from a NOT READY to the next verdict
 
 /** A look from one time to another. */
 const seen = (commit: string, verdict: Check['verdict'], begun: number, done: number) => review({ commit, verdict, begun, done })
+/** The same by another reviewer. */
+const another = (...look: Parameters<typeof seen>) => ({ ...seen(...look), agent: 'r2' })
 
 test('looks at the same time: what overlaps with a refusal ends no fix, what began during a pass begins where that ended', () => {
   const pass = { ...simplify, commit: 'p1', begun: 10, done: 20 }
   const fixing = { from: 'p1', work: [{ from: 'p1', to: 'c1' }], fixes: [{ from: 'c1', to: undefined }] }
-  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), seen('c1', 'READY', 31, 41)])).toEqual(fixing)
+  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), another('c1', 'READY', 31, 41)])).toEqual(fixing)
   expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), seen('c2', 'READY', 40, 50)])?.fixes, 'one after it does').toEqual([{ from: 'c1', to: 'c2' }])
   expect(passRanges([pass, seen('c0', 'NOT READY', 19, 40)])).toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
-  expect(passRanges([seen('c0', 'NOT READY', 1, 5), seen('c0', 'READY', 2, 6), pass])?.fixes, 'before the pass too').toEqual([{ from: 'p1', to: undefined }])
-  expect(passRanges([seen('c0', 'NOT READY', 1, 5), pass, seen('c0', 'READY', 2, 21)])?.fixes).toEqual([{ from: 'p1', to: undefined }])
+  expect(passRanges([seen('c0', 'NOT READY', 1, 5), another('c0', 'READY', 2, 6), pass])?.fixes, 'before the pass too').toEqual([{ from: 'p1', to: undefined }])
+  expect(passRanges([seen('c0', 'NOT READY', 1, 5), pass, another('c0', 'READY', 2, 21)])?.fixes).toEqual([{ from: 'p1', to: undefined }])
+})
+
+test('the one that refused lifts its own refusal whenever it began; two that nobody can name are not the same one', () => {
+  const bad = seen('c1', 'NOT READY', 1, 10)
+  const good = seen('h2', 'READY', 1, 20)
+  expect(due(facts(), [bad, good])).toBe('ship')
+  expect(due(facts(), [{ ...bad, agent: undefined, session: 's1' }, { ...good, agent: undefined, session: 's1' }])).toBe('ship')
+  for (const other of [{ agent: 'r2' }, { agent: undefined }, { agent: undefined, session: 's1' }]) expect(due(facts(), [bad, { ...good, ...other }])).toBe('rereview')
+  expect(due(facts(), [{ ...bad, agent: undefined }, { ...good, agent: undefined }])).toBe('rereview')
+  expect(due(facts(), [{ ...bad, agent: undefined, session: 's1' }, { ...good, agent: undefined, session: 's2' }])).toBe('rereview')
 })
 
 test('a READY lifts a refusal only when it began after that was reported', () => {
   const bad = seen('c1', 'NOT READY', 1, 10)
-  expect(due(facts({ head: 'c1' }), [bad, seen('c1', 'READY', 2, 11)])).toBe('fix')
-  expect(stepText(facts({ head: 'c1' }), [bad, seen('c1', 'READY', 2, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: fix')
-  expect(stepText(facts(), [bad, seen('h2', 'READY', 9, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: the same reviewer')
+  expect(due(facts({ head: 'c1' }), [bad, another('c1', 'READY', 2, 11)])).toBe('fix')
+  expect(stepText(facts({ head: 'c1' }), [bad, another('c1', 'READY', 2, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: fix')
+  expect(stepText(facts(), [bad, another('h2', 'READY', 9, 11)])).toContain('a review said NOT READY, and a READY that began before that does not lift it. Next: the same reviewer')
   expect(due(facts(), [bad, seen('h2', 'READY', 10, 20)])).toBe('ship')
   expect(due(facts({ head: 'c1' }), [seen('c1', 'READY', 2, 9), bad]), 'the refusal came last').toBe('fix')
-  expect(due(facts(), [bad, seen('h2', 'NOT READY', 10, 20), seen('h2', 'READY', 15, 25)]), 'a later refusal').toBe('fix')
+  expect(due(facts(), [bad, seen('h2', 'NOT READY', 10, 20), another('h2', 'READY', 15, 25)]), 'a later refusal').toBe('fix')
   expect(due(facts(), [bad, seen('c1', 'READY', 2, 11), seen('h2', 'READY', 12, 20)]), 'the look after the fix').toBe('ship')
   for (const old of [review({ commit: 'c1', verdict: 'NOT READY' }), bad]) expect(due(facts(), [old, review()]), 'no times, as in records of 0.2.1').toBe('ship')
   expect(due(facts(), [review({ commit: 'c1', verdict: 'NOT READY' }), seen('h2', 'READY', 1, 2)])).toBe('ship')
@@ -102,7 +114,8 @@ test('what a review refused is fixed first; whatever waits over 400 lines makes 
   expect(step(passed(201), [simplify]), 'the first review waits behind the pass').toEqual(['simplify', true, false])
   expect(step(passed(201, { changedLines: 401, changed: ['a.ts'] }), [simplify, review({ commit: 'h1' })]), 'a re-review does').toEqual(['simplify', true, false])
   expect(step(passed(201, { changedLines: 400, changed: ['a.ts'] }), [simplify, review({ commit: 'h1' })])).toEqual(['simplify', false, true])
-  expect(due(passed(201), [simplify, { ...sonnet, verdict: 'NOT READY' }]), 'refused by one too weak to approve').toBe('simplify')
+  expect(due(passed(201), [simplify, { ...sonnet, verdict: 'NOT READY' }]), 'refused by one too weak to approve').toBe('fix')
+  expect(due(facts(), [{ ...sonnet, verdict: 'NOT READY', commit: 'h1' }]), 'its finding is fixed: now one that may approve').toBe('review')
   expect(isPressing(facts({ lines: 401, skipped: 'h2' }), [])).toBe(false)
   expect(stepText(passed(201), [simplify]), 'the whole branch, as only the review presses').toContain('Before you go on: one agent on Sonnet simplifies all the changed code of feat/x (')
 })
@@ -137,7 +150,7 @@ test('reviews by pieces: a first one or a re-review over 400 lines is due before
 
 /** Every mix of sizes, files and checks. */
 const states = function* (): Generator<[Facts, Check[]]> {
-  const looks = [[], [review()], [review({ verdict: 'NOT READY' })], [review({ commit: 'c1', verdict: 'NOT READY' })], [review({ verdict: undefined })], [sonnet], ...[1, 5].flatMap(begun => ['c1', 'h2'].map(commit => [seen(commit, 'NOT READY', 1, 5), seen('h2', 'READY', begun, 9)]))]
+  const looks = [[], [review()], [review({ verdict: 'NOT READY' })], [review({ commit: 'c1', verdict: 'NOT READY' })], [review({ verdict: undefined })], [sonnet], ...[1, 5].flatMap(begun => ['c1', 'h2'].map(commit => [seen(commit, 'NOT READY', 1, 5), another('h2', 'READY', begun, 9)]))]
   for (const lines of [0, 50, 51, 400, 401])
     for (const pass of [undefined, 0, 200, 201, 401])
       for (const changedLines of [0, 50, 51, 401])
@@ -201,9 +214,10 @@ test('doing what is asked ends in a merge, also when a pass rewrites 500 lines a
 
 test('a denied merge: what is missing, what records a check that ran, and who lets it through', () => {
   const text = lockText(facts(), [], 5)
-  for (const part of ['PR #5 was not merged', 'denied until that is done', 'it was not recorded', 'reloaded', 'workflow or another tool', 'no clear verdict', 'it committed on the branch itself', 'Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool or committed on the branch', 'So is a new agent ("review" first in its description or name, the branch in its prompt', 'Only the person', '`/next-step skip feat/x`', 'Never ask for that only to save time']) expect(text).toContain(part)
+  for (const part of ['PR #5 was not merged', 'denied until that is done', 'it was not recorded', 'reloaded', 'workflow or another tool', 'no clear verdict', 'it committed on the branch itself', 'its description and name did not say "review"', 'Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool, was not called "review" or committed on the branch', 'So is a new agent ("review" first in its description or name, the branch in its prompt', 'Only the person', '`/next-step skip feat/x`', 'Never ask for that only to save time']) expect(text).toContain(part)
   const pass = lockText(facts({ lines: 401 }), [], 5)
   expect(pass).toContain('"simplify" first in its description')
+  expect(pass).toContain('its description and name did not say "simplify"')
   for (const part of ['READY', 'committed on']) expect(pass).not.toContain(part)
 })
 
@@ -212,13 +226,24 @@ test('a denied merge under a refusal: the fix first, and no new agent as a way r
   for (const f of [facts(), facts({ head: 'c1' })]) {
     const text = lockText(f, [bad], 5)
     expect(text).toContain('Ask the same reviewer (SendMessage to r1) again once it is fixed, with feat/x in the message')
-    expect(text).toContain('Another opinion without the fix is no way round it.')
+    expect(text).toContain('Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why.')
     expect(text).not.toContain('new agent')
   }
   const nobody = lockText(facts(), [{ ...bad, agent: undefined }], 5)
   expect(nobody, 'one that cannot be asked').toContain('Have a reviewer on Opus ("review" first in its description or name, the branch in its prompt) look at the fix: that is recorded')
   expect(nobody).not.toContain('the same reviewer')
-  expect(lockText(passed(401), [simplify, bad], 5), 'a pass is missing').toContain('Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool. So')
+  expect(lockText(passed(401), [simplify, bad], 5), 'a pass is missing').toContain('Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool or was not called "simplify". So')
+})
+
+test('a denied merge after a review that does not count: only a new one that does is named', () => {
+  const login = facts({ lines: 5, sensitive: ['src/login.ts'] })
+  for (const [f, last] of [[facts(), sonnet], [login, sonnet], [login, review({ agent: undefined, verdict: undefined })]] as const) {
+    const text = lockText(f, [last], 5)
+    expect(text).toContain('The review that ran does not count here. A new one does, by an agent on Opus ("review" first in its description or name, the branch in its prompt) that ends with READY or NOT READY.\nOnly the person')
+    for (const part of ['the same agent', 'not recorded']) expect(text).not.toContain(part)
+  }
+  expect(lockText(login, [review({ verdict: undefined })], 5), 'one that gave no verdict can still give it').toContain('Ask the same agent again')
+  expect(lockText(facts({ lines: 401 }), [sonnet], 5), 'a pass is due first').toContain('"simplify" first')
 })
 
 test('doing what the texts say lifts a refusal, also that of a reviewer too weak to approve', () => {
@@ -325,7 +350,8 @@ test('a weak review may object but never approve', () => {
   expect(due(facts(), [bad, weak])).toBe('rereview')
   expect(due(facts({ head: 'c1' }), [bad, { ...weak, commit: 'c1' }])).toBe('fix')
   expect(due(facts(), [good, { ...weak, verdict: 'NOT READY' }]), 'it may object').toBe('fix')
-  expect(due(facts(), [{ ...weak, verdict: 'NOT READY' }]), 'nor stand for the strong review that is needed').toBe('review')
+  expect(due(facts(), [{ ...weak, verdict: 'NOT READY' }]), 'also as the only one').toBe('fix')
+  expect(due(facts(), [{ ...weak, verdict: 'NOT READY', commit: 'c1' }]), 'nor stand for the strong review that is needed').toBe('review')
   expect(due(facts({ lines: 50 }), [bad, weak]), 'strong enough for a small change').toBe('ship')
 })
 

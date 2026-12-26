@@ -49,12 +49,13 @@ Only you can do this. The command counts when typed in a terminal, in the deskto
 
 - the mod was reloaded or Claude Code restarted while it ran,
 - it ran as an agent of a workflow, a teammate or a remote agent, or in another tool,
+- neither its description nor its name said that it is a review (or a simplify pass),
 - its prompt named no branch, only a file or a pull request's number, or several branches,
 - the review ended without a clear verdict, or with a READY that has a condition behind it, while a NOT READY stands or sensitive files need a verdict,
 - a skill did the review of a branch with sensitive files, or of one that was refused before,
 - it committed on the branch itself, which no reviewer may.
 
-The same agent, asked again with the branch in the message, is recorded, unless it ran in a workflow or another tool or committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so.
+The same agent, asked again with the branch in the message, is recorded, unless it ran in a workflow or another tool, was not called a review or committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so. After a review that was recorded but is not enough, as one by Sonnet on more than 50 lines, only a new one that is counts, and the denial names no other way. A finding that is wrong needs no fix: tell the reviewer that the denial names why, and its READY lifts the refusal.
 
 ## Models of subagents
 
@@ -66,7 +67,7 @@ When Claude names no model all the same, a `general-purpose` or `claude` agent g
 
 An agent whose description, name or type says simplify, review or audit (or `kontrola`, `revize`), unless the description starts with a builder's verb ("Fix review findings", "Add review page"), and the skills `simplify`, `code-review` and `security-review`, run by Claude or typed. The simplify skill's own helpers ("Reuse review", "Efficiency review", "Altitude review") count as simplify. A review by an agent that itself committed on the branch does not count.
 
-**Verdict:** the last line that starts with `Verdict:` (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too) says READY as its first word, or NOT READY ("not quite ready", "isn't ready"); anything else there is no verdict. Without such a line the last READY or NOT READY in capitals counts. A READY with a condition in the same sentence ("once that is fixed") is none. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with no verdict counts as done, but not on a branch with sensitive files, and it lifts no NOT READY. Neither does a READY that began before the NOT READY was reported, as when two reviewers work at the same time.
+**Verdict:** the last line that starts with `Verdict:` (`Final verdict:`, `Review-Verdict:` and `Verdikt:` too) says READY as its first word, or NOT READY ("not quite ready", "isn't ready"); anything else there is no verdict. Without such a line the last READY or NOT READY in capitals counts. A READY with a condition in the same sentence ("once that is fixed") is none. A label of an older round (`Previous verdict:`, `Last round's verdict:`) does not count. A review with no verdict counts as done, but not on a branch with sensitive files, and it lifts no NOT READY. Neither does a READY that began before the NOT READY was reported, as when two reviewers work at the same time, unless it comes from the reviewer that refused.
 
 **Branch:** the branch the prompt names, in any repository the mod knows (this chat's folder, the branches it worked on, the records it keeps); else the one whose checkout folder the prompt names; else the one checked out where the agent starts. A prompt that names several, one that is only on the remote, the base branch's folder, or only a pull request's number (`Review PR 12`) is about none, and the check is not recorded. A skill's arguments are read the same way; without a branch in them, a subagent's skill is about the checkout it worked in last, and `simplify` in the main conversation may be about the only branch this chat works on.
 
