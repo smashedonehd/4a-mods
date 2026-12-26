@@ -64,3 +64,17 @@ test('commits, with the folder they are made in', () => {
   }
   for (const c of ['git log --grep commit', 'git status', 'echo "git commit"', 'git commit-tree x', 'npm run commit']) expect(dirs(c), c).toEqual([])
 })
+
+test('a folder in a variable that the same command sets to a plain value', () => {
+  const dirs = (c: string, isPowerShell = false) => findWork(c, isPowerShell).commits
+  for (const c of ['W=/d/app; git -C $W commit -m x', 'W="/d/app"\ncd "$W" && git commit -m x', "set -e; export W='/d/app'; git -C \"${W}\" commit", 'R=/d; W=$R/app; (cd "$W" && git commit)']) {
+    expect(dirs(c), c).toEqual([['/d/app']])
+  }
+  expect(dirs("$w = 'D:\\my app'\ngit -C $w commit -m x", true)).toEqual([['D:\\my app']])
+  expect(dirs('$out = git commit -m x', true), 'what a commit prints is no value').toEqual([[]])
+  expect(dirs('W=/d/app; cd "$W/api" && git commit')).toEqual([['/d/app/api']])
+  for (const c of ['W=$(pwd); git -C $W commit', 'W=~/app; git -C $W commit', 'W=/d/app; W=$OTHER; git -C $W commit', 'for W in a b; do git -C $W commit; done', "echo 'x W=/d/app'; git -C $W commit"]) {
+    expect(dirs(c), `${c}: still a folder nobody can tell`).toEqual([undefined])
+  }
+  expect(bash('N=5; gh pr merge $N').merges[0]?.target).toBe('5')
+})
