@@ -4556,14 +4556,15 @@ await check('a short turn that passed while the handoff was written holds it up 
 
 await check('a turn\'s end heard as the new module loads leaves the handoff that is due its choice', async () => {
   store.set('settings', { ...OFF, autoHandoff: true })
-  for (const [id, args, clears] of [['rl000054-0', 'keep', 0], ['rl000055-0', '', 1]]) {
+  // Busy: a background agent works on
+  for (const [id, args, clears, status] of [['rl000054-0', 'keep', 0, 'idle'], ['rl000055-0', '', 1, 'idle'], ['rl000056-0', '', 1, 'busy']]) {
     let isHeard = false
     const onList = async (fire) => {
       if (isHeard) return
       isHeard = true
       await fire('turn.complete', { reason: 'answer', turnId: 'busy' })
     }
-    const r = await reloaded(id, (s) => s.fire('tool.call', { ...SKILL, args }), AT_LIMIT, { status: 'idle', onList })
+    const r = await reloaded(id, (s) => s.fire('tool.call', { ...SKILL, args }), AT_LIMIT, { status, onList })
     await flush(r.timers)
     assert.deepEqual([isHeard, r.files(), r.clears()], [true, 1, clears], id)
   }

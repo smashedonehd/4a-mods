@@ -2449,9 +2449,6 @@ export function register(on, options) {
     S.id = await $.session.id()
     // Read before a turn's start or end during this hook writes a new one
     const was = await $.store.get('hb:' + S.id).catch(() => null)
-    // A turn that runs as this module loads: the old one heard its start. Its end may be heard
-    // here during this hook
-    if ((due ? due.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!due)) && !S.lastTurnEnd) S.working = true
     S.cwd = await $.session.cwd()
     windows = /^[A-Za-z]:/.test(home) || /^[A-Za-z]:/.test(S.cwd)
     S.label = basename(S.cwd)
@@ -2464,6 +2461,9 @@ export function register(on, options) {
       if (!(await healStore($, err))) throw err
       await loadSettings($)
     }
+    // A turn that runs as this module loads: the old one heard its start. Its end may have come
+    // here during this hook
+    if ((due ? due.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!due)) && !S.lastTurnEnd) S.working = true
     await takeDue($, due)
     await loadHeld($)
     await readRecording($)
