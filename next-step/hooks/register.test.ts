@@ -912,8 +912,8 @@ test('a reviewer that has committed on the branch is not named as the one to ask
   await commit($, w, 'c2', { over: { agentId: id } })
   w.pr.headRefOid = 'c2'
   const { deny } = await sh($, MERGE)
-  expect(deny).toContain('Next: a reviewer ("review" first')
-  expect(deny).toContain('Have a reviewer (')
+  expect(deny).toContain('Next: a reviewer on Opus ("review" first')
+  expect(deny).toContain('Have a reviewer on Opus (')
   expect(deny).not.toContain(id)
 })
 

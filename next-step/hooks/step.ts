@@ -149,6 +149,10 @@ const listed = (paths: readonly string[]) =>
 const size = (f: Facts) =>
   `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} against ${f.base}`
 
+const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
+/** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
+const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
+
 // How a new agent is known as a check of this branch (checks.ts)
 const known = (kind: Check['kind']) => `"${kind}" first in its description or name, the branch in its prompt`
 
@@ -168,14 +172,14 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     }
     case 'review':
       return (
-        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${needsOpus(f) ? 'Opus' : 'Sonnet'} reviews ${f.branch} (${known('review')})` +
+        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.branch} (${known('review')})` +
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
     case 'fix':
       return 'fix what the review found, the small findings too, and commit; a re-review follows.'
     case 'rereview':
       return (
-        `${open?.agent ? `the same reviewer (SendMessage to ${open.agent}, or if it cannot be reached a new agent with ${known('review')})` : `a reviewer (${known('review')})`} ` +
+        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review')})` : `a reviewer on ${strongEnough(f)} (${known('review')})`} ` +
         `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with ${VERDICT}.`
       )
     default:
@@ -223,8 +227,8 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const asked = `with ${f.branch} in the message`
   const record =
     !isPass && open?.verdict === 'NOT READY'
-      ? `If you know that the fix was looked at, it ${lost} ${open.agent ? `Ask the same reviewer (SendMessage to ${open.agent}) again once it is fixed, ${asked}` : `Have a reviewer (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it.`
-      : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}${isPass ? '' : ' (not one that committed on the branch)'}: that is recorded, and cheaper than a new agent (${known(isPass ? 'simplify' : 'review')}) that goes over it once more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
+      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it.`
+      : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(isPass ? 'simplify' : 'review')}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
   return (
     `PR #${pr} was not merged. The merge is denied until that is done.\n` +
     `${record}\n` +

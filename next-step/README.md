@@ -54,7 +54,7 @@ Only you can do this. The command counts when typed in a terminal, in the deskto
 - a skill did the review of a branch with sensitive files, or of one that was refused before,
 - it committed on the branch itself, which no reviewer may.
 
-The same agent, asked again with the branch in the message, is recorded, unless it committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so.
+The same agent, asked again with the branch in the message, is recorded, unless it ran in a workflow or another tool or committed on the branch. So is a new one with "review" (or "simplify") first in its description and the branch in its prompt. The denial tells Claude so.
 
 ## Models of subagents
 

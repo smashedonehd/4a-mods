@@ -201,7 +201,7 @@ test('doing what is asked ends in a merge, also when a pass rewrites 500 lines a
 
 test('a denied merge: what is missing, what records a check that ran, and who lets it through', () => {
   const text = lockText(facts(), [], 5)
-  for (const part of ['PR #5 was not merged', 'denied until that is done', 'it was not recorded', 'reloaded', 'workflow or another tool', 'no clear verdict', 'it committed on the branch itself', 'Ask the same agent again, with feat/x in the message (not one that committed on the branch)', 'cheaper than a new agent ("review" first in its description or name, the branch in its prompt', 'Only the person', '`/next-step skip feat/x`', 'Never ask for that only to save time']) expect(text).toContain(part)
+  for (const part of ['PR #5 was not merged', 'denied until that is done', 'it was not recorded', 'reloaded', 'workflow or another tool', 'no clear verdict', 'it committed on the branch itself', 'Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool or committed on the branch', 'So is a new agent ("review" first in its description or name, the branch in its prompt', 'Only the person', '`/next-step skip feat/x`', 'Never ask for that only to save time']) expect(text).toContain(part)
   const pass = lockText(facts({ lines: 401 }), [], 5)
   expect(pass).toContain('"simplify" first in its description')
   for (const part of ['READY', 'committed on']) expect(pass).not.toContain(part)
@@ -216,9 +216,25 @@ test('a denied merge under a refusal: the fix first, and no new agent as a way r
     expect(text).not.toContain('new agent')
   }
   const nobody = lockText(facts(), [{ ...bad, agent: undefined }], 5)
-  expect(nobody, 'one that cannot be asked').toContain('Have a reviewer ("review" first in its description or name, the branch in its prompt) look at the fix: that is recorded')
+  expect(nobody, 'one that cannot be asked').toContain('Have a reviewer on Opus ("review" first in its description or name, the branch in its prompt) look at the fix: that is recorded')
   expect(nobody).not.toContain('the same reviewer')
-  expect(lockText(passed(401), [simplify, bad], 5), 'a pass is missing').toContain('Ask the same agent again, with feat/x in the message: that')
+  expect(lockText(passed(401), [simplify, bad], 5), 'a pass is missing').toContain('Ask the same agent again, with feat/x in the message: that is recorded, unless it ran in a workflow or another tool. So')
+})
+
+test('doing what the texts say lifts a refusal, also that of a reviewer too weak to approve', () => {
+  const weak = (model: string) => review({ agent: 'w1', model, commit: 'c1', verdict: 'NOT READY' })
+  for (const lines of [40, 100])
+    for (const model of ['claude-haiku-4-5', 'claude-sonnet-5', 'claude-opus-5-6'])
+      for (const before of [[], [review({ commit: 'c0' })]]) {
+        const checks = [...before, weak(model)]
+        const f = facts({ lines, changed: ['a.ts'], changedLines: 5 })
+        for (const text of [lockText(f, checks, 5), ...(due(f, checks) === 'rereview' ? [stepText(f, checks)] : [])]) {
+          const isSame = text.includes('SendMessage to w1')
+          if (!isSame) expect(text).toContain(`a reviewer on ${lines > 50 ? 'Opus' : 'Sonnet'} (`)
+          const next = review({ agent: isSame ? 'w1' : 'n1', model: isSame ? model : lines > 50 ? 'claude-opus-5-6' : 'claude-sonnet-5' })
+          expect(due(facts({ lines }), [...checks, next]), `${lines} ${model} ${before.length}: ${text}`).toBe('ship')
+        }
+      }
 })
 
 test('review: Sonnet up to 50 lines and for text, Opus above it and for sensitive files', () => {
@@ -327,7 +343,7 @@ test('rereview: code changed since the last review; no verdict counts as done', 
   expect(due(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toBe('rereview')
   expect(due(facts({ changed: [] }), [old])).toBe('ship')
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain('git diff h1abcdefg..feat/x')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer (')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }]), 'a skill cannot be written to').toContain('Next: a reviewer on Opus (')
 })
 
 test('every new agent is asked for with what makes it known: its description and the branch in its prompt', () => {
@@ -336,7 +352,7 @@ test('every new agent is asked for with what makes it known: its description and
   expect(stepText(facts(), [])).toContain(known('review'))
   const old = review({ commit: 'c1' })
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain(`SendMessage to r1, or if it cannot be reached a new agent with ${known('review')}`)
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }])).toContain(`a reviewer (${known('review')})`)
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }])).toContain(`a reviewer on Opus (${known('review')})`)
 })
 
 test('a step is the same while only the line count moves, and another one when more is asked or missing', () => {
