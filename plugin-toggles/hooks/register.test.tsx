@@ -1660,25 +1660,40 @@ test("the Plugins tab measures a plugin's servers by its manifest name", async (
 
 test('a tab another mod asks for opens at once', { plugins: [{ name: 'asker', register(on: any) {
   on('turn.start', async ($: any, e: any, next: any) => {
-    await $.state.set({ plugin: 'asker', key: 'togglesTab' }, e.text)
+    await $.state.set({ plugin: 'asker', key: 'togglesTab' }, JSON.parse(e.text)).catch(() => {})
     return next(e)
   })
 } }] }, async ($, on) => {
-  const opened: string[] = []
+  const opened: string[] = [], toasts: string[] = []
+  let isPlaced = true, isDenied = false
   on('command.list', () => ({ value: [] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('settings.read', () => ({ value: {} }))
   on('turn.start', (_, e): any => ({ turnId: e.turnId }))
+  on('ui.toast', (_, e): any => { toasts.push(e.text); return { value: undefined } })
   on('ui.open', (_, e): any => {
     opened.push(e.id)
-    return { value: { isPlaced: true } }
+    return { value: isPlaced ? { isPlaced } : { isPlaced, reason: 'under 144 columns' } }
   })
+  on('state.set', { key: 'togglesTab' as any }, (_, e, next): any => (isDenied ? { deny: 'no' } : next(e)))
   const ui = await $.ui.mount(PANE)
-  await $.turn.start({ text: 'skills', turnId: 't1' } as any)
-  await ui.redraw()
-  expect([opened, (await ui.find({ type: 'Button', key: 'tab-skills' }))?.props.variant]).toEqual([['plugin-toggles'], 'primary'])
-  await $.turn.start({ text: 'nowhere', turnId: 't2' } as any)
-  await ui.redraw()
-  expect([opened.length, (await ui.find({ type: 'Button', key: 'tab-skills' }))?.props.variant]).toEqual([1, 'primary'])
+  const ask = async (value: unknown) => {
+    await $.turn.start({ text: JSON.stringify(value), turnId: `t${Math.random()}` } as any)
+    await ui.redraw()
+    const on = []
+    for (const id of ['profiles', 'plugins', 'skills']) if ((await ui.find({ type: 'Button', key: `tab-${id}` }))?.props.variant === 'primary') on.push(id)
+    return [opened.length, on.join()]
+  }
+  expect(await ask('skills')).toEqual([1, 'skills'])
+  expect(await ask({ shape: 'x-1', value: 'profiles' })).toEqual([2, 'profiles'])
+  expect(await ask('nowhere')).toEqual([2, 'profiles'])
+  expect(await ask(null)).toEqual([2, 'profiles'])
+  isDenied = true
+  expect(await ask('plugins')).toEqual([2, 'profiles'])
+  isDenied = false
+  expect(toasts).toEqual([])
+  isPlaced = false
+  expect(await ask('plugins')).toEqual([3, 'plugins'])
+  expect(toasts.length).toBe(1)
   await ui.unmount()
 })

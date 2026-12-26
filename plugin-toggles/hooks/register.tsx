@@ -1309,9 +1309,13 @@ export const register: Register = on => {
   // its own state. /toggles would wait for the end of a running turn.
   on('state.set', { key: 'togglesTab' as 'tab' }, async ($, e: any, next) => {
     const r = await next(e)
-    if (TABS.includes(e.value)) {
-      await update($, tab, () => e.value)
-      await $.ui.open({ id: PANE, title: 'Toggles' })
+    // Written through an atom with a shape, the value lies one level deeper
+    const to = e.value?.value ?? e.value
+    if (r.value?.isSet && TABS.includes(to)) {
+      await update($, tab, () => to)
+      // The engine leaves a pane nobody asked for by hand undrawn in a narrow terminal
+      const opened = await $.ui.open({ id: PANE, title: 'Toggles' })
+      if (!opened.isPlaced) $.ui.toast('No room for the Toggles pane here: /toggles opens it')
     }
     return r
   })
