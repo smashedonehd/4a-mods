@@ -256,7 +256,7 @@ test('a review by an agent: verdict and model decide', async ($, on) => {
   Object.assign(r, { head: 'c2', since: { c1: ['README.md'] } })
   expect(await stop($), 'text only after NOT READY').toContain(`the last verdict is still NOT READY. Next: the same reviewer (SendMessage to ${id}`)
   await spawn($, 'Look again', { resume: { agentId: id } })
-  expect(await report($, id, 'READY'), 'resumed under any description').toContain('every check is done. Next: fix the small findings that are left (over 50 lines')
+  expect(await report($, id, 'READY'), 'resumed under any description').toContain('every check is done. Next: fix the small findings that are left (no new review')
   Object.assign(r, { head: 'c3', since: { c2: ['src/a.ts', 'from-dev.ts'] } })
   expect(await stop($)).toContain('changed since the last review: files "src/a.ts". Next')
   Object.assign(r, { head: 'c4', since: { c2: ['from-dev.ts', 'README.md'] } })

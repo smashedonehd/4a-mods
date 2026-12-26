@@ -185,7 +185,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
         `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with ${VERDICT}.`
       )
     default:
-      return `${f.skipped === f.head ? '' : `fix the small findings that are left (over ${SMALL} lines or in a sensitive file, the same reviewer looks at that once more), then `}push, PR and merge as the person's or the project's rules say.`
+      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}push, PR and merge as the person's or the project's rules say.`
   }
 }
 
