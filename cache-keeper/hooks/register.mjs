@@ -2470,9 +2470,11 @@ export function register(on, options) {
       if (!(await healStore($, err))) throw err
       await loadSettings($)
     }
-    // A turn that runs as this module loads: the old one heard its start. Its end may have come
-    // here during this hook
-    if ((claimed ? claimed.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
+    // A turn that runs as this module loads: the old one heard its start, and told its last
+    // heartbeat or, sooner, the record (not an auto handoff's: no turn's start writes that anew).
+    // Its end may have come here during this hook
+    const inTurn = claimed && claimed.after !== 'auto' ? claimed.inTurn : was && was.state !== 'idle'
+    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
     await takeDue($)
     await loadHeld($)
     await readRecording($)
@@ -2625,8 +2627,7 @@ export function register(on, options) {
     // let go by Keep chat or Open file, one that could not be held, a report):
     // it is not in that handoff, so Clear and continue writes a fresh one first
     if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
-    // An auto handoff due and not begun is off: this turn's end starts it
-    if (handoffInFlight() || autoHandoffDue()) await keepDue($)
+    if (handoffInFlight()) await keepDue($)
     await heartbeat($, true)
     return next(e)
   })
