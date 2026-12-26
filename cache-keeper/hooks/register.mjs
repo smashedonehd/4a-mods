@@ -2526,7 +2526,6 @@ export function register(on, options) {
     const typed = fromUser && !String(e.text || '').trim().startsWith('/')
     if (typed && P.phase === 'working' && countsDown(P.after)) {
       Object.assign(P, { after: 'none', typed: true })
-      await keepDue($)
       $.ui.toast('You wrote during the handoff: it is still written, but this chat will not clear on its own. Clear and continue writes a fresh one first.', { timeoutMs: 8000 })
       offHook($, () => releaseIfFree($))
       $.ui.invalidate('ui.render')

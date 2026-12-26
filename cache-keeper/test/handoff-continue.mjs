@@ -4155,7 +4155,8 @@ await check('a transcript file found nowhere: a toast says that messages may be 
 // sent while Claude worked and a reason for refusing. More than one read long
 const LONG = () => {
   const pad = () => row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] } })
-  return [typed('FIRST typed'), pad(), queued('SECOND while you worked'), pad(), refused('THIRD, a reason')].join('\n') + '\n'
+  // Without a time a row read twice would count twice
+  return [typed('FIRST typed', { timestamp: undefined }), pad(), queued('SECOND while you worked'), pad(), refused('THIRD, a reason')].join('\n') + '\n'
 }
 const heardOnce = (saved) => ['FIRST typed', 'SECOND while you worked', 'THIRD, a reason'].map((w) => saved.split(w).length - 1)
 
@@ -4394,9 +4395,16 @@ await check('a reload brings back no auto handoff over a turn that began, nor on
     await write(s, timers)
     await s.fire('turn.start', { turnId: 't2' })
   }, { fork: g.fork }, { status: 'busy' })
+  assert.ok(!texts(await r.next.render()).includes('Handoff queued'), 'nobody asked for one: that turn is not told to wind down')
   await r.next.end({ turnId: 't2' })
   await flush(r.timers)
   assert.deepEqual([r.next.prompts.length, r.files(), r.clears()], [1, 1, 1])
+  // It began before the first one could start
+  await none('rl000029-0', async (s, timers) => {
+    await s.end({ turnId: 'busy' })
+    await s.fire('turn.start', { turnId: 't2' })
+    await flush(timers)
+  }, {}, { status: 'busy' })
   await none('rl000015-0', async (s) => {
     await s.end({ turnId: 'busy' })
     await s.run('cache', 'handoff auto off')
