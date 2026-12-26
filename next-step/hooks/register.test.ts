@@ -139,7 +139,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (args[0] === 'diff-tree') {
       const pairs = (e.init?.stdin ?? '').split('\n').filter(Boolean).map(l => l.split(' '))
       // The commits come by stdin, so the branch is the one that knows them
-      return answer(args.includes('--numstat') ? pairs.map(([other = '', one = '']) => lines(one, other, all.find(x => x.since[`${one}..${other}`] ?? x.since[one]))).join('') : '')
+      return answer(args.includes('--numstat') ? pairs.map(([other = '', one = '']) => (args.includes('--no-commit-id') ? '' : `${other}\0`) + lines(one, other, all.find(x => x.since[`${one}..${other}`] ?? x.since[one]))).join('') : '')
     }
     const between = args[args.length - 3] ?? ''
     if (r.gone?.includes(between)) return answer('', 128)
@@ -1569,6 +1569,25 @@ test('a branch that was long when it was first seen: silent until a piece of wor
   grow(w, ['c4 c3', 'c3 c2', 'c2 c1'], { c1: [['src/a.ts', 450]] })
   expect((await commit($, w, 'c4')).context, 'told already').toBeUndefined()
   expect(await stop($), 'no turn end is held for it again').toBeUndefined()
+})
+
+test('one commit of over 5,000 lines on a long branch is stored material: the count goes on behind it', async ($, on) => {
+  const [pages, next, last] = ['a', 'b', 'c'].map(c => c.repeat(40)) as [string, string, string]
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, [`${pages} c2`, 'c2 c1'], { c1: [['pages/a.html', 5001]], c2: [['pages/a.html', 5001]] })
+  expect((await commit($, w, pages)).context).toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  const calls = w.calls.length
+  await stop($)
+  expect(w.calls.slice(calls).filter(c => c.includes('diff')), 'those pages are read once').toEqual([])
+  grow(w, [`${next} ${pages}`, `${pages} c2`, 'c2 c1'], { [pages]: [['src/a.ts', 401]] })
+  expect((await commit($, w, next)).context?.[0]).toContain('401 code lines since aaaaaaaaa, where')
+  grow(w, [`${last} ${next}`, `${next} ${pages}`, `${pages} c2`, 'c2 c1'], { [pages]: [['src/a.ts', 5100]], [next]: [['src/a.ts', 4700]] })
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  w.session = 's2'
+  expect((await commit($, w, last)).context?.[0], 'many commits together are work').toContain('5100 code lines since aaaaaaaaa, where')
 })
 
 test('a branch that was long when it was first seen: a subagent’s small commit is worth no word with its report', async ($, on) => {

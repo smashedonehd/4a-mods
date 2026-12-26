@@ -203,6 +203,14 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
   facts.hasMerges = !!fromStart && commits.some(([c = '', , merged]) => merged && !old?.has(c))
   const files = parseNumstat(await read([...DIFF, '--numstat', '-z'], [`${base}...${head}`], fromStart))
   const generated = generatedIn(await read([...DIFF, '-U0'], [`${base}...${head}`], fromStart))
+  if (fromStart && linesOf(files, generated) > LONG) {
+    // So many lines in one commit are pages or drawings that were stored, not work: the count goes on behind the last such commit
+    const single: string[][] = []
+    for (let c = head; c !== fork; c = parents.get(c)?.[0] ?? '') if (parents.get(c)?.length === 1) single.push([parents.get(c)?.[0] ?? '', c])
+    const said = await git($, repo, ['diff-tree', '--stdin', '-r', ...DIFF, '--numstat', '-z'], single.map(([seen, c]) => `${c} ${seen}\n`).join(''))
+    const stored = said.split(/(?:^|\0)(?=[\da-f]{40}\0)/).find(part => linesOf(parseNumstat(part.slice(41)), generated) > LONG)?.slice(0, 40)
+    if (stored && (await keep($, key, held => void (held.from = stored)))) return stateOf($, { repo, branch }, ref)
+  }
   const paths = new Set(files.map(f => f.path))
   const owns = new Map<string, Promise<Map<string, OwnDiff>>>()
   const ownAt = (commit: string) => {
