@@ -3,12 +3,12 @@ import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, dueReason, isForLater, isLocked, isPressing, lastReview, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
 /** What `$.store` keeps of one branch. */
-type Held = { checks: Check[]; merged?: string; /** The head that the person lets be merged as it is */ skipped?: string; at: number; /** A chat here edited or committed on it, not only reviewed it */ isWorkedOn?: true }
+type Held = { checks: Check[]; merged?: string; /** The head that the person lets be merged as it is */ skipped?: string; at: number; /** A chat here edited or committed on it, not only reviewed it */ isWorkedOn?: true; /** The commit it is counted from (startOf); '' when that is the base, absent as long as nobody worked on it */ from?: string }
 type Checker = { kind: Check['kind']; model: string; commit: string; begun: number; owner: Branch; isRunning: boolean }
 
 /** This session itself, when it was started as a check. */
@@ -66,10 +66,25 @@ const placeOf = async ($: EngineInterface, cwd: string, dirs: Dirs = []): Promis
   return { head, branch, top, repo: repo.replace(/^[a-z]:/, d => d.toUpperCase()) }
 }
 
-const baseOf = async ($: EngineInterface, repo: string): Promise<string | undefined> => {
-  if (await git($, repo, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/dev']).catch(() => '')) return 'origin/dev'
-  return (await git($, repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim() || undefined
+const isRelated = ($: EngineInterface, repo: string, base: string, ref: string) => git($, repo, ['merge-base', `refs/remotes/${base}`, ref]).then(() => true, () => false)
+
+/** `origin/dev`, else the remote's default branch; neither when `ref` has no history in common with it. */
+const usualBase = async ($: EngineInterface, repo: string, ref: string): Promise<string | undefined> => {
+  if (await isRelated($, repo, 'origin/dev', ref)) return 'origin/dev'
+  const home = (await git($, repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim()
+  return home && home !== 'origin/dev' && (await isRelated($, repo, home, ref)) ? home : undefined
 }
+
+/** Where neither will do: the upstream of the branch, else that of the main checkout. Its own copy on the remote comes last, and makes it a base branch itself. */
+const upstreamOf = async ($: EngineInterface, repo: string, ref: string, branch?: string): Promise<string | undefined> => {
+  // `repo` is the .git of the main checkout, whose branch has the star
+  const heads = (await git($, repo, ['for-each-ref', '--format=%(HEAD)%00%(refname:short)%00%(upstream:short)', 'refs/heads'])).split(/\r?\n/).map(l => l.split('\0'))
+  const upstreams = [heads.find(h => h[1] === branch), heads.find(h => h[0] === '*')].flatMap(h => h?.[2] || [])
+  for (const base of upstreams) if (base !== `origin/${branch}` && (await isRelated($, repo, base, ref))) return base
+  return upstreams.find(base => base === `origin/${branch}`)
+}
+
+const baseOf = async ($: EngineInterface, repo: string, ref = 'HEAD', branch?: string) => (await usualBase($, repo, ref)) ?? (await upstreamOf($, repo, ref, branch))
 
 /** Changes what is kept of a branch, whatever another session writes meanwhile; false, and a line in the log, when that did not work. */
 const keep = async ($: EngineInterface, key: string, change: (held: Held) => void): Promise<boolean> => {
@@ -84,13 +99,34 @@ const keep = async ($: EngineInterface, key: string, change: (held: Held) => voi
   return false
 }
 
-/** Watches the branch checked out at `place`, where work was just done, unless nothing can ever be due on it. */
-const watch = async ($: EngineInterface, place: Watched): Promise<string | undefined> => {
+const DIFF = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+
+/**
+ * The commit a branch is counted from that has long been worked on when it is first seen here, or has only an upstream
+ * to be compared with, as work that is collected and pushed: what it was before the work at hand. '' for any other.
+ */
+const startOf = async ($: EngineInterface, { repo, branch }: Branch, usual: string | undefined, head: string): Promise<string> => {
+  // A command may have switched branches before it committed
+  const start = (await git($, repo, ['merge-base', head, `refs/heads/${branch}`])).trim()
+  if (!usual) return start
+  return linesOf(parseNumstat(await git($, repo, [...DIFF, '--numstat', '-z', `${usual}...${start}`, '--'])), new Set()) > LONG ? start : ''
+}
+
+/** Watches the branch checked out at `place`, where work was just done on top of `head`, unless nothing can ever be due on it. */
+const watch = async ($: EngineInterface, place: Watched, head: string): Promise<string | undefined> => {
   const key = keyOf(place)
   if (!watched.has(key)) {
-    const base = await baseOf($, place.repo)
+    const ref = `refs/heads/${place.branch}`
+    const usual = await usualBase($, place.repo, ref)
+    const base = usual ?? (await upstreamOf($, place.repo, ref, place.branch))
     if (!base || base === `origin/${place.branch}`) return undefined
-    await keep($, key, held => void (held.isWorkedOn = true))
+    const { from, checks = [] } = ((await $.store.get(key)) ?? {}) as Partial<Held>
+    // Once and for all: a branch that grows long under these eyes was asked about in time
+    const start = from ?? (checks.some(c => c.kind === 'simplify') ? '' : await attempt($, () => startOf($, place, usual, head)))
+    await keep($, key, held => {
+      held.isWorkedOn = true
+      held.from ??= start
+    })
   }
   watched.set(key, { repo: place.repo, branch: place.branch, top: place.top })
   return key
@@ -103,38 +139,50 @@ type State = { facts: Facts; checks: Check[]; subject: string; isWorkedOn: boole
 /** All that git and the records say of a branch, or of one commit of it. */
 const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs/heads/${branch}`): Promise<State> => {
   const key = keyOf({ repo, branch })
-  const { checks: kept = [], merged, skipped, isWorkedOn = false } = ((await $.store.get(key)) ?? {}) as Partial<Held>
+  const { checks: kept = [], merged, skipped, isWorkedOn = false, from } = ((await $.store.get(key)) ?? {}) as Partial<Held>
   // One that committed on the branch since is not to be asked again: its next review would not count
   const checks = kept.map(c => (authors.has(`${c.agent} ${key}`) ? { ...c, agent: undefined } : c))
-  const base = await baseOf($, repo)
+  const base = await baseOf($, repo, ref, branch)
   const [head = '', subject = ''] = (await git($, repo, ['log', '-1', '--format=%H%n%s', ref, '--'])).split('\n')
-  const facts: Facts = { branch, base, head, merged, skipped, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
+  const facts: Facts = { branch, base, head, from: from || undefined, merged, skipped, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
   const state = { facts, checks, subject, isWorkedOn }
   if (!base) return state
   const commits = (await git($, repo, ['rev-list', '--topo-order', '--parents', `${base}..${head}`, '--'])).split(/\r?\n/).filter(Boolean).map(l => l.split(' '))
   facts.ahead = commits.length
   if (due(facts, checks) === 'none') return state
-  const range = `${base}...${head}`
-  const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
-  const files = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', range, '--']))
-  const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...diff, '-U0', range, '--']))
-  facts.lines = linesOf(files, generated)
-  facts.sensitive = files.map(f => f.path).filter(p => isSensitive(p, generated))
-  const paths = new Set(files.map(f => f.path))
-  const owns = new Map<string, Promise<Map<string, OwnDiff>>>()
-  const ownAt = (commit: string) => {
-    const own = owns.get(commit) ?? git($, repo, [...diff, '-U3', '--full-index', `${base}...${commit}`, '--']).then(ownIn, () => new Map())
-    owns.set(commit, own)
-    return own
+  /** A commit, all that is behind it on the branch, and where that leaves the base. */
+  const behind = (commit: string) => {
+    const found = new Set([commit])
+    for (const [c = '', ...parents] of commits) if (found.has(c)) for (const p of parents) found.add(p)
+    return found
   }
   /** The commits of the base that one of the branch goes back to: as long as they are the same, only the branch changed anything. */
   const rootsOf = (commit: string) => {
-    const found = new Set([commit])
-    for (const [c = '', ...parents] of commits) if (found.has(c)) for (const p of parents) found.add(p)
+    const found = behind(commit)
     for (const [c = ''] of commits) found.delete(c)
     return [...found].sort().join()
   }
-  const since = async (seen: string, to = head) => {
+  // Merged or pushed since: from where the branch leaves the base, as on any other
+  if (facts.from && !commits.some(([c]) => c === facts.from) && (await git($, repo, ['merge-base', '--is-ancestor', facts.from, base]).then(() => true, () => false)))
+    facts.from = (await git($, repo, ['merge-base', base, head])).trim()
+  const start = facts.from
+  // What a check saw before that says nothing of what is new
+  const old = start ? behind(start) : undefined
+  const counted = (commit: string) => (start && old?.has(commit) ? start : commit)
+  // The whole branch need not be read as long as nothing of the base came in since
+  const isPlain = !!start && rootsOf(start) === rootsOf(head)
+  const range = isPlain ? [start, head] : [`${base}...${head}`]
+  const files = parseNumstat(await git($, repo, [...DIFF, '--numstat', '-z', ...range, '--']))
+  const generated = generatedIn(await git($, repo, ['-c', 'core.quotePath=off', ...DIFF, '-U0', ...range, '--']))
+  const paths = new Set(files.map(f => f.path))
+  const owns = new Map<string, Promise<Map<string, OwnDiff>>>()
+  const ownAt = (commit: string) => {
+    const own = owns.get(commit) ?? git($, repo, [...DIFF, '-U3', '--full-index', `${base}...${commit}`, '--']).then(ownIn, () => new Map())
+    owns.set(commit, own)
+    return own
+  }
+  const since = async (from: string, till = head) => {
+    const [seen, to] = [counted(from), counted(till)]
     const all = parseNumstat(await git($, repo, ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z', seen, to, '--'])).filter(
       f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)),
     )
@@ -143,12 +191,15 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, ref = `refs
     const own = all.filter(f => !isOnlyBase(then?.get(f.path), now?.get(f.path)))
     return { changed: own.map(f => f.path), changedLines: linesOf(own, generated) }
   }
+  const all = start && !isPlain ? await since(start) : { changed: files.map(f => f.path), changedLines: linesOf(files, generated) }
+  facts.lines = all.changedLines
+  facts.sensitive = all.changed.filter(p => isSensitive(p, generated))
   const last = lastReview(checks)?.commit
   if (last && last !== head) {
     // Not the open review, so its commit may be gone
     facts.last = await attempt($, async () => {
-      const then = parseNumstat(await git($, repo, [...diff, '--numstat', '-z', `${base}...${last}`, '--']))
-      return { commit: last, lines: linesOf(then, generated), changedLines: (await since(last)).changedLines }
+      const lines = start ? (await since(start, last)).changedLines : linesOf(parseNumstat(await git($, repo, [...DIFF, '--numstat', '-z', `${base}...${last}`, '--'])), generated)
+      return { commit: last, lines, changedLines: (await since(last)).changedLines }
     })
   }
   const pass = passRanges(checks)
@@ -201,7 +252,7 @@ const ownerOf = async ($: EngineInterface, text: string, folder: string | undefi
   if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   // A branch that is only reviewed here is somebody else's to finish
-  if (owner?.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) watched.set(keyOf(owner), { repo: owner.repo, branch: owner.branch, top: owner.top })
+  if (owner?.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) await watch($, { repo: owner.repo, branch: owner.branch, top: owner.top }, await headOf($, owner))
   return owner
 }
 
@@ -332,6 +383,13 @@ const stepNote = async ($: EngineInterface, owner: Branch, { facts, checks }: St
   return stepText(facts, checks, when)
 }
 
+/** Said once to a chat that commits where nothing on the remote has a history in common with the branch. Without anything there it is a repository of one's own, which is no news. */
+const blindNote = async ($: EngineInterface, place: Branch): Promise<string | undefined> => {
+  if (!(await isNews($, `blind ${keyOf(place)}`)) || (await baseOf($, place.repo, `refs/heads/${place.branch}`, place.branch))) return undefined
+  if (!(await git($, place.repo, ['for-each-ref', '--count=1', 'refs/remotes']))) return undefined
+  return `next-step: ${place.branch}: this checkout cannot be compared, the branch has no history in common with the remote's main branch and no upstream. No check is asked for here and no merge is held back: decide yourself which checks the change needs.`
+}
+
 type StopNote = { text: string; isPressing: boolean }
 const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): Promise<StopNote | undefined> => {
   const place = await placeOf($, w.top)
@@ -339,14 +397,14 @@ const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): P
   const state = await stateOf($, w)
   const { facts, checks, subject } = state
   const step = due(facts, checks)
-  if (step === 'none' || /^wip\b/i.test(subject)) return undefined
+  if (step === 'none' || isQuiet(facts, checks) || /^wip\b/i.test(subject)) return undefined
   // A turn that a Stop hook already sent on is not sent on for the same step again, even on a new commit
   const key = await toldKey($, keyOf(w))
   const pressing = isPressing(facts, checks)
   const sentOn = `${step} ${pressing}`
   if (isContinued && lastStop.get(key) === sentOn) return undefined
-  // What can wait for the merge is told once, not at every new commit
-  if (!(await isNews($, `stop ${keyOf(w)} ${isForLater(facts, checks) ? stepKey(facts, checks) : `${facts.head} ${step}`}`))) return undefined
+  // What can wait for the merge is told once, not at every new commit; on a branch that may never be merged so is the rest
+  if (!(await isNews($, `stop ${keyOf(w)} ${facts.from || isForLater(facts, checks) ? stepKey(facts, checks) : `${facts.head} ${step}`}`))) return undefined
   lastStop.set(key, sentOn)
   // A check still missing is worth a reminder, a branch that is done is not
   const text = (await stepNote($, w, state)) ?? (step === 'ship' ? undefined : reminder(facts, checks))
@@ -407,8 +465,10 @@ export const register: Register = on => {
       const path = e.tool === 'NotebookEdit' ? e.notebook_path : e.file_path
       const folder = path.replace(/[\\/][^\\/]*$/, '')
       if (!folders.has(folder)) {
+        // A note or a log that git ignores is no work on the branch; other files beside it may be
+        if (await git($, folder, ['check-ignore', '--quiet', '--', path]).then(() => true, () => false)) return
         const place = await placeOf($, folder)
-        folders.set(folder, place && (await watch($, place)))
+        folders.set(folder, place && (await watch($, place, place.head)))
       }
       const key = folders.get(folder)
       if (key && e.agentId) worked.set(e.agentId, key)
@@ -447,19 +507,24 @@ export const register: Register = on => {
     await attempt($, async () => {
       for (const { pr, target, repo, cwd: at, owner } of merging) {
         if ((await viewPr($, target, repo, at)).state !== 'MERGED') continue
-        await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [] }))
+        await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [], from: held.from && pr.headRefOid }))
         if (await isNews($, `merged ${keyOf(owner)} ${pr.headRefOid}`)) notes.push(`next-step: PR #${pr.number} is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.`)
       }
       for (const [i, dirs] of places.entries()) {
         // The head tells whether the commit worked: a wrapper may have shortened the output
         const after = await placeOf($, cwd, dirs)
         if (!after || after.head === before[i]?.head) continue
-        const key = await watch($, after)
-        if (!key) continue
+        const key = await watch($, after, before[i]?.head ?? after.head)
+        if (!key) {
+          const note = own || e.agentId ? undefined : await blindNote($, after)
+          if (note) notes.push(note)
+          continue
+        }
         if (e.agentId) worked.set(e.agentId, key)
         if (own || e.agentId) authors.set(`${own ? '' : e.agentId} ${key}`, after.head)
         else {
-          const note = await stepNote($, after, await stateOf($, after), 'When the work on it is finished, not before')
+          const state = await stateOf($, after)
+          const note = isQuiet(state.facts, state.checks) ? undefined : await stepNote($, after, state, 'When the work on it is finished, not before')
           if (note) notes.push(note)
         }
       }
@@ -506,7 +571,7 @@ export const register: Register = on => {
       const asked = step === 'simplify' ? 'simplify' : 'review'
       const live = new Set((await $.agent.list()).filter(a => /^(?:pending|running|waiting)$/.test(a.status)).map(a => a.id))
       const isUnderWay = [...checkers].some(([id, c]) => c.isRunning && live.has(id) && c.kind === asked && keyOf(c.owner) === keyOf(owner))
-      return isUnderWay || !state.isWorkedOn ? undefined : stepNote($, owner, state)
+      return isUnderWay || !state.isWorkedOn || (!checker && isQuiet(state.facts, state.checks)) ? undefined : stepNote($, owner, state)
     })
     return line && r.consumed === undefined ? { ...r, text: `${r.text}\n\n${line}` } : r
   })

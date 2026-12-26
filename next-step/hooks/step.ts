@@ -20,11 +20,13 @@ export type Facts = {
   /** `origin/dev`, say; absent when there is no remote base */
   base?: string
   head: string
+  /** The commit this branch is counted from, in place of the base: it was long when it was first seen here, or only has an upstream */
+  from?: string
   /** Commits that the base does not have */
   ahead: number
   /** The head that was merged last */
   merged?: string
-  /** Added and deleted lines of code against the merge base */
+  /** Added and deleted lines of code against the merge base, or since `from` */
   lines: number
   sensitive: readonly string[]
   /** Code and sensitive files of the branch's own diff that changed since the open review */
@@ -46,6 +48,8 @@ const SMALL = 50
 const LARGE = 400
 /** New since the last simplify pass that is worth another one before the merge */
 const PASS_AGAIN = 200
+/** A branch over this when it is first seen here is counted from there: nobody goes over all of it any more */
+export const LONG = 5000
 
 const needsOpus = (f: Facts) => f.lines > SMALL || f.sensitive.length > 0
 /** A review by Sonnet that was enough still is when only the small fixes after it took the branch over the line. */
@@ -117,6 +121,7 @@ export const due = (f: Facts, checks: readonly Check[]): Step => {
   const open = openReview(f, checks)
   const isRefused = open?.verdict === 'NOT READY'
   if (isRefused && open.commit === f.head) return 'fix'
+  if (!isRefused && f.from === f.head) return 'none'
   if (needsSimplify(f, checks)) return 'simplify'
   if (!isReviewed(f, checks)) return 'review'
   if (isRefused) return 'rereview'
@@ -137,6 +142,16 @@ export const isForLater = (f: Facts, checks: readonly Check[]): boolean => {
   return !isPressing(f, checks) && (step === 'simplify' || step === 'rereview') && openReview(f, checks)?.verdict !== 'NOT READY'
 }
 
+/**
+ * Whether only the merge need hear of the step: a branch counted from where it was first seen may never be merged, so
+ * there less than a piece of work is worth no word, unless a review refused it or a sensitive file waits for one.
+ */
+export const isQuiet = (f: Facts, checks: readonly Check[]): boolean =>
+  !!f.from &&
+  !isPressing(f, checks) &&
+  openReview(f, checks)?.verdict !== 'NOT READY' &&
+  !(isReviewed(f, checks) ? f.changed : f.sensitive).some(p => f.sensitive.includes(p))
+
 /** Tells two steps apart by what is to be done, not by line counts that move with every commit. */
 export const stepKey = (f: Facts, checks: readonly Check[]): string => {
   const step = due(f, checks)
@@ -150,14 +165,14 @@ const listed = (paths: readonly string[]) =>
   (paths.length > 3 ? ` and ${paths.length - 3} more` : '')
 
 const size = (f: Facts) =>
-  `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} against ${f.base}`
+  `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} ${f.from ? `since ${f.from.slice(0, 9)}, where the count of this branch begins` : `against ${f.base}`}`
 
 const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
 /** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
 const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
 
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind']) => `"${kind}" first in its description or name, the branch in its prompt`
+const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, the branch ${f.from ? 'and the folder of its checkout ' : ''}in its prompt`
 
 const COMPARES =
   ' It compares every new function, component and type with the whole project, the rest of the branch included: is it there already, is the same done in another way, does it fit the code around it; and it uses what is there.' +
@@ -166,23 +181,25 @@ const VERDICT = 'READY (nothing of medium weight or worse is open; small finding
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 
+const newCode = (f: Facts, from: string) => `the new code of ${f.branch}, \`git diff ${from.slice(0, 9)}..${f.branch}\`,`
+
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   switch (step) {
     case 'simplify': {
-      const from = unseen(f, checks) > LARGE ? passRanges(checks)?.from : undefined
-      return `one agent on Sonnet simplifies ${from ? `the new code of ${f.branch}, \`git diff ${from.slice(0, 9)}..${f.branch}\`,` : `all the changed code of ${f.branch}`} (${known('simplify')}) and commits its changes itself.${COMPARES}`
+      const from = (unseen(f, checks) > LARGE ? passRanges(checks)?.from : undefined) ?? f.from
+      return `one agent on Sonnet simplifies ${from ? newCode(f, from) : `all the changed code of ${f.branch}`} (${known('simplify', f)}) and commits its changes itself.${COMPARES}`
     }
     case 'review':
       return (
-        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.branch} (${known('review')})` +
+        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.from ? newCode(f, f.from) : f.branch} (${known('review', f)})` +
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
     case 'fix':
       return 'fix what the review found, the small findings too, and commit; a re-review follows.'
     case 'rereview':
       return (
-        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review')})` : `a reviewer on ${strongEnough(f)} (${known('review')})`} ` +
+        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f)})` : `a reviewer on ${strongEnough(f)} (${known('review', f)})`} ` +
         `looks at \`git diff ${open?.commit.slice(0, 9)}..${f.branch}\` and ends with ${VERDICT}.`
       )
     default:
@@ -233,10 +250,10 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const asked = `with ${f.branch} in the message`
   const record =
     !isPass && open?.verdict === 'NOT READY'
-      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review')}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why' : 'say why in a comment in the code and commit that'}.`
+      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review', f)}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why' : 'say why in a comment in the code and commit that'}.`
       : due(f, checks) === 'review' && last && !toAsk(f, last)
-        ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review')}) that ends with READY or NOT READY.`
-        : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
+        ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review', f)}) that ends with READY or NOT READY.`
+        : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name, f)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
   return (
     `PR #${pr} was not merged. The merge is denied until that is done.\n` +
     `${record}\n` +

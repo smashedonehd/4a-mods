@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { due, isForLater, isLocked, isPressing, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, isForLater, isLocked, isPressing, isQuiet, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 const facts = (over: Partial<Facts> = {}): Facts => ({ branch: 'feat/x', base: 'origin/dev', head: 'h2', ahead: 2, lines: 100, sensitive: [], changed: [], changedLines: 0, ...over })
 const review = (over: Partial<Check> = {}): Check => ({ kind: 'review', agent: 'r1', model: 'claude-opus-5-6', commit: 'h2', verdict: 'READY', ...over })
@@ -425,4 +425,47 @@ test('another reviewer’s READY on the commit that was refused lifts nothing; o
   expect(due(facts(), [{ ...bad, begun: undefined, done: undefined }, { ...other, begun: undefined, done: undefined }]), 'no times').toBe('fix')
   expect(passRanges([{ ...simplify, commit: 'p1' }, bad, other])?.fixes, 'the fix goes on').toEqual([{ from: 'h2', to: undefined }])
   expect(lockText(facts(), [{ ...bad, agent: undefined }], 5), 'nobody to tell why').toContain('if a finding is wrong, say why in a comment in the code and commit that.')
+})
+
+/** A branch that is counted from `f1`. */
+const long = (over: Partial<Facts> = {}) => facts({ from: 'f1abcdefghijk', ...over })
+
+test('a branch counted from where it was first seen: nothing is due there, unless a review refused it', () => {
+  const f = long({ from: 'h2', lines: 0 })
+  expect([due(f, []), isLocked(f, [])]).toEqual(['none', false])
+  expect(due(f, [review()])).toBe('none')
+  expect(due(f, [review({ verdict: 'NOT READY' })])).toBe('fix')
+  expect(due(f, [review({ verdict: 'NOT READY', commit: 'h1' })])).toBe('rereview')
+})
+
+test('a branch counted from where it was first seen: the merge hears of all, the chat of a piece of work, a sensitive file or a refusal', () => {
+  const good = [simplify, review({ commit: 'h1' })]
+  const login = { sensitive: ['src/login.ts'] }
+  for (const [f, checks, quiet, why] of [
+    [long(), [], true, 'less than a piece of work'],
+    [long({ lines: 0 }), [], true, 'text only'],
+    [long({ lines: 401 }), [], false, 'a pass is due'],
+    [long({ lines: 401 }), [simplify], false, 'then the review'],
+    [long({ lines: 3, ...login }), [], false, 'a sensitive file'],
+    [long({ lines: 900, sincePass: { lines: 300, fixes: [] }, changed: ['a.ts'], changedLines: 300, ...login }), good, true, 'the sensitive one was seen'],
+    [long({ lines: 900, changed: ['src/login.ts'], changedLines: 1, ...login }), good, false, 'the sensitive one changed'],
+    [long({ lines: 900, changed: ['a.ts'], changedLines: 401 }), good, false, 'a re-review of a piece'],
+    [long(), [review({ verdict: 'NOT READY' })], false, 'refused'],
+    [facts(), [], false, 'any other branch'],
+  ] as const) {
+    expect(isQuiet(f, checks), why).toBe(quiet)
+    expect(isLocked(f, checks), `${why}: the lock`).toBe(true)
+  }
+  expect(isQuiet(long(), good), 'nothing is missing').toBe(true)
+})
+
+test('a branch counted from where it was first seen: every text names what is new, never the whole branch', () => {
+  const known = (kind: string) => `("${kind}" first in its description or name, the branch and the folder of its checkout in its prompt)`
+  const from = '`git diff f1abcdefg..feat/x`'
+  expect(stepText(long({ lines: 401 }), [])).toContain(`feat/x (401 code lines since f1abcdefg, where the count of this branch begins): over 400 and no simplify pass yet. Before you go on: one agent on Sonnet simplifies the new code of feat/x, ${from}, ${known('simplify')}`)
+  expect(stepText(long(), [])).toContain(`one agent on Opus reviews the new code of feat/x, ${from}, ${known('review')}`)
+  const again = long({ lines: 900, sincePass: { lines: 450, fixes: [] } })
+  expect(stepText(again, [{ ...simplify, commit: 'p1abcdefghijk' }, review()]), 'from the last pass').toContain('`git diff p1abcdefg..feat/x`')
+  expect(stepText({ ...again, sincePass: { lines: 250, fixes: [] } }, [simplify, review()])).toContain(from)
+  expect(lockText(long(), [], 5)).toContain(known('review'))
 })

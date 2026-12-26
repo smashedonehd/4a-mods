@@ -16,6 +16,13 @@ type Repo = {
   was?: string
   isDirty?: boolean
   base?: string
+  /** The base has no history in common with it */
+  isUnrelated?: boolean
+  upstream?: string
+  /** Commits that the base has by now */
+  inBase?: string[]
+  /** Paths that git ignores */
+  ignored?: string[]
   ahead?: number
   /** What the base lacks, as `<commit> <parents>`; commits that no test knows when left out */
   history?: string[]
@@ -91,6 +98,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     const family = tops.filter(t => gitOf(t) === gitOf(top))
     if (args[0] === 'for-each-ref') {
       if (w.repos[top]?.isUnreadable) return answer('', 1)
+      if (said.includes('%(HEAD)')) return answer(family.map(t => `${gitOf(t) === `${t}/.git` ? '*' : ' '}\0${w.repos[t]?.branch}\0${w.repos[t]?.upstream ?? ''}\n`).join(''))
+      if (said.includes('--count=1')) return answer(family.some(t => w.repos[t]?.base || w.repos[t]?.upstream) ? 'x\n' : '')
       // As git lists them: only the namespaces asked for, the remote's HEAD and local branches among them
       const lists = (ns: string) => args.includes(ns)
       return answer(
@@ -109,7 +118,14 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     const old = all.flatMap(x => Object.entries(x.commits ?? {}).map(([head, over]) => ({ ...x, ...over, head }))).find(x => asked(x.head))
     const r = old ?? all.find(x => asked(`refs/heads/${x.branch}`) || asked(x.head)) ?? (all[0] as Repo)
     if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${gitOf(top)}\n`)
-    if (said.includes('refs/remotes/origin/dev')) return answer(r.base === 'origin/dev' ? 'b0\n' : '', r.base === 'origin/dev' ? 0 : 1)
+    if (args[0] === 'check-ignore') return answer('', r.ignored?.some(p => slashes(said).endsWith(p)) ? 0 : 1)
+    if (args[0] === 'merge-base') {
+      const [one = '', other = ''] = args.slice(-2)
+      if (args[1] === '--is-ancestor') return answer('', r.inBase?.includes(one) ? 0 : 1)
+      const base = /^refs\/remotes\/(.*)/.exec(one)?.[1]
+      const isKnown = base === undefined || all.some(x => x.upstream === base) || (base === r.base && !r.isUnrelated)
+      return answer(!isKnown ? '' : base === undefined && !one.startsWith('origin/') ? `${one}\n` : 'b0\n', isKnown ? 0 : 1)
+    }
     if (args[0] === 'symbolic-ref') return answer(r.base ? `${r.base}\n` : '', r.base ? 0 : 1)
     if (said.includes('@{')) {
       const was = all.find(x => said.includes(`refs/heads/${x.branch}@{`))?.was
@@ -1520,6 +1536,222 @@ for (const [title, source, why] of [[undefined, 'startup', 'without a name'], ['
     expect(await other($, w)).toContain('no review yet')
   })
 }
+
+/** A branch of 30,000 lines that was there before the chat; `c0` is what it was made of. */
+const longOne = (over: Partial<Repo> = {}) => repo({ diff: [['src/old.ts', 30_000]], history: ['c1 c0', 'c0 b0'], ...over })
+/** New commits on it, and the lines changed since `c1`. */
+const grow = (w: World, history: string[], since: Repo['since']) => Object.assign(w.repos['/w/x'] as Repo, { history: [...history, 'c1 c0', 'c0 b0'], since })
+const NEW = 'since c1, where the count of this branch begins'
+
+test('a branch that was long when it was first seen: silent until a piece of work is new, told once, the merge held for what is new', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  expect(await stop($), 'nothing new').toBeUndefined()
+  expect((await sh($, MERGE)).deny, 'what was there before is nobody’s to hold back here').toBeUndefined()
+  w.calls.length = 0
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 10]] })
+  expect((await commit($, w, 'c2')).context, 'a small commit').toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  expect(w.calls.filter(c => c.includes('...')), 'the whole branch is not read again').toEqual([])
+  w.pr.headRefOid = 'c2'
+  expect((await sh($, MERGE)).deny).toContain('feat/x (10 code lines ' + NEW + '): no review yet')
+  grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 401]] })
+  const said = (await commit($, w, 'c3')).context
+  expect(said?.length).toBe(1)
+  expect(said?.[0]).toContain(`feat/x (401 code lines ${NEW}): over 400 and no simplify pass yet. Before you go on: one agent on Sonnet simplifies the new code of feat/x, \`git diff c1..feat/x\``)
+  expect(await stop($), 'a reminder').toStartWith('next-step: feat/x: over 400 and no simplify pass yet.\n')
+  grow(w, ['c4 c3', 'c3 c2', 'c2 c1'], { c1: [['src/a.ts', 450]] })
+  expect((await commit($, w, 'c4')).context, 'told already').toBeUndefined()
+  expect(await stop($), 'no turn end is held for it again').toBeUndefined()
+})
+
+test('a branch that was long when it was first seen: one pass and one review for each piece, a sensitive file at once', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
+  await commit($, w, 'c2')
+  const prompt = 'The new code of feat/x.'
+  expect(await report($, await spawn($, 'Simplify', { prompt, model: 'sonnet' }), 'Done.')).toContain(`feat/x (450 code lines ${NEW}): no review yet. Before you go on: see the change running yourself, then one agent on Opus reviews the new code of feat/x, \`git diff c1..feat/x\``)
+  expect(await report($, await spawn($, 'Review', { prompt }), 'READY')).toContain(DONE)
+  expect(await stop($)).toBeUndefined()
+  grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 650]], c2: [['src/a.ts', 200]] })
+  expect((await commit($, w, 'c3')).context, '200 lines more').toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  grow(w, ['c4 c3', 'c3 c2', 'c2 c1'], { c1: [['src/a.ts', 650], ['src/login.ts', 1]], c2: [['src/a.ts', 100], ['src/login.ts', 1]] })
+  expect((await commit($, w, 'c4')).context?.[0]).toContain('changed since the last review: files "src/a.ts", "src/login.ts". When the work on it is finished')
+  grow(w, ['c5 c4', 'c4 c3', 'c3 c2', 'c2 c1'], { c1: [['src/a.ts', 900], ['src/login.ts', 1]], c2: [['src/a.ts', 450], ['src/login.ts', 1]] })
+  expect((await commit($, w, 'c5')).context?.[0]).toContain('451 code lines are new since the last simplify pass. Before you go on')
+})
+
+test('where the count of a long branch begins stays in a new chat', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 401]] })
+  ;(w.repos['/w/x'] as Repo).head = 'c2'
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  w.session = 's2'
+  await edit($)
+  expect(await stop($)).toContain(`401 code lines ${NEW}`)
+})
+
+test('a branch that grew long in chats that did not simplify is counted whole', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  ;(w.repos['/w/x'] as Repo).diff = [['src/a.ts', 5001]]
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  w.session = 's2'
+  await edit($)
+  expect(await stop($)).toContain('5001 code lines against origin/dev): over 400 and no simplify pass yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x')
+})
+
+for (const [why, lines, stored, isCounted] of [
+  ['5,000 lines are not long', 5000, {}, false],
+  ['a record of 0.3.0', 5001, { checks: [] }, true],
+  ['a record of 0.3.0 with a review only', 5001, { checks: [{ kind: 'review', model: 'claude-opus-5-6', commit: 'c0' }] }, true],
+  ['a record of 0.3.0 with a pass', 5001, { checks: [{ kind: 'simplify', agent: 's', model: 'claude-sonnet-5', commit: 'c0' }] }, false],
+] as const)
+  test(`a branch is counted from where it was first seen, or not: ${why}`, async ($, on) => {
+    const w = world(on, { '/w/x': longOne({ diff: [['src/old.ts', lines]], since: { c0: [['src/old.ts', 500]] } }) }, 'checks' in stored ? { '/w/x/.git\nfeat/x': { at: T0, isWorkedOn: true, ...stored } } : {})
+    await start($)
+    await edit($)
+    if (isCounted) expect(await stop($)).toBeUndefined()
+    else expect(await stop($)).toContain('against origin/dev')
+    grow(w, ['c2 c1'], { c1: [['src/old.ts', 10]], c0: [['src/old.ts', 510]] })
+    if (isCounted) expect((await commit($, w, 'c2')).context, 'an older review says nothing of what is new').toBeUndefined()
+    expect(w.logged).toEqual([])
+  })
+
+test('a branch first seen at a commit is counted from what it was before: the lines of that commit are new', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 500]] })
+  expect((await commit($, w, 'c2')).context?.[0]).toContain(`500 code lines ${NEW}`)
+})
+
+test('a new branch whose first commit is long is counted whole', async ($, on) => {
+  const w = world(on, { '/w/x': longOne({ head: 'b0', history: ['c1 b0'], commits: { b0: { diff: [] } } }) })
+  await start($)
+  expect((await commit($, w, 'c1')).context?.[0]).toContain('30000 code lines against origin/dev')
+})
+
+for (const [why, over, said] of [
+  ['the base came in since: its lines are none of the branch’s', { history: ['c3 c2 b9', 'c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/old.ts', 30], ['src/base.ts', 900]] } }, undefined],
+  ['the same with a piece of work', { history: ['c3 c2 b9', 'c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/old.ts', 401], ['src/base.ts', 900]] } }, `401 code lines ${NEW}`],
+  ['rebased since', { history: ['c3 d1', 'd1 b9'], since: { c1: [['src/old.ts', 401], ['src/base.ts', 900]] } }, `401 code lines ${NEW}`],
+  ['pushed or merged since: from where it leaves the base', { history: ['c3 b0'], inBase: ['c1'], since: { c1: [['src/a.ts', 900]], b0: [['src/a.ts', 401]] } }, '401 code lines since b0, where'],
+  ['its commit is gone', { history: ['c3 d1', 'd1 b9'], gone: ['c1'] }, undefined],
+] as const)
+  test(`a long branch: ${why}`, async ($, on) => {
+    const w = world(on, { '/w/x': longOne() })
+    await start($)
+    await edit($)
+    Object.assign(w.repos['/w/x'] as Repo, over)
+    const context = (await commit($, w, 'c3')).context
+    if (said) expect(context?.[0]).toContain(said)
+    else expect(context).toBeUndefined()
+  })
+
+test('after a merge a long branch is counted from what was merged', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
+  await commit($, w, 'c2')
+  await report($, await spawn($, 'Simplify feat/x'), 'Done.')
+  await report($, await spawn($, 'Review feat/x'), 'READY')
+  w.pr.headRefOid = 'c2'
+  w.shell = () => void (w.pr.state = 'MERGED')
+  expect((await sh($, MERGE)).deny).toBeUndefined()
+  grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 500]], c2: [['src/a.ts', 50]] })
+  expect((await commit($, w, 'c3')).context).toBeUndefined()
+  grow(w, ['c4 c3', 'c3 c2', 'c2 c1'], { c1: [['src/a.ts', 900]], c2: [['src/a.ts', 401]] })
+  expect((await commit($, w, 'c4')).context?.[0]).toContain('401 code lines since c2, where')
+})
+
+/** A checkout whose branch has no history in common with the remote's main branch, and a worktree of it. */
+const HOME = '/w/home/.git'
+const home = (over: Partial<Repo> = {}) => ({
+  '/w/home': repo({ branch: 'main', git: HOME, isUnrelated: true, upstream: 'origin/windows', history: ['c1 b0'], ...over }),
+  '/w/fix': repo({ branch: 'fix/h', head: 'h1', git: HOME, isUnrelated: true, history: ['h1 c1', 'c1 b0'] }),
+})
+
+test('no history in common with the base: compared with the upstream, in a worktree with that of the main checkout', async ($, on) => {
+  const w = world(on, home())
+  await start($)
+  const at = (top: string) => ({ top, command: `git -C ${top} commit -m x` })
+  Object.assign(w.repos['/w/home'] as Repo, { history: ['c2 c1', 'c1 b0'] })
+  expect((await commit($, w, 'c2', at('/w/home'))).context, 'text only').toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  Object.assign(w.repos['/w/home'] as Repo, { history: ['c3 c2', 'c2 c1', 'c1 b0'], since: { c1: [['hooks/guard.py', 5]] } })
+  const said = (await commit($, w, 'c3', at('/w/home'))).context
+  expect(said?.[0]).toContain(`main (5 code lines ${NEW}): no review yet. When the work on it is finished, not before: `)
+  expect(said?.[0]).toContain('security included for the files "hooks/guard.py"')
+  expect(await stop($)).toContain('next-step: main: no review yet.')
+  Object.assign(w.repos['/w/fix'] as Repo, { history: ['h2 h1', 'h1 c1', 'c1 b0'], since: { h1: [['hooks/other.py', 5]] } })
+  expect((await commit($, w, 'h2', at('/w/fix'))).context?.[0]).toContain('fix/h (5 code lines since h1, where')
+  w.pr = { ...w.pr, headRefName: 'fix/h', headRefOid: 'h2' }
+  expect((await sh($, `cd /w/fix && ${MERGE}`)).deny).toContain('fix/h: no review yet')
+  await report($, await spawn($, 'Review', { prompt: 'Review fix/h in /w/fix.' }), 'READY')
+  expect((await sh($, `cd /w/fix && ${MERGE}`)).deny).toBeUndefined()
+})
+
+test('no history in common with anything: said once in a chat, and only after a commit', async ($, on) => {
+  const w = world(on, home({ upstream: undefined }))
+  await start($)
+  await edit($, '/w/home/a.ts')
+  expect(await stop($)).toBeUndefined()
+  const again = (head: string) => commit($, w, head, { top: '/w/home' })
+  expect((await again('c2')).context).toEqual([expect.stringMatching(/^next-step: main: this checkout cannot be compared, .* No check is asked for here and no merge is held back/)])
+  expect((await again('c3')).context, 'once').toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  w.session = 's2'
+  expect((await again('c4')).context?.length, 'a new conversation has not read it').toBe(1)
+})
+
+for (const [why, over] of [
+  ['a repository of one’s own, with nothing on a remote', { base: undefined, upstream: undefined }],
+  ['a branch with only its own copy there is a base branch itself', { upstream: 'origin/main' }],
+] as const)
+  test(`nothing to compare with, and no word of it: ${why}`, async ($, on) => {
+    const w = world(on, { '/w/home': home(over)['/w/home'] })
+    await start($)
+    await edit($, '/w/home/hooks/a.py')
+    expect((await commit($, w, 'c2', { top: '/w/home' })).context).toBeUndefined()
+    expect(await stop($)).toBeUndefined()
+  })
+
+test('a file that git ignores is no work on the branch; another one in the same folder is', async ($, on) => {
+  const w = world(on, { '/w/x': repo({ ignored: ['/notes/BRIEF.md'] }) })
+  await start($)
+  await edit($, '/w/x/notes/BRIEF.md')
+  expect(await stop($)).toBeUndefined()
+  await edit($, '/w/x/notes/kept.md')
+  expect(await stop($)).toContain('feat/x (')
+  expect(w.logged).toEqual([])
+})
+
+test('a review whose brief lies in Claude’s own folder counts for the branch at hand, not for that folder', async ($, on) => {
+  const prompt = 'Read /u/.claude/notes/x/BRIEF.md and do what it says.'
+  const folder = { '/u/.claude': repo({ branch: 'main', head: 'm1' }) }
+  const w = world(on, { '/w/x': repo(), '/w/app': repo({ branch: 'feat/y', head: 'y1' }), ...folder }, ours('/u/.claude/.git\nmain'))
+  await start($)
+  await edit($)
+  expect(await report($, await spawn($, 'Review', { prompt }), 'READY')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+  w.cwd = '/u/.claude'
+  expect(await report($, await spawn($, 'Review', { prompt }), 'READY'), 'a chat at work there').toContain(`main (100 code lines against origin/dev): ${DONE}`)
+  await edit($, '/w/app/src/a.ts')
+  expect(await report($, await spawn($, 'Review', { prompt: `${prompt} The work is in /w/app.` }), 'READY'), 'with the folder of the work beside it').toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('a commit in a folder that a variable of the same command names is seen', async ($, on) => {
+  const w = world(on, { '/w/dev': repo({ branch: 'dev' }), '/w/x': repo() })
+  await start($)
+  expect((await commit($, w, 'c2', { command: 'W=/w/x; git -C "$W" commit -m x' })).context?.[0]).toContain('feat/x (')
+})
 
 test('a second opinion on the commit that was refused does not open the lock, a look at the fix does', async ($, on) => {
   const w = world(on)
