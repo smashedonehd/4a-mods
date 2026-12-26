@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 const PLUGIN = 'savvy-progress'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } as const
 
-type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
 
 // One worker on `model`, known to the panel before any usage arrives; `request` is
 // what each of its model requests reports.
@@ -28,7 +28,9 @@ const step = async ($: Engine, model: string) => {
 
 const shows = async ($: Engine, text: RegExp) => {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
-  return ui.find({ type: 'Text', text })
+  const found = await ui.find({ type: 'Text', text })
+  await ui.unmount()
+  return found
 }
 
 // List prices in USD per million tokens, cache writes at the 1-hour rate: a turn of
@@ -69,6 +71,26 @@ for (const [model, shown] of PRICED) {
   })
 }
 
+// The same turn on Opus 5.6 with its 1M of cache writes by lifetime: 4 + 20 + 2 × 0.20 = 24.4 and the
+// writes, five minutes at 1.25 × input (5), one hour at 2 × input (8). `TURN` above names no lifetime.
+const LIFETIMES: readonly (readonly [name: string, fiveMinutes: number, oneHour: number, shown: string])[] = [
+  ['five minutes', 1e6, 0, '$29.4'],
+  ['one hour', 0, 1e6, '$32.4'],
+  ['half and half', 5e5, 5e5, '$30.9'], // 2.5 + 4
+  ['a part unnamed, priced as five minutes like in /cost', 4e5, 1e5, '$29.7'], // 4.5 + 0.8
+  ['parts past the whole, which stays the measure', 3e6, 5e5, '$30.9'], // 2.5 + 4
+]
+
+for (const [name, ephemeral_5m_input_tokens, ephemeral_1h_input_tokens, shown] of LIFETIMES) {
+  test(`cost: cache writes by lifetime, ${name}: ≈${shown}`, async ($, on) => {
+    const model = 'claude-opus-5-6'
+    await worker($, on, model)
+    await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: 'a1', reason: 'answer', answer: 'ok', usage: { model, ...TURN, ephemeral_5m_input_tokens, ephemeral_1h_input_tokens } })
+
+    expect(await shows($, new RegExp(`≈\\${shown} `))).toBeDefined()
+  })
+}
+
 // Haiku 5.5 is priced by prompt length, per request: 120K of prompt is over the 100K line.
 const LONG: Usage = { input_tokens: 20_000, output_tokens: 10_000, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 50_000 }
 
@@ -80,6 +102,36 @@ for (const model of ['claude-haiku-5-5', 'claude-haiku-5-6']) {
     expect(await shows($, /≈\$0\.09 /)).toBeDefined()
   })
 }
+
+// The same request with its cache writes named as five-minute ones
+const LONG_5M: Usage = { ...LONG, ephemeral_5m_input_tokens: 50_000, ephemeral_1h_input_tokens: 0 }
+
+test('cost: five-minute writes count into the prompt length of Haiku 5.5', async ($, on) => {
+  await worker($, on, 'claude-haiku-5-5', LONG_5M)
+  await step($, 'claude-haiku-5-5')
+  // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 0.625) / 1M = 0.06875
+  expect(await shows($, /≈\$0\.07 /)).toBeDefined()
+})
+
+test('cost: a run saved before writes were priced by lifetime keeps its cost and adds the new request', async ($, on) => {
+  // The panel's state as an older version left it, until the next write
+  let saved: unknown
+  on('state.get', async (_$, e, next) => {
+    const got = await next(e)
+    return saved && (e as { key: string }).key === 'agents' ? ({ value: { ...got.value, value: [saved] } } as never) : got
+  })
+  on('state.set', (_$, e, next) => {
+    if ((e as { key: string }).key === 'agents') saved = undefined
+    return next(e)
+  })
+  await worker($, on, 'claude-opus-5-6', LONG_5M)
+  saved = { id: 'a1', agentId: 'a1', type: 'general-purpose', description: 'Priced work', model: 'claude-opus-5-6', status: 'running', startedAt: 0, contextTokens: 0, contextMax: 1e6, tokens: 9, costUsd: 1.5, steps: 3, round: 1 }
+  expect(await shows($, /≈\$1\.50 /)).toBeDefined()
+
+  await step($, 'claude-opus-5-6')
+  // 1.5 + (20K × 4 + 10K × 20 + 50K × 0.20 + 50K × 5) / 1M = 2.04; with one-hour writes it is 2.19.
+  expect(await shows($, /≈\$2\.04 /)).toBeDefined()
+})
 
 test('cost: Haiku 4.5 has one price whatever the prompt length', async ($, on) => {
   await worker($, on, 'claude-haiku-4-5', LONG)

@@ -516,9 +516,8 @@ const runModel = (a: AgentRun): string => (a.effort ? `${modelName(a.model)} · 
 // matches a model id wins. A family's last row is its newest price and takes every release
 // not named above it, so one that came after this table costs like the newest one here.
 // When a price changes, name the older releases in a row of their own.
-// The engine reports tokens, not money, so the panel's cost is an estimate. It reports
-// one cache-write count with no split by lifetime; writes are priced at the 1-hour
-// rate (2x input), which is what Claude Code writes on a subscription.
+// The engine reports tokens, not money, so the panel's cost is an estimate. The cache
+// write here is the 1-hour rate (2x input); `costOf` prices the 5-minute ones.
 type Price = [input: number, output: number, cacheRead: number, cacheWrite: number]
 
 const HAIKU: Price = [0.1, 0.5, 0.01, 0.2]
@@ -548,7 +547,12 @@ type Usage = {
   output_tokens: number
   cache_read_input_tokens: number
   cache_creation_input_tokens: number
+  // The cache writes by lifetime: both parts, or neither where no write named one
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
 }
+
+const WRITE_5M = 1.25 // times the input price
 
 const priceOf = (model: string, prompt: number): Price => {
   const id = model.toLowerCase()
@@ -558,14 +562,20 @@ const priceOf = (model: string, prompt: number): Price => {
 
 // `isRequest` says the usage is one model request, which is what a prompt-length price
 // is set by; a turn's sum is priced at the model's ordinary prices.
+// The count of all cache writes is the measure, so no token is priced twice. With lifetimes
+// named, the one-hour part is taken out of it and the rest costs the 5-minute rate, as in
+// `/cost` (a few real requests name less than they wrote); with none named, all is one-hour.
 const costOf = (model: string, u: Usage, isRequest: boolean): number => {
   const prompt = isRequest ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : 0
   const [i, o, r, w] = priceOf(model, prompt)
+  const writes = u.cache_creation_input_tokens || 0
+  const hour = u.ephemeral_5m_input_tokens === undefined ? writes : Math.min(u.ephemeral_1h_input_tokens || 0, writes)
   return (
     ((u.input_tokens || 0) * i +
       (u.output_tokens || 0) * o +
       (u.cache_read_input_tokens || 0) * r +
-      (u.cache_creation_input_tokens || 0) * w) /
+      (writes - hour) * i * WRITE_5M +
+      hour * w) /
     1e6
   )
 }
