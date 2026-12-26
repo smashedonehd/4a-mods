@@ -1584,7 +1584,7 @@ test('one commit of over 5,000 lines on a long branch is stored material: the co
   expect(w.calls.slice(calls).filter(c => c.includes('diff')), 'those pages are read once').toEqual([])
   grow(w, [`${next} ${pages}`, `${pages} c2`, 'c2 c1'], { [pages]: [['src/a.ts', 401]] })
   expect((await commit($, w, next)).context?.[0]).toContain('401 code lines since aaaaaaaaa, where')
-  grow(w, [`${last} ${next}`, `${next} ${pages}`, `${pages} c2`, 'c2 c1'], { [pages]: [['src/a.ts', 5100]], [next]: [['src/a.ts', 4700]] })
+  grow(w, [`${last} ${next}`, `${next} ${pages}`, `${pages} c2`, 'c2 c1'], { [pages]: [['src/a.ts', 5100]], [`${pages}..${next}`]: [['src/a.ts', 401]], [next]: [['src/a.ts', 4700]] })
   await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
   w.session = 's2'
   expect((await commit($, w, last)).context?.[0], 'many commits together are work').toContain('5100 code lines since aaaaaaaaa, where')
