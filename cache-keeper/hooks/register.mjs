@@ -170,7 +170,7 @@ function landingGrowth() {
 }
 
 function landingOverdue() {
-  return landing() && L.noted && (L.steps >= LANDING_STEPS || landingGrowth() >= LANDING_TOKENS)
+  return landing() && L.noted && !!S.turnId && (L.steps >= LANDING_STEPS || landingGrowth() >= LANDING_TOKENS)
 }
 
 // After a request of the landing turn: the card's figures and "stop now" redraw
@@ -233,7 +233,7 @@ async function loadHeld($) {
 // update of the mod) puts in its place: takeDue goes on with it there. `by` is when the module
 // that has it loaded: the old one's last hooks may still run then, and it is out for good.
 const DUE_REF = { plugin: 'cache-keeper', key: 'due' }
-const DUE_MAX = 3 * MIN // each tick writes it anew: an older one was left behind (the mod was off)
+const DUE_MAX = 3 * MIN // each tick writes it anew, in a turn too: an older one was left behind (the mod was off)
 let me = 0
 
 // Changes the record; change(value) gives the new one, or nothing to leave it. Resolves to the
@@ -259,28 +259,29 @@ async function keepDue($, after = P.pending || (P.phase === 'working' ? P.after 
   let isMine = true
   const at = await $.clock.now()
   await changeDue($, (was) => {
-    isMine = !was || was.by <= me
+    isMine = !was || !(was.by > me) // a broken `by` stops nobody
     return isMine && (was || after) && { by: me, id: S.id, after, inTurn: S.working, at }
   })
   return isMine
 }
 
-// The handoff the module before this one had due goes on here, with its choice, or waits on for
-// the running turn's end. At the start, before what was held is let go, and at each tick: a
-// turn's end that came as this module loaded was heard by the old one alone.
-async function takeDue($) {
-  const due = await changeDue($, (was) => was && was.after && was.by < me && { ...was, by: me })
+// Takes over the record of what the module before this one had due. Resolves to it, null for
+// nothing; then takeDue
+function claimDue($) {
+  return changeDue($, (was) => was && was.after && was.by < me && { ...was, by: me })
+}
+
+// The handoff claimed goes on here, with its choice, or waits on for the running turn's end. At
+// the start, before what was held is let go, and at each tick: a turn's end that came as this
+// module loaded was heard by the old one alone.
+async function takeDue($, due) {
   if (!due) return
-  const waits = due.inTurn && (await turnRuns($))
-  // A /clear since, or left behind. The end of a running turn starts an auto handoff by itself
-  if (due.id !== S.id || (waits ? due.after === 'auto' : now - due.at > DUE_MAX)) return void (await keepDue($, ''))
+  // A /clear since, or left behind (one with no true time too). The end of a running turn
+  // starts an auto handoff by itself
+  if (due.id !== S.id || !(Math.abs(now - due.at) <= DUE_MAX) || (S.working && due.after === 'auto')) return void (await keepDue($, ''))
   await readUsage($)
   P.pending = due.after
-  if (waits) {
-    S.working = true
-    startLanding()
-    return
-  }
+  if (S.working) return startLanding()
   offHook($, () => {
     const after = P.pending
     P.pending = ''
@@ -289,13 +290,14 @@ async function takeDue($) {
   }, 50)
 }
 
-// Whether a turn may be running, as the host tells it (a background agent's work counts too)
-async function turnRuns($) {
+// Whether a turn may be running, as the host tells it (a background agent's work counts too);
+// `unknown` when it tells nothing
+async function turnRuns($, unknown = true) {
   try {
     const { state } = await $.session.info()
-    return !state || state.status !== 'idle'
+    return state ? state.status !== 'idle' : unknown
   } catch {
-    return true
+    return unknown
   }
 }
 
@@ -735,7 +737,7 @@ const READ_AGAIN = 1000 // ms before the next try
 // The user's messages for the handoff as userRows() gives them, the handoff this
 // chat started from included: { rows, hasGap, isCut }. hasGap: some may be missing, here or
 // already in that handoff; isCut: the chat goes on from another one, see newTranscript().
-// A read that fails starts over with nothing kept, `left` more times: a chat that changes its
+// A read of its own transcript that fails starts over with nothing kept, `left` more times: a chat that changes its
 // folder as a turn ends has its transcript moved while it is read. Never rejects: without the
 // transcript file it is what $.session.messages() has, and a toast says what that lacks.
 async function userMessages($, messages, left = 2) {
@@ -1410,6 +1412,7 @@ async function refreshHandoff($) {
 async function queueSkillHandoff($, args) {
   if (handoffInFlight()) return
   now = await $.clock.now()
+  S.working = true // a module that loaded in this turn may not know: the skill is called in one
   startLanding(true) // the skill's own text is the wind-down note
   P.pending = afterFromArgs(args)
   await keepDue($)
@@ -1418,6 +1421,12 @@ async function queueSkillHandoff($, args) {
 
 function handoffInFlight() {
   return !!P.pending || P.phase === 'working'
+}
+
+// The queued handoff starts now that its turn is over: once, also when turn.complete and a tick
+// both see that
+function startQueued($, ms) {
+  offHook($, () => P.pending && runPipeline($, P.pending), ms)
 }
 
 // "stop now" on the card: the person ends the turn the handoff waits for
@@ -2347,12 +2356,12 @@ async function tick($) {
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
-  await (P.pending || P.phase ? keepDue($) : takeDue($))
-  // The turn a taken handoff waits for ended as this module loaded
-  if (landing() && !(await turnRuns($))) {
+  // The turn that ran as this module loaded ended then too, heard by the old one alone
+  if (S.working && !(await turnRuns($))) {
     S.working = false
-    offHook($, () => runPipeline($, P.pending || 'ask'))
+    startQueued($, 0)
   }
+  await (P.pending || P.phase ? keepDue($) : takeDue($, await claimDue($)))
   await readRecording($)
   await applyRemoteCommands($)
   await keepWarmStep($)
@@ -2432,10 +2441,17 @@ export function register(on, options) {
 
   on('session.start', async ($, e, next) => {
     me = now = await $.clock.now()
+    // Above the last module's also once the clock was set back, or this one gives way to it for good
+    await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
+    // Before another hook of this module can write over it
+    const due = await claimDue($)
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     S.id = await $.session.id()
     // Read before a turn's start or end during this hook writes a new one
     const was = await $.store.get('hb:' + S.id).catch(() => null)
+    // A turn that runs as this module loads: the old one heard its start. Its end may be heard
+    // here during this hook
+    if ((due ? due.inTurn : was && was.state !== 'idle') && (await turnRuns($, !!due)) && !S.lastTurnEnd) S.working = true
     S.cwd = await $.session.cwd()
     windows = /^[A-Za-z]:/.test(home) || /^[A-Za-z]:/.test(S.cwd)
     S.label = basename(S.cwd)
@@ -2448,7 +2464,7 @@ export function register(on, options) {
       if (!(await healStore($, err))) throw err
       await loadSettings($)
     }
-    await takeDue($)
+    await takeDue($, due)
     await loadHeld($)
     await readRecording($)
     names.cache = (await registerCommand($, 'cache', 'Cache Keeper status and settings', '[ttl 5|60|auto] [guard on|off] [big 150k] [alerts on|off] [handoff 300k|off|auto on|off] [autoclear on|off]')) || names.cache
@@ -2600,7 +2616,8 @@ export function register(on, options) {
     // let go by Keep chat or Open file, one that could not be held, a report):
     // it is not in that handoff, so Clear and continue writes a fresh one first
     if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
-    if (handoffInFlight()) await keepDue($)
+    // An auto handoff due and not begun is off: this turn's end starts it
+    if (handoffInFlight() || autoHandoffDue()) await keepDue($)
     await heartbeat($, true)
     return next(e)
   })
@@ -2608,6 +2625,7 @@ export function register(on, options) {
   // Each main-loop request: did it read the cache, or rewrite it?
   on('turn.step', async function* ($, e, next) {
     const startedAt = await $.clock.now()
+    if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
     const result = yield* next(e)
     if (e.agentId || !result) return result
     if (L.noted && landing()) L.steps++
@@ -2657,9 +2675,9 @@ export function register(on, options) {
     await readUsage($)
     // A handoff queued behind this turn starts now, off this hook (the fork
     // needs the turn's end). An interrupted turn starts it too: "stop now".
+    if (!overlapped && handoffInFlight()) await keepDue($) // no longer in a turn
     if (!overlapped && P.pending) {
-      await keepDue($)
-      offHook($, () => runPipeline($, P.pending || 'ask'), 50)
+      startQueued($, 50)
     } else if (!overlapped && P.autoWait) {
       // The armed auto clear: the turn just ended, so its handoff is out of date
       cancelAutoClear()
