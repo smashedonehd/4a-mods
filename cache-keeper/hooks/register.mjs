@@ -925,7 +925,8 @@ function continuationHead(plan, goal = '', isArmed = true) {
 // the user sees only that a plugin sent a prompt, and a mod cannot change that label
 export function firstReply(at, path) {
   const file = path ? ' After those lines, if you have the tool SendUserFile (it may be a deferred one), send me the handoff file with it; if you do not, say nothing of it.' : ''
-  return `${FIRST_REPLY} with two or three short lines in the language I write in: that you continue from the handoff written at ${fileStamp(at).slice(-4).replace(/..$/, ':$&')}, what is in progress, and what waits for me. Then go on with the work as usual.${file}`
+  const written = at ? ` written at ${fileStamp(at).replace(/-(\d\d)(\d\d)$/, ' $1:$2')}` : ''
+  return `${FIRST_REPLY} with two or three short lines in the language I write in: that you continue from the handoff${written}, what is in progress, and what waits for me. Then go on with the work as usual.${file}`
 }
 
 // The head, its first line saying that the handoff's last n messages of the user are new

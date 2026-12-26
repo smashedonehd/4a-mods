@@ -1939,6 +1939,11 @@ await check('ready card: Clear and continue clears and sends the handoff with it
   assert.equal(texts(await s.render()).includes('Handoff ready'), false)
 })
 
+await check('the words that ask for the first reply: with the day and the file, and with neither', () => {
+  assert.equal(firstReply(new Date(2026, 11, 25, 15, 5).getTime(), '/x.md'), 'Start your reply to this message, before any tool call, with two or three short lines in the language I write in: that you continue from the handoff written at 2026-12-25 15:05, what is in progress, and what waits for me. Then go on with the work as usual. After those lines, if you have the tool SendUserFile (it may be a deferred one), send me the handoff file with it; if you do not, say nothing of it.')
+  assert.equal(firstReply(), 'Start your reply to this message, before any tool call, with two or three short lines in the language I write in: that you continue from the handoff, what is in progress, and what waits for me. Then go on with the work as usual.')
+})
+
 await check('the first reply is asked to say where things stand, with the time the handoff was written: sent, from disk and in the prompt box', async () => {
   // The lines of the head that ask for it
   const asks = (text) => text.split('\n\n')[0].split('\n').filter((l) => l.startsWith('Start your reply'))
@@ -1949,7 +1954,7 @@ await check('the first reply is asked to say where things stand, with the time t
   T += 5 * HOUR
   await s.press('ck-ho-clear')
   assert.deepEqual(asks(s.sent[0].text), [firstReply(T - 5 * HOUR, '/x.md')])
-  assert.match(asks(s.sent[0].text)[0], /before any tool call.* written at 09:05,/)
+  assert.match(asks(s.sent[0].text)[0], /before any tool call.* written at 2026-11-10 09:05,/)
   assert.match(asks(s.sent[0].text)[0], /SendUserFile/)
   // From disk, in another chat, in the afternoon
   T = new Date(2026, 10, 10, 15, 0).getTime()
@@ -1960,7 +1965,7 @@ await check('the first reply is asked to say where things stand, with the time t
   T += HOUR
   const b = await boot('/w/first2', 'first003-0', { box: true, onSubmit: () => ({ drop: 'a limit' }) })
   await b.run('handoff', 'continue')
-  assert.match(asks(b.sent[0].text)[0], / written at 15:00,/)
+  assert.match(asks(b.sent[0].text)[0], / written at 2026-11-10 15:00,/)
   assert.deepEqual(asks(b.fills[0].text), asks(b.sent[0].text), 'in the prompt box too')
   // One that has no file: none is asked for
   files.set(record, JSON.stringify({ ...JSON.parse(saved), path: '' }))
@@ -4447,6 +4452,7 @@ await check('a handoff that could not be sent: no /goal into the empty chat, and
   assert.ok(line.endsWith(': ' + COND), line)
   assert.match(line, /not set in this chat yet/)
   assert.ok(!/Cache Keeper sets it again/.test(s.fills[0].text))
+  assert.match(s.fills[0].text, /^Start your reply to this message/m, 'the first reply is asked there too')
 })
 
 await check('the desktop band keeps its auto clear tag and keep-warm Select, and no skill tags', async () => {
