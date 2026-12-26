@@ -4361,7 +4361,7 @@ await check('a turn that ends past the limit as the mod reloads, its end heard b
         await s.fire('turn.start', { turnId: 't2' })
         s.opts.usage = { context: { tokens: 460000, window: 1000000 } } // past the card's snooze
       }
-    }, { ...AT_LIMIT }, { ticks, status: 'idle' })
+    }, AT_LIMIT, { ticks, status: 'idle' })
     await flush(r.timers)
     const before = r.files()
     await r.old.end({ turnId: args ? 't2' : 'busy' })

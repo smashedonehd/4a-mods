@@ -730,13 +730,14 @@ async function withEarlier($, own) {
   }
 }
 
+const READ_AGAIN = 1000 // ms before the next try
+
 // The user's messages for the handoff as userRows() gives them, the handoff this
 // chat started from included: { rows, hasGap, isCut }. hasGap: some may be missing, here or
 // already in that handoff; isCut: the chat goes on from another one, see newTranscript().
 // A read that fails starts over with nothing kept, `left` more times: a chat that changes its
 // folder as a turn ends has its transcript moved while it is read. Never rejects: without the
 // transcript file it is what $.session.messages() has, and a toast says what that lacks.
-const READ_AGAIN = 1000 // ms before the next try
 async function userMessages($, messages, left = 2) {
   const own = newTranscript()
   let found = { rows: [], hasGap: false }
@@ -862,7 +863,7 @@ async function runPipeline($, after = 'ask') {
   H.clearDue = false
   startTicker($)
   try {
-    if (!(await keepDue($))) throw new Error('a newer module writes it')
+    if (!(await keepDue($))) return // a newer module writes it
     now = await $.clock.now()
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
@@ -899,7 +900,7 @@ async function runPipeline($, after = 'ask') {
       return r
     }, () => `${Math.max(1, Math.round((now - P.stepAt) / 1000))} s`)
     // Given up before the save: from here on a reload starts no second one
-    if (!(await keepDue($, ''))) throw new Error('a newer module writes it')
+    if (!(await keepDue($, ''))) return
     const saved = await runStep($, 5, async () => {
       const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words, g.hasGap))
       const text = red.text.trim()
@@ -2348,7 +2349,7 @@ async function tick($) {
   }
   await (P.pending || P.phase ? keepDue($) : takeDue($))
   // The turn a taken handoff waits for ended as this module loaded
-  if (P.pending && S.working && !(await turnRuns($))) {
+  if (landing() && !(await turnRuns($))) {
     S.working = false
     offHook($, () => runPipeline($, P.pending || 'ask'))
   }
@@ -2599,7 +2600,7 @@ export function register(on, options) {
     // let go by Keep chat or Open file, one that could not be held, a report):
     // it is not in that handoff, so Clear and continue writes a fresh one first
     if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
-    if (P.pending || P.phase === 'working') await keepDue($)
+    if (handoffInFlight()) await keepDue($)
     await heartbeat($, true)
     return next(e)
   })
