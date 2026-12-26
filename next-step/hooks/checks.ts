@@ -121,16 +121,22 @@ export const nameIn = <L extends Local>(locals: readonly L[], text: string): L |
 /** A pull request by its number, which says nothing of the branch; a skill takes the bare number. */
 export const namesPr = (text: string): boolean => /^\s*#?\d+\s*$|\bPR[\s#]*\d|\bpull(?:\/| request[\s#]*)\d/i.test(text)
 
+// Claude's own folder may be a repository too, and every brief and note lies in it
+const NOTES = /(?:^|\/)\.claude$/
+
 /**
  * The branch that `text` names, by its name or else by the folder of its checkout. Undefined when it names none;
  * null when it names several and none clearly, one that is only on the remote, or the folder of the base branch.
+ * `near` are the repositories the chat works in: Claude's own folder names its branch only there, and beside no other.
  */
-export const namedIn = <L extends Local>(locals: readonly L[], text: string, home?: string): L | null | undefined => {
+export const namedIn = <L extends Local>(locals: readonly L[], text: string, home?: string, near: readonly string[] = []): L | null | undefined => {
   const said = plain(text)
   const only = (some: readonly L[]) => (some.length === 1 && !some[0]?.isRemote ? (some[0] as L) : null)
   const byFolder = locals.filter(l => l.top && namesFolder(said, l.top))
   // A worktree inside another checkout names both folders: the inner one is meant
-  const inner = byFolder.filter(l => !byFolder.some(o => o !== l && plain(o.top ?? '').startsWith(`${plain(l.top ?? '')}/`)))
+  const innermost = byFolder.filter(l => !byFolder.some(o => o !== l && plain(o.top ?? '').startsWith(`${plain(l.top ?? '')}/`)))
+  const others = innermost.filter(l => !NOTES.test(plain(l.top ?? '')))
+  const inner = others.length ? others : innermost.filter(l => near.includes(l.repo))
   const named = byName(locals, said)
   if (named.length) {
     const isOneName = named.every(l => l.branch === named[0]?.branch)

@@ -197,7 +197,7 @@ const localsNear = async ($: EngineInterface, here?: Branch): Promise<Local[]> =
 const ownerOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Branch | null | undefined> => {
   const here = folder === undefined ? undefined : await placeOf($, folder)
   const locals = await localsNear($, here)
-  const named = namedIn(locals, text, here?.repo)
+  const named = namedIn(locals, text, here?.repo, reposNear(here))
   if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   // A branch that is only reviewed here is somebody else's to finish

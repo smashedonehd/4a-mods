@@ -159,3 +159,18 @@ test('the branch a prompt names, by name or folder', () => {
   expect(namedIn([one, twin], 'feat/one')).toBe(null)
   expect(namedIn([one, twin], 'feat/one', 'S'), 'the repository at hand').toBe(twin)
 })
+
+test('Claude’s own folder names its branch only to a chat that works there, and beside no other checkout', () => {
+  const w = (branch: string, top: string, repo = 'R') => ({ repo, branch, top, isBase: false })
+  const home = w('main', 'C:/Users/u/.claude', 'H')
+  const inside = w('fix/h', 'C:/Users/u/.claude/worktrees/h', 'H')
+  const one = w('feat/one', 'D:/work/one')
+  const all = [home, inside, one]
+  const brief = 'Read C:/Users/u/.claude/notes/x/BRIEF.md and do what it says.'
+  expect(namedIn(all, brief)).toBeUndefined()
+  expect(namedIn(all, brief, 'R', ['R']), 'at work elsewhere').toBeUndefined()
+  expect(namedIn(all, brief, 'H', ['H'])).toBe(home)
+  for (const near of [[], ['R'], ['R', 'H']]) expect(namedIn(all, `${brief} The work is in D:/work/one.`, 'R', near), `near ${near}`).toBe(one)
+  expect(namedIn(all, `${brief} Review feat/one.`)).toBe(one)
+  expect(namedIn(all, 'Look at C:\\Users\\u\\.claude\\worktrees\\h\\hooks')).toBe(inside)
+})
