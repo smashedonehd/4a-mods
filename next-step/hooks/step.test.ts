@@ -548,6 +548,15 @@ test('all of a long branch, refused by one that saw only what was new: a review 
   for (const f of [facts(), whole()]) expect(stepText(f, [simplify, review({ verdict: 'NOT READY' })]), 'any other refusal').toContain('and commit; a re-review follows.')
 })
 
+test('all of a long branch, refused by one that saw all of it: a READY for what is new does not lift that, and the reason says why', () => {
+  const bad = review({ commit: 'h1', verdict: 'NOT READY', begun: 1, done: 2 })
+  const good = part(review({ agent: 'p1', begun: 3, done: 4 }))
+  expect(stepText(whole(), [simplify, bad, good])).toContain('a review said NOT READY, and a READY of one that was asked only about what is new does not lift it. Next: the same reviewer (SendMessage to r1,')
+  expect(stepText(whole(), [simplify, { ...bad, commit: 'h2' }, { ...good, agent: 'r1' }]), 'on the refused commit').toContain('a READY of one that was asked only about what is new does not lift it. Next: fix')
+  expect(stepText(whole(), [simplify, { ...bad, commit: 'h2' }, review({ agent: 'r2', begun: 3, done: 4 })])).toContain('a READY of another reviewer on the same commit does not lift it')
+  expect(stepText(whole(), [simplify, { ...bad, done: 5 }, good])).toContain('a READY that began before that does not lift it')
+})
+
 test('doing what a denied merge asks of a long branch ends in the merge, whatever was checked before', () => {
   const partial = [[], [part(simplify)], [part(simplify), part(review({ commit: 'c0' }))], [part(review({ commit: 'c0', verdict: 'NOT READY' }))], [part(simplify), part(review({ commit: 'c1', verdict: 'NOT READY' }))]] as Check[][]
   for (const before of partial)

@@ -241,7 +241,7 @@ const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   const since = counted(f, checks).at(-1)
   if (open?.verdict === 'NOT READY' && since?.verdict === 'READY' && (step === 'fix' || step === 'rereview'))
-    return `a review said NOT READY, and a READY ${isAfter(since, open) ? 'of another reviewer on the same commit' : 'that began before that'} does not lift it`
+    return `a review said NOT READY, and a READY ${lifts(since, open) ? 'of one that was asked only about what is new' : isAfter(since, open) ? 'of another reviewer on the same commit' : 'that began before that'} does not lift it`
   switch (step) {
     case 'simplify':
       return passRanges(f, checks) ? `${unseen(f, checks)} code lines are new since the last simplify pass` : `over ${LARGE} and no simplify pass ${f.isWhole ? 'over all of it ' : ''}yet`
