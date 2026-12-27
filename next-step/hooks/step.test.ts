@@ -470,8 +470,21 @@ test('a branch counted from where it was first seen: every text names what is ne
   expect(due({ ...again, sincePass: { lines: 400, fixes: [] } }, [simplify, review()]), 'less than a piece asks for no other pass').toBe('ship')
   const merged = '`git log -p --first-parent --no-merges '
   expect(stepText(long({ lines: 401, hasMerges: true }), []), 'without what a merge brought in').toContain(`the new code of feat/x, ${merged}f1abcdefg..feat/x\`,`)
-  expect(stepText(long({ changed: ['a.ts'], changedLines: 401, hasMerges: true }), [review({ commit: 'c1' })])).toContain(`looks at ${merged}c1..feat/x\``)
+  expect(stepText(long({ changed: ['a.ts'], changedLines: 401, hasMerges: true }), [{ ...review({ commit: 'c1' }), isPartial: true }])).toContain(`${known('review').slice(1, -1)}) looks at ${merged}c1..feat/x\``)
   expect(lockText(long(), [], 5)).toContain(known('review'))
+})
+
+test('a look at what came since a check of all of a long branch makes it one of all of it: the order names that range and leaves out no merge', () => {
+  const range = '`origin/dev...feat/x` and the folder of its checkout in its prompt'
+  const f = long({ lines: 900, hasMerges: true, changed: ['a.ts'], changedLines: 401 })
+  const passed = { ...simplify, commit: 'p1' }
+  const again = { ...f, sincePass: { lines: 450, fixes: [] } }
+  for (const isPartial of [undefined, true] as const) {
+    const said = (kind: string, from: string) => (isPartial ? [`"${kind}" first in its description or name, the branch and`, `\`git log -p --first-parent --no-merges ${from}..feat/x\``] : [`"${kind}" first in its description or name, ${range}`, `\`git diff ${from}..feat/x\``])
+    for (const text of said('simplify', 'p1')) expect(stepText(again, [{ ...passed, isPartial }, review()])).toContain(text)
+    for (const agent of ['r1', undefined]) for (const text of said('review', 'c1')) expect(stepText(f, [passed, { ...review({ commit: 'c1' }), agent, isPartial }]), String(agent)).toContain(text)
+  }
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 401 }), [simplify, review({ commit: 'c1' })]), 'any other branch').not.toContain('...')
 })
 
 /** All of a long-lived branch, as a merge is judged. */

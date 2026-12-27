@@ -102,7 +102,7 @@ type Range = { from: string; to?: string }
  * From where the last simplify pass left the branch, in ranges up to the head: the fixes of what a review refused,
  * from its NOT READY to the next verdict, and the work outside them.
  */
-export const passRanges = (f: Facts, all: readonly Check[]): { from: string; work: Range[]; fixes: Range[] } | undefined => {
+export const passRanges = (f: Facts, all: readonly Check[]): { from: string; isPartial?: true; work: Range[]; fixes: Range[] } | undefined => {
   const checks = ofAll(f, all)
   const at = checks.findLastIndex(c => c.kind === 'simplify')
   const pass = checks[at]
@@ -113,7 +113,7 @@ export const passRanges = (f: Facts, all: readonly Check[]): { from: string; wor
   const looks = turns([...before, ...checks.slice(at + 1)]).map(c => (before.includes(c) || !isAfter(c, pass) ? { ...c, commit: from } : c))
   const ranges = [pass, ...looks].map((c, i) => ({ isFix: c.verdict === 'NOT READY', from: c.commit, to: looks[i]?.commit })).filter(r => r.from !== r.to)
   const only = (isFix: boolean) => ranges.filter(r => r.isFix === isFix).map(r => ({ from: r.from, to: r.to }))
-  return { from, work: only(false), fixes: only(true) }
+  return { from, isPartial: pass.isPartial, work: only(false), fixes: only(true) }
 }
 
 /** Lines of code that no simplify pass has seen. Fixes after a review are none, unless they are a piece of work themselves. */
@@ -184,10 +184,12 @@ const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
 /** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
 const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
 
+/** Whether a check is asked for that counts for all of the branch: at a merge, and where it goes on from `last`, one of all of it. Then its prompt says so, and is shown all that came since, merges too. */
+const isOfAll = (f: Facts, last?: Pick<Check, 'isPartial'>) => !!f.isWhole || (!!f.from && !!last && !last.isPartial)
 /** What a prompt has to name to be about this branch, all of it where that is asked for. One called `master` is known by its folder only. */
-const named = (f: Facts) => (f.isWhole ? `\`${f.base}...${f.branch}\` and the folder of its checkout` : f.branch)
+const named = (f: Facts, isAll = !!f.isWhole) => (isAll ? `\`${f.base}...${f.branch}\` and the folder of its checkout` : f.branch)
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, ${f.isWhole ? named(f) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
+const known = (kind: Check['kind'], f: Facts, isAll = !!f.isWhole) => `"${kind}" first in its description or name, ${isAll ? named(f, isAll) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
 
 const COMPARES =
   ' It compares every new function, component and type with the whole project, the rest of the branch included: is it there already, is the same done in another way, does it fit the code around it; and it uses what is there.' +
@@ -196,20 +198,21 @@ const VERDICT = 'READY (nothing of medium weight or worse is open; small finding
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 
-const showing = (f: Facts, from: string) => `\`git ${f.hasMerges ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\``
+const showing = (f: Facts, from: string, isAll = false) => `\`git ${f.hasMerges && !isAll ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\``
 /** What a re-review looks at. One that saw only what was new goes on from the last look at all of it. */
 const toLookAt = (f: Facts, checks: readonly Check[]) => {
   const open = openReview(f, checks)
-  return showing(f, (f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open)?.commit ?? '')
+  return showing(f, (f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open)?.commit ?? '', isOfAll(f, open))
 }
-const newCode = (f: Facts, from: string) => `the new code of ${f.branch}, ${showing(f, from)},`
+const newCode = (f: Facts, from: string, isAll = false) => `the new code of ${f.branch}, ${showing(f, from, isAll)},`
 
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   switch (step) {
     case 'simplify': {
-      const from = (unseen(f, checks) > LARGE ? passRanges(f, checks)?.from : undefined) ?? f.from
-      return `one agent on Sonnet simplifies ${from ? newCode(f, from) : `all the changed code of ${f.branch}`} (${known('simplify', f)}) and commits its changes itself.${COMPARES}`
+      const pass = unseen(f, checks) > LARGE ? passRanges(f, checks) : undefined
+      const from = pass?.from ?? f.from
+      return `one agent on Sonnet simplifies ${from ? newCode(f, from, isOfAll(f, pass)) : `all the changed code of ${f.branch}`} (${known('simplify', f, isOfAll(f, pass))}) and commits its changes itself.${COMPARES}`
     }
     case 'review':
       return (
@@ -223,7 +226,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     }
     case 'rereview':
       return (
-        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f)})` : `a reviewer on ${strongEnough(f)} (${known('review', f)})`} ` +
+        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f, isOfAll(f, open))})` : `a reviewer on ${strongEnough(f)} (${known('review', f, isOfAll(f, open))})`} ` +
         `looks at ${toLookAt(f, checks)} and ends with ${VERDICT}.`
       )
     default: {
