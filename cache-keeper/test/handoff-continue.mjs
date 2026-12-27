@@ -69,7 +69,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
-// the session is doing: busy, waiting or idle)
+// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   T++ // no two modules load at the same moment
@@ -147,7 +147,10 @@ async function boot(cwd, id, opts = {}) {
       },
     },
     store: {
-      get: async (k) => store.get(k) ?? null,
+      get: async (k) => {
+        if (opts.noSettings && k === 'settings') throw new Error('EBUSY')
+        return store.get(k) ?? null
+      },
       set: async (k, v) => void store.set(k, v),
       delete: async (k) => void store.delete(k),
       keys: async () => [...store.keys()],
@@ -199,7 +202,8 @@ async function boot(cwd, id, opts = {}) {
     for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async () => below)
     return out
   }
-  await fire('session.start', {})
+  // As the host does, a start that throws is passed over
+  await fire('session.start', {}).catch((err) => { if (!opts.noSettings) throw err })
   await settle()
   if (working) await fire('turn.start', { turnId: 'busy' })
   const run = async (command, args = '') => {
@@ -4727,6 +4731,13 @@ await check('a Stop hook that sends Claude back does not end the turn: no write 
     await flush(r.timers)
     assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
   }
+})
+
+await check('a start that cannot read the settings leaves no handoff claimed: the next turn past the limit starts one', async () => {
+  const r = await reloaded('rl000078-0', (s) => s.fire('tool.call', SKILL), { ...AT_LIMIT, status: 'busy' }, { noSettings: true })
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.equal(r.next.prompts.length, 1)
 })
 
 // ======================= keep warm across a reload =======================

@@ -2470,7 +2470,10 @@ export function register(on, options) {
     try {
       await loadSettings($)
     } catch (err) {
-      if (!(await healStore($, err))) throw err
+      if (!(await healStore($, err))) {
+        claimed = null // nothing goes on with it, and it must not keep an auto handoff from starting
+        throw err
+      }
       await loadSettings($)
     }
     // A turn that runs as this module loads: the old one heard its start, and told its last
