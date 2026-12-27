@@ -1,5 +1,3 @@
-// Shared source. Copied into each mod's hooks/ folder by _dev/sync-shared.mjs.
-
 export function tokens(n) {
   const v = Number(n) || 0
   if (v >= 1e6) return (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + 'M'
