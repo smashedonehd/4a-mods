@@ -52,9 +52,9 @@ ${moves('.run .print-2', 'print-2', { 0: 'transform:translateX(-34px)', 34: 'tra
 ${moves('.run .sheet', 'sheet', { 0: 'transform:none', 2: 'transform:translateY(-1.8px)', 5: 'transform:none', 28: 'transform:none' }, FAST)}
 ${moves('.run .total', 'total', { 0: 'transform:none', 49: 'transform:none', 52: 'transform:scale(1.12)', 56: 'transform:none' }, FAST)}
 
-${moves('.run .cursor', 'cursor', { 0: 'opacity:1;transform:none', 6: 'opacity:0;transform:none', 11: 'opacity:1;transform:none', 17: 'opacity:0;transform:none', 22: 'opacity:1;transform:none', 28: 'opacity:1;transform:translateX(8.5px)', 34: 'opacity:1;transform:translateX(17px)', 40: 'opacity:0;transform:translateX(17px)', 56: 'opacity:0;transform:translateX(17px)' }, { fps: 16, isHeld: true })}
-${moves('.run .key-1', 'key-1', { 0: 'opacity:0', 28: 'opacity:1', 56: 'opacity:1' }, { fps: 16, isHeld: true })}
-${moves('.run .key-2', 'key-2', { 0: 'opacity:0', 34: 'opacity:1', 56: 'opacity:1' }, { fps: 16, isHeld: true })}
+${moves('.run .cursor', 'cursor', { 0: 'opacity:1;transform:none', 6: 'opacity:0;transform:none', 11: 'opacity:1;transform:none', 17: 'opacity:0;transform:none', 22: 'opacity:1;transform:none', 28: 'opacity:1;transform:translateX(8.5px)', 34: 'opacity:1;transform:translateX(17px)', 40: 'opacity:0;transform:translateX(17px)', 56: 'opacity:0;transform:translateX(17px)' }, { ...FAST, isHeld: true })}
+${moves('.run .key-1', 'key-1', { 0: 'opacity:0', 28: 'opacity:1', 56: 'opacity:1' }, { ...FAST, isHeld: true })}
+${moves('.run .key-2', 'key-2', { 0: 'opacity:0', 34: 'opacity:1', 56: 'opacity:1' }, { ...FAST, isHeld: true })}
 ${moves('.run .lines', 'lines', { 0: 'transform:none', 43: 'transform:none', 49: 'transform:translateY(-36px)', 56: 'transform:translateY(-36px)' }, FAST)}
 
 .quiet .sign{opacity:.7;animation:breathe 6s steps(24) infinite}

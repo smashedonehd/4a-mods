@@ -14,7 +14,7 @@ const PALETTES: Record<Subject, Palette> = {
   terminal: { deep: '#4a0f63', main: '#ff4fa8', accent: '#7d4dff', bright: '#ff9be0', white: '#fff0fb', tint: '#33104f', flood: '#7d4dff' },
 }
 
-// --time, --beats and --phase are one part's length, the same in beats, and start: see `loop`
+// --time, --beats and --phase are one part's length, the same in beats, and start: see `loopAt`
 const css = `
 .glow,.tumble,.ring,.spin{mix-blend-mode:screen}
 .grow{transform:scale(calc(.16 + .86*var(--to)));animation:grow .95s cubic-bezier(.3,.05,.25,1) both}
