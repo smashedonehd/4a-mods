@@ -520,6 +520,7 @@ test('all of a long branch: the texts say so and name the range that makes a che
   const done = stepText(long(), [review()])
   expect(done).toContain('every check of what is new is done. Next: fix the small findings')
   expect(done).toContain("then push as the person's or the project's rules say. A merge is judged by all of feat/x, also by what was there before.")
+  expect(stepText(long({ skipped: 'h2' }), []), 'let through').toContain('Next: push, PR and merge as')
 })
 
 test('doing what a denied merge asks of a long branch ends in the merge, whatever was checked before', () => {

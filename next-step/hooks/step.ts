@@ -222,7 +222,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
       )
     }
     default:
-      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}${f.from ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : `push, PR and merge as the person's or the project's rules say.`}`
+      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}${f.from && f.skipped !== f.head ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : `push, PR and merge as the person's or the project's rules say.`}`
   }
 }
 
