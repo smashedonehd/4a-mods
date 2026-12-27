@@ -24,7 +24,7 @@ type Held = {
    * was shown. Absent too where nobody knows
    */
   newOn?: string
-  /** What it was compared with then, or when a merge was denied last: for when nothing else says so any more, and to know the range of all of it in a prompt */
+  /** What it was compared with then, or when a merge was denied last: for when nothing else says so any more, and to know a prompt about all of it */
   base?: string
 }
 /** What a check is asked to look at. */
@@ -188,7 +188,7 @@ const watch = async ($: EngineInterface, place: Watched, began?: number): Promis
     const now = Math.floor((began ?? (await $.clock.now())) / 1000)
     // Once and for all: a branch that grows long under these eyes was asked about in time. One with an upstream only is where work is collected and pushed
     const since = known ?? (checks.some(c => c.kind === 'simplify') ? 0 : found && (await attempt($, async () => (!found.isUsual || (await isLong($, place.repo, found.base, ref, now)) ? now : 0))))
-    // Where there is only an upstream to compare it with it may hold nothing older
+    // With only an upstream to compare it with, all of it may be new
     const isNew = known === undefined && since && found && (await attempt($, async () => (await commitsOf($, place.repo, found.base, ref)).every(c => c.at >= since)))
     await keep($, key, held => {
       held.isWorkedOn = true
@@ -227,8 +227,8 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const isNew = newOn === base && !commits.some(isLeftOut)
   facts.isWhole = isWhole && !!since && !isNew
   // What was merged last is still there until the base is fetched, or after a squash the branch reset, but had its checks
-  const had = behind(commits, merged ?? '')
-  if (newOn && (newOn !== base || commits.some(c => isLeftOut(c) && !had.has(c.id)))) await keep($, key, held => void delete held.newOn)
+  const mergedLast = behind(commits, merged ?? '')
+  if (newOn && (newOn !== base || commits.some(c => isLeftOut(c) && !mergedLast.has(c.id)))) await keep($, key, held => void delete held.newOn)
   if (due(facts, checks) === 'none') return state
   const start = facts.from
   const byId = new Map(commits.map(c => [c.id, c]))

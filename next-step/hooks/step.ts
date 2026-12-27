@@ -184,12 +184,14 @@ const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
 /** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
 const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
 
-/** Whether a check is asked for that counts for all of the branch: at a merge, and where it goes on from `last`, one of all of it. Then its prompt says so, and is shown all that came since, merges too. */
+/** Whether the check asked for counts for all of the branch: at a merge, and where it goes on from a `last` that did. Then its prompt names the range, and its diff leaves out no merge. */
 const isOfAll = (f: Facts, last?: Pick<Check, 'isPartial'>) => !!f.isWhole || (!!f.from && !!last && !last.isPartial)
-/** What a prompt has to name to be about this branch, all of it where that is asked for. One called `master` is known by its folder only. */
-const named = (f: Facts, isAll = !!f.isWhole) => (isAll ? `\`${f.base}...${f.branch}\` and the folder of its checkout` : f.branch)
+/** Whether the open review saw only what is new, where all of the branch is judged: a look at its fix alone is not enough. */
+const sawOnlyNew = (f: Facts, open: Check | undefined) => !!f.isWhole && !!open?.isPartial
+/** What a prompt has to name to be about all of this branch. One called `master` is known by its folder only. */
+const wholeOf = (f: Facts) => `\`${f.base}...${f.branch}\` and the folder of its checkout`
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind'], f: Facts, isAll = !!f.isWhole) => `"${kind}" first in its description or name, ${isAll ? named(f, isAll) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
+const known = (kind: Check['kind'], f: Facts, isAll = !!f.isWhole) => `"${kind}" first in its description or name, ${isAll ? wholeOf(f) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
 
 const COMPARES =
   ' It compares every new function, component and type with the whole project, the rest of the branch included: is it there already, is the same done in another way, does it fit the code around it; and it uses what is there.' +
@@ -202,7 +204,8 @@ const showing = (f: Facts, from: string, isAll = false) => `\`git ${f.hasMerges 
 /** What a re-review looks at. One that saw only what was new goes on from the last look at all of it. */
 const toLookAt = (f: Facts, checks: readonly Check[]) => {
   const open = openReview(f, checks)
-  return showing(f, (f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open)?.commit ?? '', isOfAll(f, open))
+  const from = sawOnlyNew(f, open) ? ofAll(f, counted(f, checks)).at(-1) : open
+  return showing(f, from?.commit ?? '', isOfAll(f, open))
 }
 const newCode = (f: Facts, from: string, isAll = false) => `the new code of ${f.branch}, ${showing(f, from, isAll)},`
 
@@ -212,7 +215,8 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'simplify': {
       const pass = unseen(f, checks) > LARGE ? passRanges(f, checks) : undefined
       const from = pass?.from ?? f.from
-      return `one agent on Sonnet simplifies ${from ? newCode(f, from, isOfAll(f, pass)) : `all the changed code of ${f.branch}`} (${known('simplify', f, isOfAll(f, pass))}) and commits its changes itself.${COMPARES}`
+      const isAll = isOfAll(f, pass)
+      return `one agent on Sonnet simplifies ${from ? newCode(f, from, isAll) : `all the changed code of ${f.branch}`} (${known('simplify', f, isAll)}) and commits its changes itself.${COMPARES}`
     }
     case 'review':
       return (
@@ -220,15 +224,17 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
     case 'fix': {
+      // Where a look at the fix alone opens no merge, what does is said at once: the step that is due at a head nobody refused
       const fixed = { ...f, head: '' }
-      // Where a look at the fix alone opens no merge, what does is said at once
-      return `fix what the review found, the small findings too, and commit; ${f.isWhole && open?.isPartial ? `then ${action(due(fixed, checks), fixed, checks)}` : 'a re-review follows.'}`
+      return `fix what the review found, the small findings too, and commit; ${sawOnlyNew(f, open) ? `then ${action(due(fixed, checks), fixed, checks)}` : 'a re-review follows.'}`
     }
-    case 'rereview':
+    case 'rereview': {
+      const asKnown = known('review', f, isOfAll(f, open))
       return (
-        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f, isOfAll(f, open))})` : `a reviewer on ${strongEnough(f)} (${known('review', f, isOfAll(f, open))})`} ` +
+        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${asKnown})` : `a reviewer on ${strongEnough(f)} (${asKnown})`} ` +
         `looks at ${toLookAt(f, checks)} and ends with ${VERDICT}.`
       )
+    }
     default: {
       const merge = `push, PR and merge as the person's or the project's rules say.`
       if (f.skipped === f.head) return merge
@@ -279,10 +285,10 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const open = openReview(f, checks)
   const last = lastReview(f, checks)
   const name = isPass ? 'simplify' : 'review'
-  const lost = `was not recorded${f.isWhole ? ' as one of all of it' : ''}: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name ${f.isWhole ? named(f) : 'the branch'}.`
-  const asked = `with ${named(f)} in the message`
+  const lost = `was not recorded${f.isWhole ? ' as one of all of it' : ''}: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name ${f.isWhole ? wholeOf(f) : 'the branch'}.`
+  const asked = `with ${f.isWhole ? wholeOf(f) : f.branch} in the message`
   const reviewer = `a reviewer on ${strongEnough(f)} (${known('review', f)})`
-  const isOfNew = !!f.isWhole && !!open?.isPartial
+  const isOfNew = sawOnlyNew(f, open)
   const record =
     !isPass && isOfNew && !isReviewed(f, checks)
       ? `The review that said NOT READY was asked only about what is new, so its look at the fix does not open the merge. After the fix${needsSimplify(f, checks) ? ' and the simplify pass' : ''} ${reviewer} goes over all of ${f.branch}, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too. If a finding is wrong, say why in a comment in the code and commit that instead.`
