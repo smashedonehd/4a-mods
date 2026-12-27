@@ -49,6 +49,9 @@ const NOT_THERE = new RegExp(`${NOT}[^.,;:!?]*ready(?!\\p{L})`, 'iu')
 const DOUBT =
   /(?<!\p{L})(?:once|after|if|when|as soon as|unless|until|provided|assuming|pending|far from|almost|nearly|až|jakmile|pokud|když|po opravě|skoro|téměř)(?!\p{L})/iu
 const SENTENCE = /[.!?]\s|\n/
+// A "NOT" at the end of a line belongs to the READY on the next one
+const CUT = /\bnot\W*$/i
+const FENCE = /^\s*(?:```|~~~)/
 
 /** What a line says behind its label: READY only as the first word. */
 const underLabel = (said: string): Check['verdict'] => {
@@ -83,8 +86,9 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const old = OLD_LABEL.exec(start)
     const label = old ?? LABEL.exec(start)
     const alone = label ? null : ALONE.exec(line)
-    // A "NOT" that a line break cut off belongs to it
-    if (alone && !/\bnot\W*$/i.test(others.at(-1)?.slice(-20) ?? '')) {
+    // What a code block shows lifts no NOT READY in front of it
+    const isShown = alone && labelled.at(-1) === 'NOT READY' && lines.slice(0, i).filter(l => FENCE.test(l)).length % 2 === 1
+    if (alone && !isShown && !CUT.test(others.at(-1)?.slice(-20) ?? '')) {
       labelled.push(alone[1] ? 'NOT READY' : 'READY')
       continue
     }
@@ -95,8 +99,10 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const rest = line.slice(label[0].length)
     // A label on a line of its own is about the next one
     const about = /[\p{L}\p{N}]/u.test(rest) ? rest : (lines[++i] ?? '')
+    const isCut = !old && CUT.test(about.slice(-20)) && /^\W*ready\b/i.test(lines[i + 1] ?? '')
+    if (isCut) i++
     if (old) others.push(about.replace([...about.matchAll(SAID)][0]?.[0] ?? '', ''))
-    else labelled.push(underLabel(about.slice(0, 200)))
+    else labelled.push(isCut ? 'NOT READY' : underLabel(about.slice(0, 200)))
   }
   const prose = inProse(others.join('\n'))
   if (!labelled.length && prose.includes('NOT READY')) return 'NOT READY'
