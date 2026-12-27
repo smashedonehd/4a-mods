@@ -65,6 +65,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     calls: [] as string[],
     /** What git was given to read, for each call that got something */
     fed: [] as string[],
+    /** How long each git command may take, in ms */
+    limits: [] as [string, number | undefined][],
     isBroken: false,
     /** The exit code of a git command, or an error when it hangs; as usual when undefined */
     fault: (() => undefined) as (command: string) => number | Error | undefined,
@@ -93,6 +95,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('process.run', (_$, e) => {
     const argv = [...e.argv]
     w.calls.push(argv.join(' '))
+    w.limits.push([argv.join(' '), e.init?.timeoutMs])
     if (e.init?.stdin) w.fed.push(e.init.stdin)
     const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never
     const fault = w.fault(argv.join(' '))
@@ -1786,6 +1789,55 @@ test('a long branch called master: the denial asks for its folder, which is how 
   await report($, await spawn($, 'Simplify', { prompt }), 'Done.')
   await report($, await spawn($, 'Review', { prompt }), 'READY')
   expect(await merge()).toBeUndefined()
+})
+
+test('git gets a minute for the whole of a branch when a merge waits for it, and ten seconds for all else', async ($, on) => {
+  const w = world(on, { '/w/x': longOne(), '/w/y': repo({ branch: 'feat/y', head: 'y1' }) })
+  await start($)
+  await edit($)
+  await edit($, '/w/y/src/a.ts')
+  await stop($)
+  expect(w.limits.filter(([c]) => /diff .*\.\.\./.test(c)).length, 'the small one is read whole').toBeGreaterThan(0)
+  expect(new Set(w.limits.map(([, ms]) => ms))).toEqual(new Set([10_000]))
+  w.limits.length = 0
+  await mergeAt($, w, 'c1')
+  const [whole, rest] = [true, false].map(is => w.limits.filter(([c]) => /diff .*\.\.\./.test(c) === is))
+  expect(new Set(whole?.map(([, ms]) => ms))).toEqual(new Set([60_000]))
+  expect(new Set(rest?.filter(([c]) => c.startsWith('git')).map(([, ms]) => ms))).toEqual(new Set([10_000]))
+})
+
+test('a long branch first seen at a commit whose command takes a minute: the commit is new all the same', async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, async (_$, e, next) => {
+    const r = await next(e)
+    await w.clock.advance(60_000)
+    return r
+  })
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  Object.assign(w.repos['/w/x'] as Repo, { history: ['c2 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/a.ts', 401]] } })
+  w.born.set('c2', T0 / 1000)
+  expect((await commit($, w, 'c2', { command: 'git commit -m x && npm test' })).context?.[0]).toContain(`401 code lines ${NEW}`)
+})
+
+test('after a denied merge the report of a check speaks of all of that branch, not of all of another one', async ($, on) => {
+  const w = world(on, { '/w/x': longOne(), '/w/y': longOne({ branch: 'feat/y', head: 'y1', history: ['y1 b0'] }) })
+  await start($)
+  await edit($)
+  await edit($, '/w/y/src/a.ts')
+  expect(await mergeAt($, w, 'c1')).toContain('PR #5 was not merged')
+  const all = async (branch: string) => await report($, await spawn($, 'Simplify', { prompt: `\`origin/dev...${branch}\`` }), 'Done.')
+  expect(await all('feat/y'), 'no merge of it waits').toBe('Done.')
+  expect(await all('feat/x')).toContain('no review of all of it yet')
+})
+
+test('a pull request whose branch is deleted here is held back like any other', async ($, on) => {
+  const w = world(on)
+  await start($)
+  await edit($)
+  w.fault = c => (c.includes('rev-parse refs/heads/') ? 128 : undefined)
+  const deny = (await sh($, MERGE)).deny
+  expect(deny).toContain('no review yet')
+  expect(deny).not.toContain('The pull request is at')
 })
 
 test('what a denied merge asks for counts, also where the branch gets its start only then', async ($, on) => {
