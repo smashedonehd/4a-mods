@@ -560,7 +560,7 @@ test('all of a long branch, refused by one that saw only what was new: a review 
   expect(lockText(whole(), since, 5)).toContain(`Ask the same reviewer (SendMessage to p1) to look at \`git diff h0..feat/x\` once it is fixed, with ${RANGE} in the message: that is recorded.`)
   expect(lockText(whole(), since, 5)).toContain(`commit that and have a reviewer on Opus ("review" first in its description or name, ${RANGE} in its prompt) look at that diff.`)
   expect(lockText(whole(), [...since.slice(0, 2), { ...bad('h2'), agent: undefined }], 5)).toContain('in its prompt) look at `git diff h0..feat/x`: that is recorded.')
-  for (const f of [facts(), whole()]) expect(stepText(f, [simplify, review({ verdict: 'NOT READY' })]), 'any other refusal').toContain('and commit; a re-review follows.')
+  for (const [f, c] of [[facts(), review()], [whole(), review()], [long(), part(review())]] as [Facts, Check][]) expect(stepText(f, [simplify, { ...c, verdict: 'NOT READY' }]), 'any other refusal').toContain('and commit; a re-review follows.')
 })
 
 test('all of a long branch, refused by one that saw all of it: a READY for what is new does not lift that, and the reason says why', () => {
