@@ -1291,7 +1291,8 @@ const footerRow = (drawn: any, mine: any): any[] => {
   return [...row, mine].sort((a, b) => at(a) - at(b))
 }
 
-// Only with `focus` does it come forward from behind another one's tab; shown, it leaves the keys where they are
+// Only with `focus` does it come forward from behind another mod's pane; shown, it leaves the keys where they are.
+// Behind the desktop app's own tabs it still counts as shown, and no option of `open` brings it out.
 const openPane = async ($: any) => {
   const isBehind = (await $.ui.panes()).some((p: any) => p.id === PANE && p.isPlaced && !p.isShown)
   return $.ui.open({ id: PANE, title: 'Toggles', ...(isBehind && { focus: true }) })

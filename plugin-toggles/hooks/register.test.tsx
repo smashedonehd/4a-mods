@@ -1702,7 +1702,7 @@ test('a tab another mod asks for opens at once', { plugins: [asker] }, async ($,
   await ui.unmount()
 })
 
-test("from behind another one's tab the pane is asked for with focus, and only from there", { plugins: [asker] }, async ($, on) => {
+test("from behind another mod's pane it is asked for with focus, and only from there", { plugins: [asker] }, async ($, on) => {
   let panes: { isPlaced: boolean; isShown: boolean }[] = []
   const asked: string[] = []
   on('command.list', () => ({ value: [] }) as any)
