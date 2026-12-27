@@ -71,7 +71,7 @@ const faultsOf = (animation: string, stops: Stop[], fps: number): string[] => {
       if (from.style[property] === to.style[property]) return
       const beats = ((to.at - from.at) / 100) * length
       const timing = from.style['animation-timing-function'] ?? animation
-      const steps = timing.includes('step-end') ? 1 : Number(/steps\((\d+)/.exec(timing)?.[1])
+      const steps = timing.includes('step-end') ? 1 : Number(/steps\((\d+)[,)]/.exec(timing)?.[1])
       if (isOff(beats) || isOff(beats / steps)) faults.push(`${property} from ${from.at}%: ${beats} beats in ${steps} steps`)
     })
   }
@@ -89,12 +89,12 @@ const endless = (svg: string, fps: number): [animation: string, faults: string[]
     const reached = selectors.split(',').map(s => [...s.matchAll(/\.([\w-]+)/g)].map(m => m[1]!)).filter(names => names.every(n => all.has(n)))
     if (!reached.length) return []
     const delay = /animation-delay:([^;]+)/.exec(style)?.[1]
-    if (delay) return [[`${selectors.trim()} ${delay}`, isOff(parseFloat(delay) * fps) ? ['delay'] : []] as [string, string[]]]
+    const late: [string, string[]][] = delay ? [[`${selectors.trim()} ${delay}`, isOff(parseFloat(delay) * fps) ? ['delay'] : []]] : []
     const animation = /animation:([^;]*\binfinite\b[^;]*)/.exec(style)?.[1]
-    if (!animation) return []
+    if (!animation) return late
     // A part of an orb has its numbers in its own style
     const own = animation.includes('var(') ? tags.filter(t => reached.some(names => t.classes.includes(names.at(-1)!))).map(t => animation.replace(/var\((--\w+)\)/g, (_, name) => new RegExp(`${name}:([^;]+)`).exec(t.style)?.[1] ?? '')) : [animation]
-    return own.map((a): [string, string[]] => [a, faultsOf(a, stopsOf(keyframes[a.split(' ')[0]!] ?? ''), fps)])
+    return [...late, ...own.map((a): [string, string[]] => [a, faultsOf(a, stopsOf(keyframes[a.split(' ')[0]!] ?? ''), fps)])]
   })
 }
 

@@ -48,7 +48,7 @@ const faultsOf = (animation: string, stops: Stop[], fps: number): string[] => {
       if (from.style[property] === to.style[property]) return
       const beats = ((to.at - from.at) / 100) * length
       const timing = from.style['animation-timing-function'] ?? animation
-      const steps = timing.includes('step-end') ? 1 : Number(/steps\((\d+)/.exec(timing)?.[1])
+      const steps = timing.includes('step-end') ? 1 : Number(/steps\((\d+)[,)]/.exec(timing)?.[1])
       if (isOff(beats) || isOff(beats / steps)) faults.push(`${property} from ${from.at}%: ${beats} beats in ${steps} steps`)
     })
   }
