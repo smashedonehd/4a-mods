@@ -2088,6 +2088,23 @@ test('a start that another chat wrote at the same time stays', async ($, on) => 
   expect(await stop($)).toContain('401 code lines since b0, where')
 })
 
+test('nor does a chat that sees nothing but new work call a branch all new that another one had just given its start', async ($, on) => {
+  let isFirst = true
+  on('store.set', { key: `${HOME}\nmain` }, async (_$, e, next) => {
+    if (!isFirst) return next(e)
+    isFirst = false
+    await next({ ...e, value: { ...(e.value as object), newOn: undefined } })
+    return { value: { isSet: false, version: 1 } } as never
+  })
+  const w = world(on, home({ history: [] }))
+  await start($)
+  await edit($, '/w/home/src/a.ts')
+  Object.assign(w.repos['/w/home'] as Repo, { head: 'd1', history: ['d1 b0'] })
+  await report($, await spawn($, 'Review', { prompt: 'The new code in /w/home.' }), 'READY')
+  w.pr = { ...w.pr, headRefName: 'main', headRefOid: 'd1' }
+  expect((await sh($, MERGE)).deny).toContain('no review of all of it yet')
+})
+
 test('a check of all of a long branch that no merge waits for brings no word of the rest', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)
@@ -2243,14 +2260,17 @@ for (const [why, history, denied] of [['all new', [], false], ['with older work,
     const w = world(on, home({ history, since: { b0: [['src/a.ts', 450]] } }))
     await start($)
     await edit($, '/w/home/src/a.ts')
-    await report($, await spawn($, 'Simplify', { prompt: 'The new code in /w/home.' }), 'Done.')
-    Object.assign(w.repos['/w/home'] as Repo, { history: ['d1 b0'] })
-    await commit($, w, 'd1', { top: '/w/home' })
-    for (const kind of ['Simplify', 'Review']) await report($, await spawn($, kind, { prompt: 'The new code in /w/home.' }), 'READY')
+    const ids = [await spawn($, 'Simplify', { prompt: 'The new code in /w/home.' }), await spawn($, 'Review', { prompt: 'The new code in /w/home.' })]
+    Object.assign(w.repos['/w/home'] as Repo, { head: 'd1', history: ['d1 b0'] })
+    for (const id of ids) await report($, id, 'READY')
     w.pr = { ...w.pr, headRefName: 'main', headRefOid: 'd1' }
     const { deny } = await sh($, MERGE)
     if (denied) expect(deny).toContain('no review of all of it yet')
     else expect(deny).toBeUndefined()
+    await again($, w, 's2')
+    w.calls.length = 0
+    await edit($, '/w/home/src/a.ts')
+    expect(w.calls.filter(c => c.includes('rev-list')), 'asked at the first look only').toEqual([])
   })
 
 test('a branch’s own upstream comes before that of the main checkout, and one that is gone is none', async ($, on) => {

@@ -181,8 +181,8 @@ const watch = async ($: EngineInterface, place: Watched, began?: number): Promis
     const now = Math.floor((began ?? (await $.clock.now())) / 1000)
     // Once and for all: a branch that grows long under these eyes was asked about in time. One with an upstream only is where work is collected and pushed
     const since = known ?? (checks.some(c => c.kind === 'simplify') ? 0 : found && (await attempt($, async () => (!found.isUsual || (await isLong($, place.repo, found.base, ref, now)) ? now : 0))))
-    // One that is compared with an upstream only may be all new
-    const isNew = known === undefined && since && found && !found.isUsual && (await attempt($, async () => (await commitsOf($, place.repo, found.base, ref)).every(c => c.at >= since)))
+    // Where there is only an upstream to compare it with it may hold nothing older
+    const isNew = known === undefined && since && found && (await attempt($, async () => (await commitsOf($, place.repo, found.base, ref)).every(c => c.at >= since)))
     await keep($, key, held => {
       held.isWorkedOn = true
       if (isNew && held.since === undefined) held.newOn = base
