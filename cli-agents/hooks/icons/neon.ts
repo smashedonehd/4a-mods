@@ -1,4 +1,5 @@
 import type { Subject } from '../../types'
+import { moves } from './beat'
 import type { IconStyle } from './index'
 
 // Neon signs: the finished share is how much of the outline glows, the rest is unlit glass.
@@ -123,34 +124,25 @@ svg{fill:none;stroke-linecap:round;stroke-linejoin:round}
 .middle{stroke:var(--3)}
 .off{opacity:0}
 .strike{animation:strike .9s linear both}
-.run .halo{animation:hum 2.7s ease-in-out infinite}
+${moves('.run .halo', 'hum', { 0: 'opacity:1', 8: 'opacity:.68', 13: 'opacity:.92', 17: 'opacity:.76', 22: 'opacity:1' })}
 .heart-big{fill:var(--1)}
-.run .heart-small{animation:heart-small 1.5s linear infinite}
-.run .heart-big{animation:heart-big 1.5s linear infinite}
-.run .spokes-0,.run .spokes-1,.run .spokes-2{animation:spokes 1.2s linear infinite}
-.run .spokes-1{animation-delay:-.8s}
-.run .spokes-2{animation-delay:-.4s}
-.run .line-0{animation:line-0 3.9s linear infinite}
-.run .line-1{animation:line-1 3.9s linear infinite}
-.run .total{animation:total 3.9s linear infinite}
-.run .cursor{animation:cursor 1.2s linear -.6s infinite}
-.ember{animation:ember 6s ease-in-out infinite}
+${moves('.run .heart-small', 'heart-small', { 0: 'opacity:0', 6: 'opacity:1', 12: 'opacity:1' }, { isHeld: true })}
+${moves('.run .heart-big', 'heart-big', { 0: 'opacity:1', 6: 'opacity:0', 12: 'opacity:0' }, { isHeld: true })}
+${moves('.run .spokes-0,.run .spokes-1,.run .spokes-2', 'spokes', { 0: 'opacity:1', 3: 'opacity:0', 9: 'opacity:0' }, { isHeld: true })}
+.run .spokes-1{animation-delay:-.75s}
+.run .spokes-2{animation-delay:-.375s}
+${moves('.run .line-0', 'line-0', { 0: 'opacity:0', 3: 'opacity:1', 30: 'opacity:0', 31: 'opacity:0' }, { isHeld: true })}
+${moves('.run .line-1', 'line-1', { 0: 'opacity:0', 7: 'opacity:1', 30: 'opacity:0', 31: 'opacity:0' }, { isHeld: true })}
+${moves('.run .total', 'total', { 0: 'opacity:0', 12: 'opacity:1', 30: 'opacity:0', 31: 'opacity:0' }, { isHeld: true })}
+${moves('.run .cursor', 'cursor', { 0: 'opacity:1', 5: 'opacity:0', 10: 'opacity:0' }, { delay: -5, isHeld: true })}
+.ember{animation:ember 6s steps(24) infinite}
 .sweep{transform:translate(130px,0);animation:sweep 2s ease-in-out .5s both}
-.failing{opacity:.6;animation:failing 4.2s linear infinite}
-.spark{animation:spark 4.2s linear infinite}
+.failing{opacity:.6}
+${moves('.failing', 'failing', { 0: 'opacity:.6', 7: 'opacity:.6', 8: 'opacity:.2', 9: 'opacity:.55', 16: 'opacity:.55', 17: 'opacity:.25', 18: 'opacity:.5', 22: 'opacity:.18', 24: 'opacity:.6', 34: 'opacity:.6' })}
+${moves('.spark', 'spark', { 0: 'opacity:0', 8: 'opacity:1', 9: 'opacity:0', 20: 'opacity:.8', 21: 'opacity:0', 25: 'opacity:1', 28: 'opacity:0', 34: 'opacity:0' }, { isHeld: true })}
 @keyframes strike{0%{opacity:0}9%{opacity:.8}16%{opacity:.12}34%{opacity:.9}44%{opacity:.4}62%,to{opacity:1}}
-@keyframes hum{0%,to{opacity:1}35%{opacity:.68}60%{opacity:.92}78%{opacity:.76}}
-@keyframes heart-small{0%,50%{opacity:0}55%,95%{opacity:1}to{opacity:0}}
-@keyframes heart-big{0%,52%{opacity:1}57%,95%{opacity:0}to{opacity:1}}
-@keyframes spokes{0%,30%{opacity:1}36%,96%{opacity:0}to{opacity:1}}
-@keyframes line-0{0%,7%{opacity:0}10%,94%{opacity:1}97%,to{opacity:0}}
-@keyframes line-1{0%,22%{opacity:0}25%,94%{opacity:1}97%,to{opacity:0}}
-@keyframes total{0%,38%{opacity:0}41%,94%{opacity:1}97%,to{opacity:0}}
-@keyframes cursor{0%,52%{opacity:1}58%,94%{opacity:0}to{opacity:1}}
 @keyframes ember{0%,to{opacity:1}50%{opacity:.35}}
 @keyframes sweep{0%{transform:translate(-40px,0)}to{transform:translate(130px,0)}}
-@keyframes failing{0%,20%{opacity:.6}23%{opacity:.2}27%,46%{opacity:.55}49%{opacity:.25}53%{opacity:.5}64%{opacity:.18}72%,to{opacity:.6}}
-@keyframes spark{0%,22%{opacity:0}23%,25%{opacity:1}28%,58%{opacity:0}59%{opacity:.8}61%,73%{opacity:0}75%,80%{opacity:1}84%,to{opacity:0}}
 `
 
 const round = (v: number, digits: number) => +v.toFixed(digits)

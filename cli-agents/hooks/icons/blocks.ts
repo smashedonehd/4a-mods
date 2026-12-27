@@ -1,4 +1,5 @@
 import type { IconState, Subject } from '../../types'
+import { moves } from './beat'
 import type { IconStyle } from './index'
 
 // Building sets: small isometric models. The finished share is how many parts stand, the rest are ghosts.
@@ -432,7 +433,8 @@ const FITS: Record<Subject, ReturnType<typeof fit>> = { cabin: fit(cabin), van: 
 // How many parts stand: some but not all of them for any share between 0 and 1
 const count = (share: number, parts: number) => (share >= 1 ? parts : share <= 0 ? 0 : Math.max(1, Math.min(parts - 1, Math.round(share * parts))))
 
-const DOOR_ANGLES = [[0, 0], [30, 0], [37, 6], [44, 15], [51, 20], [64, 20], [71, 15], [78, 6], [85, 0], [100, 0]] as const
+// at which beat the door stands how far open
+const DOOR_ANGLES = [[0, 0], [12, 0], [15, 6], [18, 15], [20, 20], [26, 20], [28, 15], [31, 6], [34, 0], [40, 0]] as const
 // `step`: the share has just changed; without it the token stands there from the first frame on (as the check in signs.ts)
 const css = `
 .fade,.sheen{opacity:0}
@@ -443,17 +445,18 @@ const css = `
 .quiet .model{transform:translateY(1.5px)}
 .quiet .ghost{opacity:.6}
 .fail .ghost{opacity:.4}
-.quiet .top{animation:breathe 5s ease-in-out infinite alternate}
-.run .next{animation:next 1.3s ease-in-out infinite alternate}
-.quiet .lamp,.quiet .cursor{animation:lamp 6s ease-in-out infinite alternate}
-.run .model{animation:float 1.9s ease-in-out infinite alternate}
-.run .shadow{animation:shadow 1.9s ease-in-out infinite alternate}
-.run .door{animation:door 5s ease-in-out infinite}
-.run .wheel{animation:wheel 2.4s linear infinite}
-.run .road{animation:road 1s linear infinite}
-.run .cursor{animation:cursor 1.1s ease-in-out infinite alternate}
-.run .landing{animation:landing 3.8s cubic-bezier(.4,0,.5,1) 1.1s infinite backwards}
-.fail .alarm{animation:alarm 1.4s ease-in-out infinite alternate}
+.quiet .top{animation:breathe 5s steps(40,jump-none) infinite alternate}
+.run .next{animation:next 1.25s steps(10,jump-none) infinite alternate}
+.quiet .lamp,.quiet .cursor{animation:lamp 6s steps(48,jump-none) infinite alternate}
+.run .model{animation:float 1.875s steps(15,jump-none) infinite alternate}
+.run .shadow{animation:shadow 1.875s steps(15,jump-none) infinite alternate}
+${moves('.run .door', 'door', Object.fromEntries(DOOR_ANGLES.map(([at, deg]) => [at, `transform:matrix(${num(Math.cos(deg * DEG) - Math.sin(deg * DEG))},${num(Math.sin(deg * DEG))},0,1,0,0)`])))}
+.run .wheel{animation:wheel 2.5s steps(20) infinite}
+.run .road{animation:road 1s steps(8) infinite}
+${moves('.run .cursor', 'cursor', { 0: 'opacity:1', 3: 'opacity:1', 6: 'opacity:.12', 12: 'opacity:.12', 15: 'opacity:1', 18: 'opacity:1' })}
+${moves('.run .landing', 'landing', { 0: 'transform:translate(2px,-7px);opacity:0', 5: 'transform:translate(-.8px,-4.3px);opacity:1', 7: 'transform:translate(-1.5px,-3.6px);opacity:1', 11: 'transform:none;opacity:1', 25: 'transform:none;opacity:1', 30: 'transform:none;opacity:0' }, { delay: 9 })}
+.run .landing{animation-fill-mode:backwards}
+.fail .alarm{animation:alarm 1.375s steps(11,jump-none) infinite alternate}
 .done .sheen{animation:sheen 1.3s ease-in-out .8s both}
 .step .token{animation:drop .7s cubic-bezier(.45,.05,.55,1) .5s both}
 @keyframes fade{0%,60%{opacity:1}}
@@ -463,14 +466,11 @@ const css = `
 @keyframes shadow{100%{transform:scale(.93);opacity:.75}}
 @keyframes wheel{100%{transform:rotate(360deg)}}
 @keyframes road{100%{stroke-dashoffset:14}}
-@keyframes cursor{0%,35%{opacity:1}65%,100%{opacity:.12}}
 @keyframes breathe{100%{transform:translateY(-1.3px)}}
 @keyframes next{0%{opacity:.5}}
 @keyframes lamp{0%{opacity:.35}}
 @keyframes alarm{0%{opacity:.35}}
 @keyframes sheen{0%{transform:translateX(-70px);opacity:1}99%{transform:translateX(90px);opacity:1}100%{opacity:0}}
-@keyframes landing{0%{transform:translate(2px,-7px);opacity:0}16%{opacity:1}22%{transform:translate(-1.5px,-3.6px)}36%,100%{transform:none}84%{opacity:1}100%{opacity:0}}
-@keyframes door{${DOOR_ANGLES.map(([share, deg]) => `${share}%{transform:matrix(${num(Math.cos(deg * DEG) - Math.sin(deg * DEG))},${num(Math.sin(deg * DEG))},0,1,0,0)}`).join('')}}
 `
 
 export const blocks: IconStyle = {
