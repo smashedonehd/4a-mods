@@ -1291,6 +1291,12 @@ const footerRow = (drawn: any, mine: any): any[] => {
   return [...row, mine].sort((a, b) => at(a) - at(b))
 }
 
+// Only with `focus` does it come forward from behind another one's tab; shown, it leaves the keys where they are
+const openPane = async ($: any) => {
+  const isBehind = (await $.ui.panes()).some((p: any) => p.id === PANE && p.isPlaced && !p.isShown)
+  return $.ui.open({ id: PANE, title: 'Toggles', ...(isBehind && { focus: true }) })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1301,7 +1307,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'toggles' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'Toggles' })
+    await openPane($)
     return { text: 'Toggles pane opened.' }
   })
 
@@ -1314,7 +1320,7 @@ export const register: Register = on => {
     if (r.value?.isSet && TABS.includes(to)) {
       await update($, tab, () => to)
       // The engine leaves a pane nobody asked for by hand undrawn in a narrow terminal
-      const opened = await $.ui.open({ id: PANE, title: 'Toggles' })
+      const opened = await openPane($)
       if (!opened.isPlaced) $.ui.toast('No room for the Toggles pane here: /toggles opens it')
     }
     return r
@@ -1331,7 +1337,7 @@ export const register: Register = on => {
           <Button
             key="open"
             label={pending > 0 ? `⚙ Toggles · ${pending} pending` : '⚙ Toggles'}
-            onPress={() => $.ui.open({ id: PANE, title: 'Toggles' })}
+            onPress={() => openPane($)}
           />,
         )}
       </Box>
