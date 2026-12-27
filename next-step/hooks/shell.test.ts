@@ -76,5 +76,12 @@ test('a folder in a variable that the same command sets to a plain value', () =>
   for (const c of ['W=$(pwd); git -C $W commit', 'W=~/app; git -C $W commit', 'W=/d/app; W=$OTHER; git -C $W commit', 'for W in a b; do git -C $W commit; done', "echo 'x W=/d/app'; git -C $W commit"]) {
     expect(dirs(c), `${c}: still a folder nobody can tell`).toEqual([undefined])
   }
+  expect(dirs('$w = (Get-Item x)\ngit -C $w commit', true)).toEqual([undefined])
   expect(bash('N=5; gh pr merge $N').merges[0]?.target).toBe('5')
+  const merged = (c: string) => findWork(c, true).merges.map(m => m.target)
+  expect(merged('$n = 5; gh pr merge $n --merge')).toEqual(['5'])
+  expect(merged('gh pr merge $n --merge'), 'set nowhere').toEqual(['$n'])
+  for (const c of ['$n = (gh pr list --json number)', '$n=(gh pr list)', '$n = 5; $n = (gh pr list)', '$n = $(gh pr list)']) {
+    expect(merged(`${c}; gh pr merge $n --merge`), `${c}: a number nobody can tell, not the pull request at hand`).toEqual(['$'])
+  }
 })

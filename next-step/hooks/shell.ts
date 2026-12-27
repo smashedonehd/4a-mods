@@ -96,6 +96,8 @@ const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
       } else if (c === '#' && word === undefined) match(/[^\n]*/y)
       else if (c === '(') {
         i++
+        // What `$n = (gh pr list …)` holds nobody can tell, as with `$( )`
+        if ((word ?? words.at(-1))?.endsWith('=')) word = `${word ?? ''}$`
         if (!word?.endsWith('$')) endCommand()
         block(')', dirs)
       } else if (c === ')' && end) {
