@@ -1655,12 +1655,10 @@ test('the reviewer of what is new, asked again about all of it, is recorded for 
 })
 
 const PART = { prompt: 'The new code of feat/x.' }
-const checkNew = async ($: Engine, ...kinds: ('Simplify' | 'Review')[]) => {
-  for (const kind of kinds) await report($, await spawn($, kind, PART), kind === 'Review' ? 'READY' : 'Done.')
-}
-
-const checkAll = async ($: Engine) => {
-  for (const kind of ['Simplify', 'Review']) await report($, await spawn($, kind, { prompt: 'All of `origin/dev...feat/x`.' }), kind === 'Review' ? 'READY' : 'Done.')
+const WHOLE = { prompt: 'All of `origin/dev...feat/x` in /w/x.' }
+/** A pass and a review that finds nothing, or one of the two, with that prompt. */
+const check = async ($: Engine, over: object, only?: 'Simplify' | 'Review') => {
+  for (const kind of only ? [only] : ['Simplify', 'Review']) await report($, await spawn($, kind, over), kind === 'Review' ? 'READY' : 'Done.')
 }
 
 /** The record of a branch that has its start now, as after a merge: all of it is new until a look finds more there. */
@@ -1682,14 +1680,14 @@ for (const [why, over] of [
     await edit($)
     grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
     await commit($, w, 'c2')
-    await checkNew($, 'Simplify', 'Review')
+    await check($, PART)
     expect(await mergeAt($, w, 'c2')).toContain('no simplify pass over all of it yet')
     Object.assign(w.repos['/w/x'] as Repo, over)
     const head = over.head ?? 'c2'
     expect(await mergeAt($, w, head)).toContain('no simplify pass over all of it yet')
-    await checkNew($, 'Simplify', 'Review')
+    await check($, PART)
     expect(await mergeAt($, w, head)).toContain('no simplify pass over all of it yet')
-    await checkAll($)
+    await check($, WHOLE)
     expect(await mergeAt($, w, head)).toBeUndefined()
   })
 
@@ -1701,9 +1699,9 @@ for (const [why, over] of [
     const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]] }) }, started())
     await start($)
     Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', history: ['c2 c1', 'c1 b0'], since: { b0: [['src/a.ts', 450]] } })
-    await checkNew($, 'Simplify')
+    await check($, PART, 'Simplify')
     Object.assign(w.repos['/w/x'] as Repo, { ...over, commits: { c2: { history: ['c2 c1', 'c1 b0'] } } })
-    await checkNew($, 'Review')
+    await check($, PART, 'Review')
     expect(await mergeAt($, w, over.head as string), 'one of the checks saw what is gone now, the other one not').toBeUndefined()
     expect(w.logged).toEqual([])
   })
@@ -1716,9 +1714,9 @@ test('an order from before a long branch was written anew, done to the letter af
   expect((await commit($, w, 'c2')).context?.[0]).toContain('`git diff c1..feat/x`')
   Object.assign(w.repos['/w/x'] as Repo, { history: ['d2 d1', 'd1 d0', 'd0 b0'], since: { b0: [['src/a.ts', 4900]] } })
   expect((await commit($, w, 'd2')).context, 'the step is the same').toBeUndefined()
-  await checkNew($, 'Simplify', 'Review')
+  await check($, PART)
   expect(await mergeAt($, w, 'd2')).toContain('no simplify pass over all of it yet')
-  await checkAll($)
+  await check($, WHOLE)
   expect(await mergeAt($, w, 'd2')).toBeUndefined()
 })
 
@@ -1738,11 +1736,11 @@ for (const [why, over, stored, denied] of [
     await commit($, w, 'c2')
     Object.assign(w.repos['/w/x'] as Repo, { history: ['d2 d1', 'd1 b0'], base: 'origin/dev' })
     await commit($, w, 'd2')
-    await checkNew($, 'Simplify', 'Review')
+    await check($, PART)
     const deny = await mergeAt($, w, 'd2')
     if (denied) expect(deny).toContain('no simplify pass over all of it yet')
     else expect(deny).toBeUndefined()
-    await checkAll($)
+    await check($, WHOLE)
     expect(await mergeAt($, w, 'd2')).toBeUndefined()
   })
 
@@ -1754,31 +1752,22 @@ test('a commit that the notes leave out for its size is not what checks of what 
   const since: Repo['since'] = { b0: [old, ['src/a.ts', 450]], [`b0..${A}`]: [old], [`${A}..${B}`]: [['src/a.ts', 450]], [A]: [['src/a.ts', 450]] }
   Object.assign(w.repos['/w/x'] as Repo, { diff: [old, ['src/a.ts', 450]], history, since })
   expect((await commit($, w, B)).context?.[0]).toContain('450 code lines since b0, where the count of this branch begins, without aaaaaaaaa: over 5000 lines in one commit)')
-  await checkNew($, 'Simplify', 'Review')
+  await check($, PART)
   expect(await mergeAt($, w, B)).toContain('no simplify pass over all of it yet')
   // In pieces the notes do count it, but the order they gave may be from before
   Object.assign(w.repos['/w/x'] as Repo, { head: D, history: [`${D} ${C}`, `${C} b0`], since: { ...since, [`b0..${C}`]: [['src/old.ts', 3000]], [`${C}..${D}`]: [['src/old.ts', 3000], ['src/a.ts', 450]] }, commits: { [B]: { history } } })
-  await checkNew($, 'Simplify', 'Review')
+  await check($, PART)
   expect(await mergeAt($, w, D)).toContain('no simplify pass over all of it yet')
-  await checkAll($)
+  await check($, WHOLE)
   expect(await mergeAt($, w, D)).toBeUndefined()
-})
-
-test('nor is it to a chat that merges without having read a note', async ($, on) => {
-  const seen = { model: 'claude-opus-5-6', commit: B, isPartial: true }
-  const checks = [{ ...seen, kind: 'simplify' }, { ...seen, kind: 'review', verdict: 'READY' }]
-  const old: [string, number] = ['src/old.ts', 6000]
-  const w = world(on, { '/w/x': repo({ head: B, diff: [old], since: { [`b0..${A}`]: [old], [`${A}..${B}`]: [['src/a.ts', 450]] } }) }, { '/w/x/.git\nfeat/x': { at: T0, isWorkedOn: true, checks, since: T0 / 1000 } })
-  Object.assign(w.repos['/w/x'] as Repo, { history: [`${B} ${A}`, `${A} b0`] })
-  await start($)
-  expect(await mergeAt($, w, B)).toContain('feat/x (6000 code lines against origin/dev): over 400 and no simplify pass over all of it yet')
 })
 
 for (const [why, over, newOn, denied] of [
   ['all new', {}, 'origin/dev', false],
   ['a merge in it that nobody saw', { history: ['c1 b0 s1', 's1 b0'] }, 'origin/dev', true],
   ['all new on another base', {}, 'origin/main', true],
-] as [string, Partial<Repo>, string, boolean][])
+  ['nobody knows, as its record does not say', {}, undefined, true],
+] as [string, Partial<Repo>, string | undefined, boolean][])
   test(`the merge is the first look a chat takes at a branch with checks of what is new: ${why}`, async ($, on) => {
     const seen = { model: 'claude-opus-5-6', commit: 'c1', isPartial: true }
     const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]], ...over }) }, started({ newOn, checks: [{ ...seen, kind: 'simplify' }, { ...seen, kind: 'review', verdict: 'READY' }] }))
@@ -1794,7 +1783,7 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   await edit($)
   grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
   await commit($, w, 'c2')
-  await checkNew($, 'Simplify')
+  await check($, PART, 'Simplify')
   await report($, await spawn($, 'Review', PART), 'NOT READY')
   const deny = await mergeAt($, w, 'c2')
   expect(deny).toContain('and commit; then one agent on Sonnet simplifies all the changed code of feat/x (')
@@ -1802,9 +1791,8 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   expect(deny).not.toContain('SendMessage')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
   await commit($, w, 'c3')
-  const all = { prompt: 'All of `origin/dev...feat/x` in /w/x.' }
-  expect(await report($, await spawn($, 'Simplify', all), 'Done.')).toContain('no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
-  await report($, await spawn($, 'Review', all), 'READY')
+  expect(await report($, await spawn($, 'Simplify', WHOLE), 'Done.')).toContain('no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
+  await check($, WHOLE, 'Review')
   expect(await mergeAt($, w, 'c3')).toBeUndefined()
 })
 
@@ -2215,7 +2203,7 @@ for (const [how, between] of [
     const w = world(on, { '/w/x': longOne() })
     await start($)
     await edit($)
-    await checkAll($)
+    await check($, WHOLE)
     w.shell = () => void (w.pr.state = 'MERGED')
     await w.clock.advance(60_000)
     expect(await mergeAt($, w, 'c1')).toBeUndefined()
@@ -2229,7 +2217,7 @@ for (const [how, between] of [
     }
     Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 450]], history: ['n1 b0'], since: { b0: [['src/a.ts', 450]] } })
     await commit($, w, 'n1')
-    await checkNew($, 'Simplify', 'Review')
+    await check($, PART)
     expect(await mergeAt($, w, 'n1')).toBeUndefined()
   })
 
@@ -2237,7 +2225,7 @@ test('a merge of another branch after all of a long one was reviewed: the look a
   const w = world(on, { '/w/x': longOne({ diff: [['src/old.ts', 5001]] }) })
   await start($)
   await edit($)
-  await checkAll($)
+  await check($, WHOLE)
   Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/old.ts', 5001], ['src/s.ts', 900], ['src/a.ts', 450]] })
   grow(w, ['c2 m1', 'm1 c1 s1', 's1 c0'], { c1: [['src/s.ts', 900], ['src/a.ts', 450]], 'm1..c2': [['src/a.ts', 450]] })
   const order = '`git diff c1..feat/x`, ("simplify" first in its description or name, `origin/dev...feat/x` and the folder'
