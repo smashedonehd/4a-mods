@@ -18,7 +18,7 @@ type Held = {
   isWorkedOn?: true
   /** On a long-lived branch the second it was first worked on here: its notes count what was written since. 0 on any other, absent as long as nobody worked on it */
   since?: number
-  /** What it was compared with then, for when nothing else says so any more */
+  /** What it was compared with then, or when a merge was denied last: for when nothing else says so any more, and to know the range of all of it in a prompt */
   base?: string
 }
 /** What a check is asked to look at. */
@@ -474,6 +474,8 @@ const refusalOf = async ($: EngineInterface, { pr, owner }: Merging): Promise<st
   if (!isLocked(facts, checks)) return undefined
   const local = await headOf($, owner).catch(() => undefined)
   lastDenied.set(await $.session.id(), { owner, head: facts.head, local })
+  // The range that the denial names is the one a prompt has to name (asksPart), also when the base is another one by now
+  await attempt($, () => keep($, keyOf(owner), held => void (held.base = facts.base)))
   const apart = local && local !== facts.head ? `\nThe pull request is at ${facts.head.slice(0, 9)}, ${owner.branch} here at ${local.slice(0, 9)}: pull or push first, since a check is recorded for the commit that is here.` : ''
   return `${(await stepNote($, owner, state)) ?? reminder(facts, checks)}${apart}\n${lockText(facts, checks, pr.number)}`
 }

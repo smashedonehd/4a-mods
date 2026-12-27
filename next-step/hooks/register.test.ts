@@ -1759,6 +1759,22 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   expect(await mergeAt($, w, 'c3')).toBeUndefined()
 })
 
+for (const [who, isNew] of [['the chat that saw the old one', false], ['a new chat', true]] as const)
+  test(`the base of a long branch is another one by now: what the denial names is known as all of it, and no other range is, to ${who}`, async ($, on) => {
+    const w = world(on, { '/w/x': longOne({ base: 'origin/main' }) })
+    await start($)
+    await edit($)
+    ;(w.repos['/w/x'] as Repo).base = 'origin/dev'
+    if (isNew) await again($, w, 's2')
+    expect(await mergeAt($, w, 'c1')).toContain('`origin/dev...feat/x` and the folder')
+    const look = async (kind: string, range: string) => await report($, await spawn($, kind, { prompt: `\`git diff ${range}\`` }), 'READY')
+    await look('Simplify', 'origin/dev...feat/x')
+    for (const range of ['c0...feat/x', 'origin/feat/a...feat/x', 'origin/dev..feat/x']) await look('Review', range)
+    expect(await mergeAt($, w, 'c1')).toContain('no review of all of it yet')
+    await look('Review', 'origin/dev...feat/x')
+    expect(await mergeAt($, w, 'c1')).toBeUndefined()
+  })
+
 test('a long branch called master: the denial asks for its folder, which is how a check from elsewhere is known as one of it', async ($, on) => {
   const w = world(on, { '/w/y': repo({ branch: 'feat/y', head: 'y1' }), '/w/x': longOne({ branch: 'master' }) })
   await start($)
