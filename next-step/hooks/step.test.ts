@@ -506,9 +506,9 @@ test('all of a long branch: the texts say so and name the range that makes a che
   const checks = [part(simplify), part(review())]
   expect(stepText(whole(), checks)).toContain(`feat/x (6450 code lines against origin/dev): over 400 and no simplify pass over all of it yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x ${known('simplify')}`)
   expect(stepText(whole(), [simplify, part(review())])).toContain(`no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new, ${known('review')}`)
-  for (const [given, kind] of [[checks, 'simplify'], [[simplify, part(review())], 'review'], [[simplify, part(review({ commit: 'h1', verdict: 'NOT READY' }))], 'review']] as [Check[], string][]) {
+  for (const [given, kind] of [[checks, 'simplify'], [[simplify, part(review())], 'review'], [[part(review({ commit: 'h1', verdict: 'NOT READY' }))], 'simplify']] as [Check[], string][]) {
     const text = lockText(whole(), given, 5)
-    for (const said of ['it was not recorded as one of all of it: ', `or its prompt did not name ${range}. Ask the same agent again, with ${range} in the message: that is recorded`, `So is a new agent ${known(kind)} that goes over it once more`]) expect(text, kind).toContain(said)
+    for (const said of ['If you know that one went over all of it, it was not recorded as one of all of it: ', `or its prompt did not name ${range}. Ask the same agent again, with ${range} in the message: that is recorded`, `So is a new agent ${known(kind)} that goes over it once more`]) expect(text, kind).toContain(said)
   }
   const fixed = [simplify, review({ commit: 'h1', verdict: 'NOT READY' })]
   expect(stepText(whole(), fixed), 'a new one that looks at the fix').toContain(`the same reviewer (SendMessage to r1, or if it cannot be reached a new agent with "review" first in its description or name, ${range} in its prompt) looks at \`git diff h1..feat/x\``)
@@ -521,6 +521,31 @@ test('all of a long branch: the texts say so and name the range that makes a che
   expect(done).toContain('every check of what is new is done. Next: fix the small findings')
   expect(done).toContain("then push as the person's or the project's rules say. A merge is judged by all of feat/x, also by what was there before.")
   expect(stepText(long({ skipped: 'h2' }), []), 'let through').toContain('Next: push, PR and merge as')
+})
+
+test('all of a long branch, refused by one that saw only what was new: a review of all of it is asked for with the fix, and no look at the fix takes its place', () => {
+  const range = '`origin/dev...feat/x` and the folder of its checkout'
+  const bad = (commit: string) => part(review({ agent: 'p1', commit, verdict: 'NOT READY' }))
+  const all = `a reviewer on Opus ("review" first in its description or name, ${range} in its prompt) goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.`
+  const text = (f: Facts, checks: Check[]) => `${stepText(f, checks)}\n${lockText(f, checks, 5)}`
+  const first = text(whole(), [bad('h2')])
+  expect(first).toContain(`the last review said NOT READY. Before you go on: fix what the review found, the small findings too, and commit; then one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, ${range} in its prompt)`)
+  expect(first).toContain(`After the fix and the simplify pass ${all}`)
+  const passed = text(whole(), [simplify, bad('h2')])
+  expect(passed).toContain('and commit; then see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
+  expect(passed).toContain(`After the fix ${all}`)
+  const fixed = text(whole(), [simplify, bad('h1')])
+  expect(fixed).toContain('no review of all of it yet')
+  expect(fixed).toContain(`After the fix ${all}`)
+  for (const said of [first, passed, fixed]) for (const other of ['SendMessage', 'a re-review follows', 'the same agent', 'look at the fix:']) if (said !== first || other !== 'the same agent') expect(said).not.toContain(other)
+  // On top of a review of all of it a look at everything since is enough, a merge from between included
+  const since = [simplify, review({ commit: 'h0' }), bad('h2')]
+  expect(stepText(whole(), since)).toContain('and commit; then the same reviewer (SendMessage to p1, or if it cannot be reached a new agent with "review" first')
+  expect(stepText(whole(), since)).toContain('looks at `git diff h0..feat/x` and ends with READY')
+  expect(lockText(whole(), since, 5)).toContain(`Ask the same reviewer (SendMessage to p1) to look at \`git diff h0..feat/x\` once it is fixed, with ${range} in the message: that is recorded.`)
+  expect(lockText(whole(), since, 5)).toContain(`commit that and have a reviewer on Opus ("review" first in its description or name, ${range} in its prompt) look at that diff.`)
+  expect(lockText(whole(), [...since.slice(0, 2), { ...bad('h2'), agent: undefined }], 5)).toContain('in its prompt) look at `git diff h0..feat/x`: that is recorded.')
+  for (const f of [facts(), whole()]) expect(stepText(f, [simplify, review({ verdict: 'NOT READY' })]), 'any other refusal').toContain('and commit; a re-review follows.')
 })
 
 test('doing what a denied merge asks of a long branch ends in the merge, whatever was checked before', () => {
@@ -541,6 +566,7 @@ test('doing what a denied merge asks of a long branch ends in the merge, whateve
         expect(steps.length, `${JSON.stringify(before)} ${refusals}: ${steps.join(' ')}`).toBeLessThan(12)
         const text = `${stepText(now(), checks)}\n${lockText(now(), checks, 5)}`
         const isAll = text.includes('`origin/dev...feat/x`')
+        if (!checks.some(c => c.kind === 'review' && !c.isPartial)) expect(text, 'nobody saw all of it yet, whom to go back to?').not.toContain('SendMessage')
         if (step === 'fix') head++
         else if (step === 'simplify') checks.push({ ...simplify, commit: `c${head}`, ...(isAll ? {} : { isPartial: true }) })
         else checks.push(review({ agent: /SendMessage to (\w+)/.exec(text)?.[1] ?? 'n1', commit: `c${head}`, verdict: left-- > 0 ? 'NOT READY' : 'READY', ...(isAll ? {} : { isPartial: true }) }))

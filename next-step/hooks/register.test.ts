@@ -1739,6 +1739,26 @@ test('nor is it to a chat that merges without having read a note', async ($, on)
   expect(await mergeAt($, w, B)).toContain('feat/x (6000 code lines against origin/dev): over 400 and no simplify pass over all of it yet')
 })
 
+test('a merge denied under a refusal by one that saw only what was new: done as told, all of it is reviewed, and no other merge is denied', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
+  await commit($, w, 'c2')
+  await checkNew($, 'Simplify')
+  await report($, await spawn($, 'Review', PART), 'NOT READY')
+  const deny = await mergeAt($, w, 'c2')
+  expect(deny).toContain('and commit; then one agent on Sonnet simplifies all the changed code of feat/x (')
+  expect(deny).toContain('goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.')
+  expect(deny).not.toContain('SendMessage')
+  grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
+  await commit($, w, 'c3')
+  const all = { prompt: 'All of `origin/dev...feat/x` in /w/x.' }
+  expect(await report($, await spawn($, 'Simplify', all), 'Done.')).toContain('no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
+  await report($, await spawn($, 'Review', all), 'READY')
+  expect(await mergeAt($, w, 'c3')).toBeUndefined()
+})
+
 test('a long branch called master: the denial asks for its folder, which is how a check from elsewhere is known as one of it', async ($, on) => {
   const w = world(on, { '/w/y': repo({ branch: 'feat/y', head: 'y1' }), '/w/x': longOne({ branch: 'master' }) })
   await start($)

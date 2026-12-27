@@ -197,6 +197,11 @@ const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 
 const showing = (f: Facts, from: string) => `\`git ${f.hasMerges ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\``
+/** What a re-review looks at. One that saw only what was new goes on from the last look at all of it. */
+const toLookAt = (f: Facts, checks: readonly Check[]) => {
+  const open = openReview(f, checks)
+  return showing(f, (f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open)?.commit ?? '')
+}
 const newCode = (f: Facts, from: string) => `the new code of ${f.branch}, ${showing(f, from)},`
 
 const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
@@ -211,16 +216,16 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
         `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.from ? newCode(f, f.from) : f.isWhole ? `all of ${f.branch}, old and new,` : f.branch} (${known('review', f)})` +
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
-    case 'fix':
-      return 'fix what the review found, the small findings too, and commit; a re-review follows.'
-    case 'rereview': {
-      // One that saw only what was new goes on from the last look at all of it
-      const from = f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open
+    case 'fix': {
+      const fixed = { ...f, head: '' }
+      // Where a look at the fix alone opens no merge, what does is said at once
+      return `fix what the review found, the small findings too, and commit; ${f.isWhole && open?.isPartial ? `then ${action(due(fixed, checks), fixed, checks)}` : 'a re-review follows.'}`
+    }
+    case 'rereview':
       return (
         `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f)})` : `a reviewer on ${strongEnough(f)} (${known('review', f)})`} ` +
-        `looks at ${showing(f, from?.commit ?? '')} and ends with ${VERDICT}.`
+        `looks at ${toLookAt(f, checks)} and ends with ${VERDICT}.`
       )
-    }
     default: {
       const merge = `push, PR and merge as the person's or the project's rules say.`
       if (f.skipped === f.head) return merge
@@ -274,12 +279,15 @@ export const lockText = (f: Facts, checks: readonly Check[], pr: number): string
   const lost = `was not recorded${f.isWhole ? ' as one of all of it' : ''}: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name ${f.isWhole ? named(f) : 'the branch'}.`
   const asked = `with ${named(f)} in the message`
   const reviewer = `a reviewer on ${strongEnough(f)} (${known('review', f)})`
+  const isOfNew = !!f.isWhole && !!open?.isPartial
   const record =
-    !isPass && open?.verdict === 'NOT READY' && !(f.isWhole && step === 'review')
-      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have ${reviewer} look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why. If it cannot be reached, ' : ''}say why in a comment in the code, commit that and have ${toAsk(f, open) ? reviewer : 'the reviewer'} look at it.`
-      : step === 'review' && last && !toAsk(f, last)
-        ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review', f)}) that ends with READY or NOT READY.`
-        : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name, f)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
+    !isPass && isOfNew && !isReviewed(f, checks)
+      ? `The review that said NOT READY was asked only about what is new, so its look at the fix does not open the merge. After the fix${needsSimplify(f, checks) ? ' and the simplify pass' : ''} ${reviewer} goes over all of ${f.branch}, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too. If a finding is wrong, say why in a comment in the code and commit that instead.`
+      : !isPass && open?.verdict === 'NOT READY' && !(f.isWhole && step === 'review')
+        ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) ${isOfNew ? `to look at ${toLookAt(f, checks)}` : 'again'} once it is fixed, ${asked}` : `Have ${reviewer} look at ${isOfNew ? toLookAt(f, checks) : 'the fix'}`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why. If it cannot be reached, ' : ''}say why in a comment in the code, commit that and have ${toAsk(f, open) ? reviewer : 'the reviewer'} look at ${isOfNew ? 'that diff' : 'it'}.`
+        : step === 'review' && last && !toAsk(f, last)
+          ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review', f)}) that ends with READY or NOT READY.`
+          : `If you know that ${f.isWhole ? 'one went over all of it' : 'the check ran'}, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name, f)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
   return (
     `PR #${pr} was not merged. The merge is denied until that is done.\n` +
     `${record}\n` +
