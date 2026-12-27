@@ -4230,6 +4230,20 @@ await check('prices: a current model has its own, one newer than the table its f
   assert.equal(requestCost({ input_tokens: 1000, cache_read_input_tokens: 100000 }, 'claude-haiku-5-5'), 0.0055)
 })
 
+await check('a /clear the host refuses, as after the person\'s own Esc: the toast names the command that does it, and it does', async () => {
+  let stopped = true
+  const onClear = async () => {
+    if (stopped) throw new Error('the session was stopped and nobody has sent input since')
+  }
+  const s = await boot('/w/refused', 'rf000001-0', { onClear })
+  await s.run('handoff')
+  assert.equal(s.sent.length, 0)
+  assert.ok(s.log.some((l) => /^toast:.*type \/handoff continue/.test(l)), s.log.join(' | '))
+  stopped = false
+  await s.run('handoff', 'continue')
+  assert.equal(s.sent.length, 1)
+})
+
 // ======================= a reload with a handoff due =======================
 
 const SKILL = { tool: 'Skill', skill: 'cache-keeper:session-handoff' }

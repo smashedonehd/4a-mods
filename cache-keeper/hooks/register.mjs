@@ -1213,7 +1213,8 @@ async function clearAndSend($) {
   try {
     await $.command.run({ command: 'clear', args: '' })
   } catch (err) {
-    $.ui.toast('Could not run /clear: ' + errText(err) + (path ? ` The handoff is saved at ${path}.` : ''), { timeoutMs: 10000 })
+    // Not the card's button: after the person's own Esc or Stop the host refuses a press too, until something is typed
+    $.ui.toast(`This chat could not be cleared: type /${names.handoff} continue to do it. /clear said: ${errText(err)}.${path ? ` The handoff is saved at ${path}.` : ''}`, { timeoutMs: 10000 })
     return
   }
   H.text = ''
