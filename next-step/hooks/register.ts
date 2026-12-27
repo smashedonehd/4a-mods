@@ -197,7 +197,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const key = keyOf({ repo, branch })
   const { checks: kept = [], merged, skipped, isWorkedOn = false, since = 0, base: before } = ((await $.store.get(key)) ?? {}) as Partial<Held>
   // One that committed on the branch since is not to be asked again: its next review would not count
-  const checks = kept.map(c => (authors.has(`${c.agent} ${key}`) ? { ...c, agent: undefined } : c))
+  let checks = kept.map(c => (authors.has(`${c.agent} ${key}`) ? { ...c, agent: undefined } : c))
   const base = (await baseOf($, repo, await refsOf($, repo), ref, branch))?.base ?? before
   const [head = '', subject = ''] = (await git($, repo, ['log', '-1', '--format=%H%n%s', ref, '--'])).split('\n')
   const facts: Facts = { branch, base, head, merged, skipped, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
@@ -206,8 +206,6 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const commits = await commitsOf($, repo, base, head)
   facts.ahead = commits.length
   if (since && !isWhole) facts.from = startOf(commits, since)
-  // Where nothing is older and nothing was merged in, what is new is all there is
-  if (since && isWhole) facts.isWhole = commits.some(c => c.at < since || c.parents.length > 1)
   if (due(facts, checks) === 'none') return state
   const start = facts.from
   const byId = new Map(commits.map(c => [c.id, c]))
@@ -240,6 +238,8 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     }
     return { ranges: end === seen ? ranges : [...ranges, [seen, end]], stored }
   }
+  /** Whether there is more to some commits than the notes count and a check of what is new was asked about. */
+  const hasMore = (some: readonly Commit[]) => some.some(c => c.at < since || c.parents.length > 1 || sized.get(c.id))
   /** The diffs of all ranges in one go; each is given by its end first. */
   const inRanges = (args: string[], ranges: string[][]) => git($, repo, [...UNQUOTED, 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
   const diffOf = (args: string[], ...range: string[]) => git($, repo, [...UNQUOTED, 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
@@ -249,7 +249,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const [patch, stat] = await Promise.all([read(PATCH), read(NUMSTAT)])
   const generated = generatedIn(patch)
   let files = [...parseNumstat(stat), ...(work?.stored ?? [])]
-  if (start) {
+  if (start || (since && isWhole && !hasMore(commits))) {
     const unknown = commits.filter(c => c.parents.length === 1 && c.at >= since && !sized.has(c.id))
     if (unknown.length && linesOf(files, generated) > LONG) {
       for (const c of unknown) sized.set(c.id, undefined)
@@ -259,9 +259,18 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
         if (linesOf(own, generated) > LONG) sized.set(id, own.filter(f => isSensitive(f.path, generated)))
       }
       // Once more without them
-      if (unknown.some(c => sized.get(c.id))) return stateOf($, { repo, branch }, { ref })
+      if (start && unknown.some(c => sized.get(c.id))) return stateOf($, { repo, branch }, { ref })
     }
     facts.stored = commits.filter(c => c.at >= since && sized.get(c.id)).map(c => c.id)
+  }
+  if (since && isWhole) {
+    facts.isWhole = hasMore(commits)
+    if (!facts.isWhole) {
+      // What is new is all there is, but a squash or new dates make it look so too: a check of what was new saw all of it only if there was no more then either
+      const sawAll = await Promise.all(checks.map(c => !c.isPartial || byId.has(c.commit) || commitsOf($, repo, base, c.commit).then(seen => !hasMore(seen), () => false)))
+      checks = state.checks = checks.map((c, i) => (sawAll[i] ? { ...c, isPartial: undefined } : c))
+      facts.isWhole = checks.some(c => c.isPartial)
+    }
   }
   facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && c.at >= since)
   if (facts.hasMerges) {
