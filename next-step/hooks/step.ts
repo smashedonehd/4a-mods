@@ -187,7 +187,7 @@ const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) 
 /** What a prompt has to name to be about this branch, all of it where that is asked for. */
 const named = (f: Facts) => (f.isWhole ? `\`${f.base}...${f.branch}\`` : f.branch)
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, ${f.isWhole ? named(f) : `the branch ${f.from ? 'and the folder of its checkout ' : ''}`.trim()} in its prompt`
+const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, ${f.isWhole ? named(f) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
 
 const COMPARES =
   ' It compares every new function, component and type with the whole project, the rest of the branch included: is it there already, is the same done in another way, does it fit the code around it; and it uses what is there.' +
@@ -221,8 +221,13 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
         `looks at ${showing(f, from?.commit ?? '')} and ends with ${VERDICT}.`
       )
     }
-    default:
-      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}${f.from && f.skipped !== f.head ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : `push, PR and merge as the person's or the project's rules say.`}`
+    default: {
+      const merge = `push, PR and merge as the person's or the project's rules say.`
+      if (f.skipped === f.head) return merge
+      // A long-lived branch may never be merged
+      const then = f.from ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : merge
+      return `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then ${then}`
+    }
   }
 }
 
