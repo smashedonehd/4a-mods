@@ -198,7 +198,7 @@ const VERDICT = 'READY (nothing of medium weight or worse is open; small finding
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 
-const showing = (f: Facts, from: string, isAll = false) => `\`git ${f.hasMerges && !isAll ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\``
+const showing = (f: Facts, from: string, isAll = false) => `\`git ${f.hasMerges && !isAll ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\`${isAll && f.stored?.length ? ' (the large commit too)' : ''}`
 /** What a re-review looks at. One that saw only what was new goes on from the last look at all of it. */
 const toLookAt = (f: Facts, checks: readonly Check[]) => {
   const open = openReview(f, checks)

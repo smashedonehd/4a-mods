@@ -484,6 +484,9 @@ test('a look at what came since a check of all of a long branch makes it one of 
     for (const text of said('simplify', 'p1')) expect(stepText(again, [{ ...passed, isPartial }, review()])).toContain(text)
     for (const agent of ['r1', undefined]) for (const text of said('review', 'c1')) expect(stepText(f, [passed, { ...review({ commit: 'c1' }), agent, isPartial }]), String(agent)).toContain(text)
   }
+  const stored = ['abcdefabcdef']
+  expect(stepText({ ...again, stored }, [passed, review()]), 'the count is without it, the look is not').toContain('without abcdefabc: over 5000 lines in one commit): 450 code lines are new since the last simplify pass. Before you go on: one agent on Sonnet simplifies the new code of feat/x, `git diff p1..feat/x` (the large commit too), (')
+  expect(stepText({ ...f, stored }, [passed, { ...review({ commit: 'c1' }), isPartial: true }])).not.toContain('the large commit too')
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 401 }), [simplify, review({ commit: 'c1' })]), 'any other branch').not.toContain('...')
 })
 
