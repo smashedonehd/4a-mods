@@ -149,6 +149,13 @@ type Commit = { id: string; at: number; parents: string[] }
 const commitsOf = async ($: EngineInterface, repo: string, base: string, head: string): Promise<Commit[]> =>
   [...(await git($, repo, ['rev-list', '--topo-order', '--parents', '--format=%at', `${base}..${head}`, '--'])).matchAll(/^commit (\S+)(.*)\r?\n(\d+)/gm)].map(([, id = '', parents = '', at]) => ({ id, at: Number(at), parents: parents.split(' ').filter(Boolean) }))
 
+/** A commit and those of a branch that it goes back to, with the ones of the base that they start from. */
+const behind = (commits: readonly Commit[], id: string): Set<string> => {
+  const found = new Set([id])
+  for (const c of commits) if (found.has(c.id)) for (const p of c.parents) found.add(p)
+  return found
+}
+
 /** What a branch was before `since`: the parent of the first commit on its own line that was written later, else its head. */
 const startOf = (commits: readonly Commit[], since: number): string | undefined => {
   const byId = new Map(commits.map(c => [c.id, c]))
@@ -219,15 +226,15 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const isLeftOut = (c: Commit) => c.at < since || c.parents.length > 1 || !!sized.get(c.id)
   const isNew = newOn === base && !commits.some(isLeftOut)
   facts.isWhole = isWhole && !!since && !isNew
-  // What was merged by squash is still there until the branch is reset, but asks for nothing
-  if (newOn && !isNew && merged !== head) await keep($, key, held => void delete held.newOn)
+  // What was merged last is still there until the base is fetched, or after a squash the branch reset, but had its checks
+  const had = behind(commits, merged ?? '')
+  if (newOn && (newOn !== base || commits.some(c => isLeftOut(c) && !had.has(c.id)))) await keep($, key, held => void delete held.newOn)
   if (due(facts, checks) === 'none') return state
   const start = facts.from
   const byId = new Map(commits.map(c => [c.id, c]))
   /** The commits of the base that one of the branch goes back to: as long as they are the same, only the branch changed anything. */
   const rootsOf = (commit: string) => {
-    const found = new Set([commit])
-    for (const c of commits) if (found.has(c.id)) for (const p of c.parents) found.add(p)
+    const found = behind(commits, commit)
     for (const c of commits) found.delete(c.id)
     return [...found].sort().join()
   }
