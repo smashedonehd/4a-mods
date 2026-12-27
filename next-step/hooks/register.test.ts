@@ -1800,6 +1800,7 @@ for (const [why, over, said] of [
   ['rebased since: from the commit that its last old one became', { history: ['c3 d2', 'd2 d1', 'd1 d0', 'd0 b9'], old: ['d0', 'd1'], since: { d1: [['src/a.ts', 401]] } }, '401 code lines since d1, where'],
   ['a commit since was amended', { history: ['c3 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/a.ts', 401]] } }, `401 code lines ${NEW}`],
   ['an old commit picked onto it', { history: ['c3 p1', 'p1 c2', 'c2 c1', 'c1 c0', 'c0 b0'], old: ['p1'], since: { 'c1..c2': [['src/a.ts', 201]], 'c2..p1': [['src/a.ts', 900]], 'p1..c3': [['src/a.ts', 200]] } }, `401 code lines ${NEW}`],
+  ['a large old commit picked onto it, with a sensitive file', { history: [`${B} ${A}`, `${A} c1`, 'c1 c0', 'c0 b0'], old: [A], since: { [`c1..${A}`]: [['src/login.ts', 5001]], [A]: [['src/a.ts', 5001]], c1: [['src/a.ts', 5001], ['src/login.ts', 5001]] } }, undefined],
   ['pushed or merged since: from where it leaves the base', { history: ['c3 b0'], since: { b0: [['src/a.ts', 401]] } }, '401 code lines since b0, where'],
 ] as [string, Partial<Repo>, string | undefined][])
   test(`a long branch: ${why}`, async ($, on) => {
@@ -1807,11 +1808,71 @@ for (const [why, over, said] of [
     await start($)
     await edit($)
     Object.assign(w.repos['/w/x'] as Repo, over)
-    const context = (await commit($, w, 'c3')).context
+    const context = (await commit($, w, over.history?.[0]?.split(' ')[0] as string)).context
     if (said) expect(context?.[0]).toContain(said)
     else expect(context).toBeUndefined()
     expect(w.logged).toEqual([])
   })
+
+test('the notes of a long branch never read all of it, also when a check’s commit was rebased away', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 60]] })
+  await commit($, w, 'c2')
+  await report($, await spawn($, 'Review', { prompt: 'New code of feat/x.' }), 'READY')
+  w.calls.length = 0
+  Object.assign(w.repos['/w/x'] as Repo, { history: ['d3 d2', 'd2 d1', 'd1 d0', 'd0 b9'], old: ['d0', 'd1'], since: { d1: [['src/a.ts', 480]], c2: [['src/a.ts', 420], ['src/base.ts', 900]] } })
+  expect((await commit($, w, 'd3')).context?.[0]).toContain('480 code lines since d1, where')
+  await report($, await spawn($, 'Simplify', { prompt: 'New code of feat/x.' }), 'Done.')
+  expect(await stop($)).toContain('changed since the last review: files "src/a.ts"')
+  expect(w.calls.filter(c => c.includes('...') || c.includes('--full-index'))).toEqual([])
+})
+
+test('a start that another chat wrote at the same time stays', async ($, on) => {
+  let isFirst = true
+  on('store.set', { key: '/w/x/.git\nfeat/x' }, async (_$, e, next) => {
+    if (!isFirst) return next(e)
+    isFirst = false
+    await next({ ...e, value: { ...(e.value as object), since: T0 / 1000 - 2 * 86_400 } })
+    return { value: { isSet: false, version: 1 } } as never
+  })
+  world(on, { '/w/x': longOne({ since: { b0: [['src/a.ts', 401]] } }) })
+  await start($)
+  await edit($)
+  expect(await stop($)).toContain('401 code lines since b0, where')
+})
+
+test('a check of all of a long branch that no merge waits for brings no word of the rest', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  w.calls.length = 0
+  expect(await report($, await spawn($, 'Review', { prompt: '`git diff origin/dev...feat/x`' }), 'READY')).toBe('READY')
+  expect(w.calls.filter(c => c.includes('...')), 'nor is it read').toEqual([])
+})
+
+test('the simplify skill and a session of its own look at what is new on a long branch, or at all of it where that is named', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  const simplify = (args?: string) => $.tool.call({ tool: 'Skill', skill: 'simplify', args } as never)
+  await simplify()
+  expect(await mergeAt($, w, 'c1'), 'the skill').toContain('no simplify pass over all of it yet')
+  await simplify('origin/dev...feat/x')
+  expect(await mergeAt($, w, 'c1')).toContain('no review of all of it yet')
+  for (const [name, denied] of [['Review feat/x', 'no review of all of it yet'], ['Review origin/dev...feat/x', undefined]] as const) {
+    w.session = name
+    await begin($, name)
+    await sh($, 'git diff')
+    await stop($, { last_assistant_message: 'READY' })
+    await begin($, undefined, 'resume')
+    w.session = `after ${name}`
+    const deny = await mergeAt($, w, 'c1')
+    if (denied) expect(deny, name).toContain(denied)
+    else expect(deny, name).toBeUndefined()
+  }
+})
 
 test('the name of a long branch used again for a small one: ten lines are ten lines, and the merge waits for their review only', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
@@ -1823,6 +1884,10 @@ test('the name of a long branch used again for a small one: ten lines are ten li
   expect(await mergeAt($, w, 'n1')).toStartWith('next-step: feat/x (10 code lines against origin/dev): no review yet.')
   await report($, await spawn($, 'Review feat/x', { prompt: 'The new code of feat/x.', model: 'sonnet' }), 'READY')
   expect(await mergeAt($, w, 'n1'), 'all that is there is new').toBeUndefined()
+  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 10], ['src/b.ts', 40]], history: ['m1 n1 s1', 's1 b0', 'n1 b0'] })
+  await commit($, w, 'm1')
+  await report($, await spawn($, 'Review feat/x', { prompt: 'The new code of feat/x.', model: 'sonnet' }), 'READY')
+  expect(await mergeAt($, w, 'm1'), 'but for what was merged into it').toContain('no review of all of it yet')
 })
 
 test('the merge of another branch into a long one is no word in the notes, but judged with the rest at the merge', async ($, on) => {

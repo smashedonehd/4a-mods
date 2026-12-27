@@ -204,21 +204,13 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   if (due(facts, checks) === 'none') return state
   const start = facts.from
   const byId = new Map(commits.map(c => [c.id, c]))
-  /** A commit, all that is behind it on the branch, and where that leaves the base. */
-  const behind = (commit: string) => {
-    const found = new Set([commit])
-    for (const c of commits) if (found.has(c.id)) for (const p of c.parents) found.add(p)
-    return found
-  }
   /** The commits of the base that one of the branch goes back to: as long as they are the same, only the branch changed anything. */
   const rootsOf = (commit: string) => {
-    const found = behind(commit)
+    const found = new Set([commit])
+    for (const c of commits) if (found.has(c.id)) for (const p of c.parents) found.add(p)
     for (const c of commits) found.delete(c.id)
     return [...found].sort().join()
   }
-  // What a check saw before the start says nothing of what is new
-  const old = start ? behind(start) : undefined
-  const counted = (commit: string) => (start && old?.has(commit) ? start : commit)
   /** Commits of over 5,000 lines on their own: pages or drawings that were stored. Only their sensitive files count, and never what waited before them. */
   const stored = new Set<string>()
   /** What was done on a long-lived branch itself, in ranges without its merges and what is older than its start. Undefined when `seen` does not lead to `to`. */
@@ -254,7 +246,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     if (stored.size) files = await filesIn(NUMSTAT, ownRanges(start, head) ?? [])
     facts.stored = [...stored]
   }
-  facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && !old?.has(c.id))
+  facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && c.at >= since)
   if (facts.hasMerges) {
     // What was merged by squash on the web and came back with the base is new no more
     const left = new Set((await inWhole(['--name-only', '--no-renames', '-z'], whole)).split('\0'))
@@ -267,8 +259,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     owns.set(commit, own)
     return own
   }
-  const changesSince = async (from: string, till = head) => {
-    const [seen, to] = [counted(from), counted(till)]
+  const changesSince = async (seen: string, to = head) => {
     const ranges = start ? ownRanges(seen, to) : undefined
     const args = ['--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z']
     const all = (ranges ? await filesIn(args, ranges) : parseNumstat(await inWhole(args, seen, to))).filter(f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)))
@@ -277,8 +268,6 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     const own = all.filter(f => !isOnlyBase(then?.get(f.path), now?.get(f.path)))
     return { changed: [...new Set(own.map(f => f.path))], changedLines: linesOf(own, generated) }
   }
-  // Nothing but merges: nothing in it is new
-  if (start && !files.length) facts.from = head
   facts.lines = linesOf(files, generated)
   facts.sensitive = [...paths].filter(p => isSensitive(p, generated))
   const last = lastReview(facts, checks)?.commit
