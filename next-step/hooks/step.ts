@@ -10,6 +10,8 @@ export type Check = {
   /** The head of the branch when a review began; where a simplify pass ended, when it committed its own changes */
   commit: string
   verdict?: 'READY' | 'NOT READY'
+  /** Of a long-lived branch it was asked about no more than what is new there */
+  isPartial?: true
   /** When it was asked to look and when it reported; absent in a record of 0.2.1 */
   begun?: number
   done?: number
@@ -20,10 +22,14 @@ export type Facts = {
   /** `origin/dev`, say; absent when there is no remote base */
   base?: string
   head: string
-  /** The commit this branch is counted from, in place of the base: it was long when it was first seen here, or only has an upstream */
+  /** For the notes, the commit a long-lived branch is counted from in place of the base: it was long when it was first seen here, or only has an upstream */
   from?: string
   /** Another branch, or the base, was merged into it since `from`; the lines are those without it */
   hasMerges?: boolean
+  /** Commits since `from` of over 5,000 lines each, of which only the sensitive files are counted */
+  stored?: readonly string[]
+  /** All of such a branch, as a merge is judged: a check that was asked about what is new there has not seen it */
+  isWhole?: boolean
   /** Commits that the base does not have */
   ahead: number
   /** The head that was merged last */
@@ -73,13 +79,16 @@ const isSame = (c: Check, other: Check) => (c.agent ?? c.session) !== undefined 
 /** Another reviewer's READY on the commit that was refused is a second opinion, not a look at the fix. */
 const lifts = (c: Check, refusal: Check) => c.verdict === 'READY' && (isSame(c, refusal) || (c.commit !== refusal.commit && isAfter(c, refusal)))
 
+/** The checks that saw all that the facts are about. One of what was new may lie on top of another, but saw nothing of what a merge brought in between. */
+const ofAll = (f: Facts, checks: readonly Check[]) => (f.isWhole ? checks.filter(c => !c.isPartial) : checks)
+
 /** The review a re-review goes on from: a NOT READY that no later review lifted, else the last one. */
 export const openReview = (f: Facts, checks: readonly Check[]): Check | undefined => {
   const reviews = counted(f, checks)
-  return reviews.findLast((c, i) => c.verdict === 'NOT READY' && !reviews.slice(i + 1).some(r => lifts(r, c))) ?? reviews.at(-1)
+  return reviews.findLast((c, i) => c.verdict === 'NOT READY' && !reviews.slice(i + 1).some(r => lifts(r, c))) ?? ofAll(f, reviews).at(-1)
 }
 
-export const lastReview = (checks: readonly Check[]): Check | undefined => checks.filter(c => c.kind === 'review').at(-1)
+export const lastReview = (f: Facts, checks: readonly Check[]): Check | undefined => ofAll(f, checks).filter(c => c.kind === 'review').at(-1)
 
 /** The reviews between which a branch is fixed: every refusal, and the READY that lifts one. */
 const turns = (checks: readonly Check[]) =>
@@ -93,7 +102,8 @@ type Range = { from: string; to?: string }
  * From where the last simplify pass left the branch, in ranges up to the head: the fixes of what a review refused,
  * from its NOT READY to the next verdict, and the work outside them.
  */
-export const passRanges = (checks: readonly Check[]): { from: string; work: Range[]; fixes: Range[] } | undefined => {
+export const passRanges = (f: Facts, all: readonly Check[]): { from: string; work: Range[]; fixes: Range[] } | undefined => {
+  const checks = ofAll(f, all)
   const at = checks.findLastIndex(c => c.kind === 'simplify')
   const pass = checks[at]
   if (!pass) return undefined
@@ -108,7 +118,7 @@ export const passRanges = (checks: readonly Check[]): { from: string; work: Rang
 
 /** Lines of code that no simplify pass has seen. Fixes after a review are none, unless they are a piece of work themselves. */
 const unseen = (f: Facts, checks: readonly Check[]): number => {
-  if (!passRanges(checks)) return f.lines
+  if (!passRanges(f, checks)) return f.lines
   const { lines, fixes } = f.sincePass ?? { lines: 0, fixes: [] }
   return fixes.reduce((n, fix) => (fix > LARGE ? n + fix : n), lines)
 }
@@ -116,7 +126,7 @@ const unseen = (f: Facts, checks: readonly Check[]): number => {
 // A long branch goes by whole pieces only: there may be no merge to do the rest for
 const needsSimplify = (f: Facts, checks: readonly Check[]) => unseen(f, checks) > (f.lines > LARGE && !f.from ? PASS_AGAIN : LARGE)
 
-const isReviewed = (f: Facts, checks: readonly Check[]) => counted(f, checks).some(c => isStrong(c, f))
+const isReviewed = (f: Facts, checks: readonly Check[]) => ofAll(f, counted(f, checks)).some(c => isStrong(c, f))
 
 export const due = (f: Facts, checks: readonly Check[]): Step => {
   if (!f.base || f.base === `origin/${f.branch}` || !f.ahead || f.merged === f.head) return 'none'
@@ -158,8 +168,8 @@ export const isQuiet = (f: Facts, checks: readonly Check[]): boolean =>
 /** Tells two steps apart by what is to be done, not by line counts that move with every commit. */
 export const stepKey = (f: Facts, checks: readonly Check[]): string => {
   const step = due(f, checks)
-  const from = step === 'simplify' ? passRanges(checks)?.from : step === 'rereview' ? openReview(f, checks)?.commit : undefined
-  return JSON.stringify([step, isPressing(f, checks), from, ...(step === 'review' ? [needsOpus(f), f.sensitive, reason(step, f, checks)] : [])])
+  const from = step === 'simplify' ? passRanges(f, checks)?.from : step === 'rereview' ? openReview(f, checks)?.commit : undefined
+  return JSON.stringify([step, isPressing(f, checks), !!f.isWhole, from, ...(step === 'review' ? [needsOpus(f), f.sensitive, reason(step, f, checks)] : [])])
 }
 
 // Names come from the repository: quoted, on one line and short, so that none reads as an instruction
@@ -168,14 +178,16 @@ const listed = (paths: readonly string[]) =>
   (paths.length > 3 ? ` and ${paths.length - 3} more` : '')
 
 const size = (f: Facts) =>
-  `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} ${f.from ? `since ${f.from.slice(0, 9)}, where the count of this branch begins` : `against ${f.base}`}`
+  `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} ${f.from ? `since ${f.from.slice(0, 9)}, where the count of this branch begins${f.stored?.length ? `, without ${f.stored.map(c => c.slice(0, 9)).join(', ')}: over ${LONG} lines in one commit` : ''}` : `against ${f.base}`}`
 
 const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
 /** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
 const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
 
+/** What a prompt has to name to be about this branch, all of it where that is asked for. */
+const named = (f: Facts) => (f.isWhole ? `\`${f.base}...${f.branch}\`` : f.branch)
 // How a new agent is known as a check of this branch (checks.ts)
-const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, the branch ${f.from ? 'and the folder of its checkout ' : ''}in its prompt`
+const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, ${f.isWhole ? named(f) : `the branch ${f.from ? 'and the folder of its checkout ' : ''}`.trim()} in its prompt`
 
 const COMPARES =
   ' It compares every new function, component and type with the whole project, the rest of the branch included: is it there already, is the same done in another way, does it fit the code around it; and it uses what is there.' +
@@ -191,44 +203,47 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
   const open = openReview(f, checks)
   switch (step) {
     case 'simplify': {
-      const from = (unseen(f, checks) > LARGE ? passRanges(checks)?.from : undefined) ?? f.from
+      const from = (unseen(f, checks) > LARGE ? passRanges(f, checks)?.from : undefined) ?? f.from
       return `one agent on Sonnet simplifies ${from ? newCode(f, from) : `all the changed code of ${f.branch}`} (${known('simplify', f)}) and commits its changes itself.${COMPARES}`
     }
     case 'review':
       return (
-        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.from ? newCode(f, f.from) : f.branch} (${known('review', f)})` +
+        `${f.lines ? 'see the change running yourself, then ' : ''}one agent on ${strongEnough(f)} reviews ${f.from ? newCode(f, f.from) : f.isWhole ? `all of ${f.branch}, old and new,` : f.branch} (${known('review', f)})` +
         `${f.sensitive.length ? `, security included for the ${listed(f.sensitive)}` : ''}.${f.lines ? LOOKS : ''} It ends with ${VERDICT}.`
       )
     case 'fix':
       return 'fix what the review found, the small findings too, and commit; a re-review follows.'
-    case 'rereview':
+    case 'rereview': {
+      // One that saw only what was new goes on from the last look at all of it
+      const from = f.isWhole && open?.isPartial ? ofAll(f, counted(f, checks)).at(-1) : open
       return (
         `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${known('review', f)})` : `a reviewer on ${strongEnough(f)} (${known('review', f)})`} ` +
-        `looks at ${showing(f, open?.commit ?? '')} and ends with ${VERDICT}.`
+        `looks at ${showing(f, from?.commit ?? '')} and ends with ${VERDICT}.`
       )
+    }
     default:
-      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}push, PR and merge as the person's or the project's rules say.`
+      return `${f.skipped === f.head ? '' : `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then `}${f.from ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : `push, PR and merge as the person's or the project's rules say.`}`
   }
 }
 
 const reason = (step: Step, f: Facts, checks: readonly Check[]): string => {
-  const last = lastReview(checks)
+  const last = lastReview(f, checks)
   const open = openReview(f, checks)
   const since = counted(f, checks).at(-1)
   if (open?.verdict === 'NOT READY' && since?.verdict === 'READY' && (step === 'fix' || step === 'rereview'))
     return `a review said NOT READY, and a READY ${isAfter(since, open) ? 'of another reviewer on the same commit' : 'that began before that'} does not lift it`
   switch (step) {
     case 'simplify':
-      return passRanges(checks) ? `${unseen(f, checks)} code lines are new since the last simplify pass` : `over ${LARGE} and no simplify pass yet`
+      return passRanges(f, checks) ? `${unseen(f, checks)} code lines are new since the last simplify pass` : `over ${LARGE} and no simplify pass ${f.isWhole ? 'over all of it ' : ''}yet`
     case 'review':
-      if (!last) return 'no review yet'
+      if (!last) return `no review ${f.isWhole ? 'of all of it ' : ''}yet`
       return isStrong(last, f) ? 'the review gave no verdict, and sensitive files need one' : 'no review strong enough for that yet'
     case 'fix':
       return 'the last review said NOT READY'
     case 'rereview':
       return open?.verdict === 'NOT READY' ? 'the last verdict is still NOT READY' : `changed since the last review: ${listed(f.changed)}`
     default:
-      return f.skipped === f.head ? 'the person lets it be merged as it is' : 'every check is done'
+      return f.skipped === f.head ? 'the person lets it be merged as it is' : f.from ? 'every check of what is new is done' : 'every check is done'
   }
 }
 
@@ -246,16 +261,18 @@ export const reminder = (f: Facts, checks: readonly Check[]): string => `next-st
 
 /** Why the merge did not happen, what records a check that ran, and who alone lets the merge through. */
 export const lockText = (f: Facts, checks: readonly Check[], pr: number): string => {
-  const isPass = due(f, checks) === 'simplify'
+  const step = due(f, checks)
+  const isPass = step === 'simplify'
   const open = openReview(f, checks)
-  const last = lastReview(checks)
+  const last = lastReview(f, checks)
   const name = isPass ? 'simplify' : 'review'
-  const lost = `was not recorded: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name the branch.`
-  const asked = `with ${f.branch} in the message`
+  const lost = `was not recorded${f.isWhole ? ' as one of all of it' : ''}: the mod was reloaded meanwhile, it ran in a workflow or another tool, its description and name did not say "${name}", ${isPass ? '' : 'it gave no clear verdict, it committed on the branch itself, '}or its prompt did not name ${f.isWhole ? named(f) : 'the branch'}.`
+  const asked = `with ${named(f)} in the message`
+  const reviewer = `a reviewer on ${strongEnough(f)} (${known('review', f)})`
   const record =
-    !isPass && open?.verdict === 'NOT READY'
-      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have a reviewer on ${strongEnough(f)} (${known('review', f)}) look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why' : 'say why in a comment in the code and commit that'}.`
-      : due(f, checks) === 'review' && last && !toAsk(f, last)
+    !isPass && open?.verdict === 'NOT READY' && !(f.isWhole && step === 'review')
+      ? `If you know that the fix was looked at, it ${lost} ${toAsk(f, open) ? `Ask the same reviewer (SendMessage to ${toAsk(f, open)}) again once it is fixed, ${asked}` : `Have ${reviewer} look at the fix`}: that is recorded. Another opinion without the fix is no way round it; if a finding is wrong, ${toAsk(f, open) ? 'tell that reviewer why. If it cannot be reached, ' : ''}say why in a comment in the code, commit that and have ${toAsk(f, open) ? reviewer : 'the reviewer'} look at it.`
+      : step === 'review' && last && !toAsk(f, last)
         ? `The review that ran does not count here. A new one does, by an agent on ${strongEnough(f)} (${known('review', f)}) that ends with READY or NOT READY.`
         : `If you know that the check ran, it ${lost} Ask the same agent again, ${asked}: that is recorded, unless it ran in a workflow or another tool${isPass ? ' or' : ','} was not called "${name}"${isPass ? '' : ' or committed on the branch'}. So is a new agent (${known(name, f)}) that goes over it once more, which costs more.${isPass ? '' : ' It ends with READY or NOT READY.'}`
   return (

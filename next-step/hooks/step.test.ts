@@ -55,15 +55,15 @@ test('fixes after a review ask for no simplify pass, unless they are a piece of 
 test('which changes since a pass are fixes: from a NOT READY to the next verdict', () => {
   const bad = (commit: string) => review({ verdict: 'NOT READY', commit })
   const pass = (commit: string): Check => ({ ...simplify, commit })
-  expect(passRanges([review()])).toBeUndefined()
-  expect(passRanges([pass('p0'), bad('c1'), pass('p1')]), 'refused before the last pass, fixed after it').toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
-  expect(passRanges([bad('c0'), review({ commit: 'c1' }), pass('p1')])).toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
-  expect(passRanges([pass('p1'), bad('c1'), review({ commit: 'c2', verdict: undefined }), bad('c3'), review({ commit: 'c4' }), bad('c5')])).toEqual({
+  expect(passRanges(facts(), [review()])).toBeUndefined()
+  expect(passRanges(facts(), [pass('p0'), bad('c1'), pass('p1')]), 'refused before the last pass, fixed after it').toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
+  expect(passRanges(facts(), [bad('c0'), review({ commit: 'c1' }), pass('p1')])).toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
+  expect(passRanges(facts(), [pass('p1'), bad('c1'), review({ commit: 'c2', verdict: undefined }), bad('c3'), review({ commit: 'c4' }), bad('c5')])).toEqual({
     from: 'p1',
     work: [{ from: 'p1', to: 'c1' }, { from: 'c4', to: 'c5' }],
     fixes: [{ from: 'c1', to: 'c3' }, { from: 'c3', to: 'c4' }, { from: 'c5', to: undefined }],
   })
-  expect(passRanges([pass('p1'), review({ commit: 'c1' }), review({ commit: 'c2' })]), 'a READY that lifts nothing splits nothing').toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
+  expect(passRanges(facts(), [pass('p1'), review({ commit: 'c1' }), review({ commit: 'c2' })]), 'a READY that lifts nothing splits nothing').toEqual({ from: 'p1', work: [{ from: 'p1', to: undefined }], fixes: [] })
 })
 
 /** A look from one time to another. */
@@ -74,11 +74,11 @@ const another = (...look: Parameters<typeof seen>) => ({ ...seen(...look), agent
 test('looks at the same time: what overlaps with a refusal ends no fix, what began during a pass begins where that ended', () => {
   const pass = { ...simplify, commit: 'p1', begun: 10, done: 20 }
   const fixing = { from: 'p1', work: [{ from: 'p1', to: 'c1' }], fixes: [{ from: 'c1', to: undefined }] }
-  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), another('c1', 'READY', 31, 41)])).toEqual(fixing)
-  expect(passRanges([pass, seen('c1', 'NOT READY', 30, 40), seen('c2', 'READY', 40, 50)])?.fixes, 'one after it does').toEqual([{ from: 'c1', to: 'c2' }])
-  expect(passRanges([pass, seen('c0', 'NOT READY', 19, 40)])).toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
-  expect(passRanges([seen('c0', 'NOT READY', 1, 5), another('c0', 'READY', 2, 6), pass])?.fixes, 'before the pass too').toEqual([{ from: 'p1', to: undefined }])
-  expect(passRanges([seen('c0', 'NOT READY', 1, 5), pass, another('c0', 'READY', 2, 21)])?.fixes).toEqual([{ from: 'p1', to: undefined }])
+  expect(passRanges(facts(), [pass, seen('c1', 'NOT READY', 30, 40), another('c1', 'READY', 31, 41)])).toEqual(fixing)
+  expect(passRanges(facts(), [pass, seen('c1', 'NOT READY', 30, 40), seen('c2', 'READY', 40, 50)])?.fixes, 'one after it does').toEqual([{ from: 'c1', to: 'c2' }])
+  expect(passRanges(facts(), [pass, seen('c0', 'NOT READY', 19, 40)])).toEqual({ from: 'p1', work: [], fixes: [{ from: 'p1', to: undefined }] })
+  expect(passRanges(facts(), [seen('c0', 'NOT READY', 1, 5), another('c0', 'READY', 2, 6), pass])?.fixes, 'before the pass too').toEqual([{ from: 'p1', to: undefined }])
+  expect(passRanges(facts(), [seen('c0', 'NOT READY', 1, 5), pass, another('c0', 'READY', 2, 21)])?.fixes).toEqual([{ from: 'p1', to: undefined }])
 })
 
 test('the one that refused lifts its own refusal whenever it began; two that nobody can name are not the same one', () => {
@@ -188,9 +188,10 @@ test('doing what is asked ends in a merge, also when a pass rewrites 500 lines a
           const checks: Check[] = []
           const at = (c: string) => Number(c.slice(1))
           const between = (from: string, to = `c${commits.length}`) => commits.slice(at(from), at(to)).reduce((a, b) => a + b, 0)
+          const f0 = facts()
           const now = (): Facts => {
             const head = `c${commits.length}`
-            const pass = passRanges(checks)
+            const pass = passRanges(f0, checks)
             const f = facts({ head, lines: work, ...(pass && { sincePass: { lines: pass.work.reduce((n, r) => n + between(r.from, r.to), 0), fixes: pass.fixes.map(r => between(r.from, r.to)) } }) })
             const open = openReview(f, checks)
             const changedLines = open ? between(open.commit) : 0
@@ -226,7 +227,7 @@ test('a denied merge under a refusal: the fix first, and no new agent as a way r
   for (const f of [facts(), facts({ head: 'c1' })]) {
     const text = lockText(f, [bad], 5)
     expect(text).toContain('Ask the same reviewer (SendMessage to r1) again once it is fixed, with feat/x in the message')
-    expect(text).toContain('Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why.')
+    expect(text).toContain('Another opinion without the fix is no way round it; if a finding is wrong, tell that reviewer why. If it cannot be reached, say why in a comment in the code, commit that and have a reviewer on Opus ("review" first in its description or name, the branch in its prompt) look at it.')
     expect(text).not.toContain('new agent')
   }
   const nobody = lockText(facts(), [{ ...bad, agent: undefined }], 5)
@@ -423,8 +424,8 @@ test('another reviewer’s READY on the commit that was refused lifts nothing; o
   expect(due(fixed, [bad, other])).toBe('rereview')
   expect(due(fixed, [bad, other, another('h3', 'READY', 40, 50)])).toBe('ship')
   expect(due(facts(), [{ ...bad, begun: undefined, done: undefined }, { ...other, begun: undefined, done: undefined }]), 'no times').toBe('fix')
-  expect(passRanges([{ ...simplify, commit: 'p1' }, bad, other])?.fixes, 'the fix goes on').toEqual([{ from: 'h2', to: undefined }])
-  expect(lockText(facts(), [{ ...bad, agent: undefined }], 5), 'nobody to tell why').toContain('if a finding is wrong, say why in a comment in the code and commit that.')
+  expect(passRanges(facts(), [{ ...simplify, commit: 'p1' }, bad, other])?.fixes, 'the fix goes on').toEqual([{ from: 'h2', to: undefined }])
+  expect(lockText(facts(), [{ ...bad, agent: undefined }], 5), 'nobody to tell why').toContain('if a finding is wrong, say why in a comment in the code, commit that and have the reviewer look at it.')
 })
 
 /** A branch that is counted from `f1`. */
@@ -471,4 +472,77 @@ test('a branch counted from where it was first seen: every text names what is ne
   expect(stepText(long({ lines: 401, hasMerges: true }), []), 'without what a merge brought in').toContain(`the new code of feat/x, ${merged}f1abcdefg..feat/x\`,`)
   expect(stepText(long({ changed: ['a.ts'], changedLines: 401, hasMerges: true }), [review({ commit: 'c1' })])).toContain(`looks at ${merged}c1..feat/x\``)
   expect(lockText(long(), [], 5)).toContain(known('review'))
+})
+
+/** All of a long-lived branch, as a merge is judged. */
+const whole = (over: Partial<Facts> = {}) => facts({ isWhole: true, lines: 6450, ...over })
+const part = (c: Check): Check => ({ ...c, isPartial: true })
+
+test('all of a long branch: checks of what was new there are no checks of it, but a refusal is one, and goes when its reviewer says so', () => {
+  const bad = part(review({ verdict: 'NOT READY', commit: 'h1' }))
+  for (const [checks, step, why] of [
+    [[], 'simplify', 'nothing'],
+    [[part(simplify), part(review())], 'simplify', 'a pass and a review of what was new'],
+    [[simplify, part(review())], 'review', 'a pass of all'],
+    [[part(simplify), review()], 'simplify', 'a review of all'],
+    [[simplify, review()], 'ship', 'both of all'],
+    [[simplify, review({ commit: 'h1' }), part(simplify), part(review())], 'ship', 'then of what was new since'],
+    [[simplify, review(), part(review({ verdict: 'NOT READY' }))], 'fix', 'refused since'],
+    [[simplify, review({ commit: 'h0' }), bad], 'rereview', 'fixed since'],
+    [[simplify, review({ commit: 'h0' }), bad, part(review())], 'ship', 'and lifted'],
+    [[simplify, bad, part(review())], 'review', 'lifted, but all of it was never seen'],
+    [[simplify, bad, { ...review(), agent: 'r2' }], 'ship', 'a review of all lifts it too'],
+    [[simplify, { ...sonnet, commit: 'h1' }, part(review())], 'review', 'a weak review of all, a strong one of what was new'],
+  ] as [Check[], string, string][])
+    expect(due(whole(), checks), why).toBe(step as never)
+  const f = long({ lines: 450 })
+  expect(due(f, [part(simplify), part(review())]), 'for the notes they count').toBe('ship')
+  expect(due(facts({ lines: 450 }), [part(simplify), part(review())]), 'and where nothing else is there').toBe('ship')
+})
+
+test('all of a long branch: the texts say so and name the range that makes a check one of all of it', () => {
+  const range = '`origin/dev...feat/x`'
+  const known = (kind: string) => `("${kind}" first in its description or name, ${range} in its prompt)`
+  const checks = [part(simplify), part(review())]
+  expect(stepText(whole(), checks)).toContain(`feat/x (6450 code lines against origin/dev): over 400 and no simplify pass over all of it yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x ${known('simplify')}`)
+  expect(stepText(whole(), [simplify, part(review())])).toContain(`no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new, ${known('review')}`)
+  for (const [given, kind] of [[checks, 'simplify'], [[simplify, part(review())], 'review'], [[simplify, part(review({ commit: 'h1', verdict: 'NOT READY' }))], 'review']] as [Check[], string][]) {
+    const text = lockText(whole(), given, 5)
+    for (const said of ['it was not recorded as one of all of it: ', `or its prompt did not name ${range}. Ask the same agent again, with ${range} in the message: that is recorded`, `So is a new agent ${known(kind)} that goes over it once more`]) expect(text, kind).toContain(said)
+  }
+  const fixed = [simplify, review({ commit: 'h1', verdict: 'NOT READY' })]
+  expect(stepText(whole(), fixed), 'a new one that looks at the fix').toContain(`the same reviewer (SendMessage to r1, or if it cannot be reached a new agent with "review" first in its description or name, ${range} in its prompt) looks at \`git diff h1..feat/x\``)
+  expect(lockText(whole(), fixed, 5)).toContain(`Ask the same reviewer (SendMessage to r1) again once it is fixed, with ${range} in the message`)
+  const newer = [simplify, review({ commit: 'h0' }), part(review({ agent: 'p1', commit: 'h1', verdict: 'NOT READY' }))]
+  expect(stepText(whole(), newer), 'one that saw only what was new').toContain('SendMessage to p1')
+  expect(stepText(whole(), newer), 'from the last look at all of it').toContain('looks at `git diff h0..feat/x`')
+  expect(stepKey(whole(), []), 'told in full, though the notes named the same step').not.toBe(stepKey(long({ lines: 6450 }), []))
+  const done = stepText(long(), [review()])
+  expect(done).toContain('every check of what is new is done. Next: fix the small findings')
+  expect(done).toContain("then push as the person's or the project's rules say. A merge is judged by all of feat/x, also by what was there before.")
+})
+
+test('doing what a denied merge asks of a long branch ends in the merge, whatever was checked before', () => {
+  const partial = [[], [part(simplify)], [part(simplify), part(review({ commit: 'c0' }))], [part(review({ commit: 'c0', verdict: 'NOT READY' }))], [part(simplify), part(review({ commit: 'c1', verdict: 'NOT READY' }))]] as Check[][]
+  for (const before of partial)
+    for (const refusals of [0, 1, 2]) {
+      const checks = [...before]
+      let head = 1
+      let left = refusals
+      const steps: string[] = []
+      const now = () => {
+        const f = whole({ head: `c${head}`, sincePass: { lines: 0, fixes: [] } })
+        const open = openReview(f, checks)
+        return open && open.commit !== f.head ? { ...f, changed: ['a.ts'], changedLines: 10 } : f
+      }
+      for (let step = due(now(), checks); step !== 'ship'; step = due(now(), checks)) {
+        steps.push(step)
+        expect(steps.length, `${JSON.stringify(before)} ${refusals}: ${steps.join(' ')}`).toBeLessThan(12)
+        const text = `${stepText(now(), checks)}\n${lockText(now(), checks, 5)}`
+        const isAll = text.includes('`origin/dev...feat/x`')
+        if (step === 'fix') head++
+        else if (step === 'simplify') checks.push({ ...simplify, commit: `c${head}`, ...(isAll ? {} : { isPartial: true }) })
+        else checks.push(review({ agent: /SendMessage to (\w+)/.exec(text)?.[1] ?? 'n1', commit: `c${head}`, verdict: left-- > 0 ? 'NOT READY' : 'READY', ...(isAll ? {} : { isPartial: true }) }))
+      }
+    }
 })
