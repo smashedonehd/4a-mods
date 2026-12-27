@@ -979,6 +979,19 @@ test('chat: each answer of a long chat can be reached, the icon at the newest fo
   expect(await weight(ui)).toBeLessThan(DESKTOP_MAX)
 })
 
+test('chat: the dots of a worker at work move on one beat of 8 a second, as the icons do', async ($, on) => {
+  const { clock } = world(on, [cli(W)], begun('/work/acorn-shop') + line('Say'), undefined, NEON)
+  await openChat($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const dots = (await ui.findAll({ type: 'Svg' })).map(x => String(x.props.source)).find(s => s.includes('@keyframes dot{')) ?? ''
+  const [secs, up, stop, down] = (/animation:dot ([\d.]+)s steps\((\d+)\) infinite\}.*@keyframes dot\{(\d+)%\{[^}]*:steps\((\d+)\)\}\}/.exec(dots) ?? []).slice(1).map(Number) as [number, number, number, number]
+  // Up and down again, a step each eighth of a second
+  expect([up, down]).toEqual([(secs * 8 * stop) / 100, (secs * 8 * (100 - stop)) / 100])
+  const lags = [...dots.matchAll(/animation-delay:([\d.]+)s/g)].map(m => Number(m[1]) * 8)
+  expect([lags.length, lags.every(Number.isInteger)]).toEqual([2, true])
+  await ui.unmount()
+})
+
 // Quotes double in the tree's JSON, lines get an indent each: the one meets the desktop's bound, the other the engine's
 for (const [what, text, isPicking] of [['quotes', '"'.repeat(570), true], ['lines', 'q\n'.repeat(290), false]] as const) {
   test(`chat: a fold too large to draw whole keeps its line and shows its newest calls, so it can be shut (${what})`, async ($, on) => {

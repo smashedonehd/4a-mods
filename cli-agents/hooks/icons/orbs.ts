@@ -160,8 +160,9 @@ export const orbs: IconStyle = {
     const isQuiet = state === 'quiet'
     const isFail = state === 'fail'
     const isStep = from !== to
-    // The trails and ribbons travel, a done orb slowly
-    const loop = state === 'done' ? loopAt(2.5, 8) : loopAt(1, subject === 'van' || subject === 'terminal' ? 16 : 8)
+    // The trails and ribbons travel, in a done orb slowly and in a quiet one not at all
+    const isFast = (state === 'run' || isFail) && (subject === 'van' || subject === 'terminal')
+    const loop = loopAt(state === 'done' ? 2.5 : 1, isFast ? 16 : 8)
     const glass = isFail ? `<path d="${CRACK}A42 42 0 1 1 59 4.5Z"` : '<circle cx="48" cy="45" r="42"'
     const defs =
       `<clipPath id="glass">${glass}/></clipPath>` +

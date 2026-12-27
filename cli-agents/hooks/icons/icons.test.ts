@@ -101,7 +101,7 @@ const endless = (svg: string, fps: number): [animation: string, faults: string[]
 test('icons: all that moves without end in one picture changes on one beat', () => {
   // What travels looks choppy at 8 a second: these have 16
   const isFast = (style: string, subject: string, state: IconState) =>
-    style === 'signs' ? state === 'run' && subject !== 'cabin' : style === 'orbs' && state !== 'done' && (subject === 'van' || subject === 'terminal')
+    style === 'signs' ? state === 'run' && subject !== 'cabin' : style === 'orbs' && (state === 'run' || state === 'fail') && (subject === 'van' || subject === 'terminal')
   const problems: string[] = []
   const still = new Set(STYLE_IDS.flatMap(style => STATES.map(state => `${style} ${state}`)))
   for (const style of STYLE_IDS)
