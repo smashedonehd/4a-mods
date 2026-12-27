@@ -18,6 +18,12 @@ type Held = {
   isWorkedOn?: true
   /** On a long-lived branch the second it was first worked on here: its notes count what was written since. 0 on any other, absent as long as nobody worked on it */
   since?: number
+  /**
+   * The base that all of the branch was written on since then, as long as no look at it found more than the notes show: a
+   * check of what is new saw all of it. Gone for good at the first such look, until a merge: what a rewrite makes of the
+   * dates later says nothing of what a check was shown. Absent too where nobody knows
+   */
+  newOn?: string
   /** What it was compared with then, or when a merge was denied last: for when nothing else says so any more, and to know the range of all of it in a prompt */
   base?: string
 }
@@ -175,8 +181,11 @@ const watch = async ($: EngineInterface, place: Watched, began?: number): Promis
     const now = Math.floor((began ?? (await $.clock.now())) / 1000)
     // Once and for all: a branch that grows long under these eyes was asked about in time. One with an upstream only is where work is collected and pushed
     const since = known ?? (checks.some(c => c.kind === 'simplify') ? 0 : found && (await attempt($, async () => (!found.isUsual || (await isLong($, place.repo, found.base, ref, now)) ? now : 0))))
+    // One that is compared with an upstream only may be all new
+    const isNew = known === undefined && since && found && !found.isUsual && (await attempt($, async () => (await commitsOf($, place.repo, found.base, ref)).every(c => c.at >= since)))
     await keep($, key, held => {
       held.isWorkedOn = true
+      if (isNew && held.since === undefined) held.newOn = base
       held.since ??= since ?? undefined
       held.base = base
     })
@@ -195,9 +204,9 @@ type State = { facts: Facts; checks: Check[]; subject: string; isWorkedOn: boole
  */
 const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `refs/heads/${branch}`, isWhole = false } = {}): Promise<State> => {
   const key = keyOf({ repo, branch })
-  const { checks: kept = [], merged, skipped, isWorkedOn = false, since = 0, base: before } = ((await $.store.get(key)) ?? {}) as Partial<Held>
+  const { checks: kept = [], merged, skipped, isWorkedOn = false, since = 0, newOn, base: before } = ((await $.store.get(key)) ?? {}) as Partial<Held>
   // One that committed on the branch since is not to be asked again: its next review would not count
-  let checks = kept.map(c => (authors.has(`${c.agent} ${key}`) ? { ...c, agent: undefined } : c))
+  const checks = kept.map(c => (authors.has(`${c.agent} ${key}`) ? { ...c, agent: undefined } : c))
   const base = (await baseOf($, repo, await refsOf($, repo), ref, branch))?.base ?? before
   const [head = '', subject = ''] = (await git($, repo, ['log', '-1', '--format=%H%n%s', ref, '--'])).split('\n')
   const facts: Facts = { branch, base, head, merged, skipped, ahead: 0, lines: 0, sensitive: [], changed: [], changedLines: 0 }
@@ -206,6 +215,12 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const commits = await commitsOf($, repo, base, head)
   facts.ahead = commits.length
   if (since && !isWhole) facts.from = startOf(commits, since)
+  /** What the notes leave out: work from before the start, what a merge brought in, and a commit of over 5,000 lines */
+  const isLeftOut = (c: Commit) => c.at < since || c.parents.length > 1 || !!sized.get(c.id)
+  const isNew = newOn === base && !commits.some(isLeftOut)
+  facts.isWhole = isWhole && !!since && !isNew
+  // What was merged by squash is still there until the branch is reset, but asks for nothing
+  if (newOn && !isNew && merged !== head) await keep($, key, held => void delete held.newOn)
   if (due(facts, checks) === 'none') return state
   const start = facts.from
   const byId = new Map(commits.map(c => [c.id, c]))
@@ -229,7 +244,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
       const commit = byId.get(c)
       const next = commit?.parents[0]
       if (!next) return undefined
-      if (commit.parents.length > 1 || commit.at < since || sized.get(c)) {
+      if (isLeftOut(commit)) {
         if (end !== c) ranges.push([c, end])
         stored.push(...(sized.get(c) ?? []))
         end = next
@@ -238,8 +253,6 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     }
     return { ranges: end === seen ? ranges : [...ranges, [seen, end]], stored }
   }
-  /** Whether there is more to some commits than the notes count and a check of what is new was asked about. */
-  const hasMore = (some: readonly Commit[]) => some.some(c => c.at < since || c.parents.length > 1 || sized.get(c.id))
   /** The diffs of all ranges in one go; each is given by its end first. */
   const inRanges = (args: string[], ranges: string[][]) => git($, repo, [...UNQUOTED, 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
   const diffOf = (args: string[], ...range: string[]) => git($, repo, [...UNQUOTED, 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
@@ -249,7 +262,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   const [patch, stat] = await Promise.all([read(PATCH), read(NUMSTAT)])
   const generated = generatedIn(patch)
   let files = [...parseNumstat(stat), ...(work?.stored ?? [])]
-  if (start || (since && isWhole && !hasMore(commits))) {
+  if (start) {
     const unknown = commits.filter(c => c.parents.length === 1 && c.at >= since && !sized.has(c.id))
     if (unknown.length && linesOf(files, generated) > LONG) {
       for (const c of unknown) sized.set(c.id, undefined)
@@ -259,18 +272,9 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
         if (linesOf(own, generated) > LONG) sized.set(id, own.filter(f => isSensitive(f.path, generated)))
       }
       // Once more without them
-      if (start && unknown.some(c => sized.get(c.id))) return stateOf($, { repo, branch }, { ref })
+      if (unknown.some(c => sized.get(c.id))) return stateOf($, { repo, branch }, { ref })
     }
     facts.stored = commits.filter(c => c.at >= since && sized.get(c.id)).map(c => c.id)
-  }
-  if (since && isWhole) {
-    facts.isWhole = hasMore(commits)
-    if (!facts.isWhole) {
-      // What is new is all there is, but a squash or new dates make it look so too: a check of what was new saw all of it only if there was no more then either
-      const sawAll = await Promise.all(checks.map(c => !c.isPartial || byId.has(c.commit) || commitsOf($, repo, base, c.commit).then(seen => !hasMore(seen), () => false)))
-      checks = state.checks = checks.map((c, i) => (sawAll[i] ? { ...c, isPartial: undefined } : c))
-      facts.isWhole = checks.some(c => c.isPartial)
-    }
   }
   facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && c.at >= since)
   if (facts.hasMerges) {
@@ -648,7 +652,7 @@ export const register: Register = on => {
       for (const { pr, target, repo, cwd: at, owner } of merging) {
         if ((await viewPr($, target, repo, at)).state !== 'MERGED') continue
         const now = Math.floor((await $.clock.now()) / 1000)
-        await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [], since: held.since && now }))
+        await keep($, keyOf(owner), held => void Object.assign(held, { merged: pr.headRefOid, checks: [], since: held.since && now, newOn: held.since ? held.base : undefined }))
         if (await isNews($, `merged ${keyOf(owner)} ${pr.headRefOid}`)) notes.push(`next-step: PR #${pr.number} is merged. Get it to where it is really used (pull, install or deploy) and check there that it works, before you call it done.`)
       }
       for (const [i, dirs] of places.entries()) {

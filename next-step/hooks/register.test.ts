@@ -1659,21 +1659,25 @@ const checkNew = async ($: Engine, ...kinds: ('Simplify' | 'Review')[]) => {
   for (const kind of kinds) await report($, await spawn($, kind, PART), kind === 'Review' ? 'READY' : 'Done.')
 }
 
-/** The record of a branch that has its start now, whatever its size. */
-const STARTED = { '/w/x/.git\nfeat/x': { at: T0, isWorkedOn: true, checks: [], since: T0 / 1000 } }
+const checkAll = async ($: Engine) => {
+  for (const kind of ['Simplify', 'Review']) await report($, await spawn($, kind, { prompt: 'All of `origin/dev...feat/x`.' }), kind === 'Review' ? 'READY' : 'Done.')
+}
+
+/** The record of a branch that has its start now, as after a merge: all of it is new until a look finds more there. */
+const started = (over: object = {}) => ({ '/w/x/.git\nfeat/x': { at: T0, isWorkedOn: true, checks: [], since: T0 / 1000, newOn: 'origin/dev', ...over } })
 /** What a rewritten branch is: one new commit, or the same work again as `d2`. */
 const SQUASHED = { head: 's1', history: ['s1 b0'] }
 const SEEN = { commits: { c2: { history: ['c2 c1', 'c1 c0', 'c0 b0'] } } }
-for (const [why, over, denied] of [
-  ['into one commit', { ...SQUASHED, ...SEEN }, true],
-  ['into one commit, and what they saw is gone', { ...SQUASHED, gone: ['c2'] }, true],
-  ['into new dates, commit by commit', { head: 'd2', history: ['d2 d1', 'd1 d0', 'd0 b0'], ...SEEN }, true],
-  ['rebased, with its old dates', { head: 'd2', history: ['d2 d1', 'd1 d0', 'd0 b9'], old: ['d0', 'd1'], ...SEEN }, true],
-  ['the last commit amended', { head: 'd2', history: ['d2 c1', 'c1 c0', 'c0 b0'], ...SEEN }, true],
-  ['nothing rewritten, but what is older is on the base now', { history: ['c2 c1'], commits: { c2: { history: ['c2 c1'] } } }, false],
-] as [string, Partial<Repo>, boolean][])
-  test(`a long branch written anew after the checks of what was new there: ${why}`, async ($, on) => {
-    const w = world(on, { '/w/x': longOne({ diff: [['src/a.ts', 4900]] }) }, STARTED)
+for (const [why, over] of [
+  ['into one commit', { ...SQUASHED, ...SEEN }],
+  ['into one commit, and what they saw is gone', { ...SQUASHED, gone: ['c2'] }],
+  ['into new dates, commit by commit', { head: 'd2', history: ['d2 d1', 'd1 d0', 'd0 b0'], ...SEEN }],
+  ['rebased, with its old dates', { head: 'd2', history: ['d2 d1', 'd1 d0', 'd0 b9'], old: ['d0', 'd1'], ...SEEN }],
+  ['the last commit amended', { head: 'd2', history: ['d2 c1', 'c1 c0', 'c0 b0'], ...SEEN }],
+  ['nothing rewritten, but what is older is on the base now', { history: ['c2 c1'], commits: { c2: { history: ['c2 c1'] } } }],
+] as [string, Partial<Repo>][])
+  test(`a long branch written anew: neither the checks of what was new there before nor those after it open a merge: ${why}`, async ($, on) => {
+    const w = world(on, { '/w/x': longOne({ diff: [['src/a.ts', 4900]] }) }, started())
     await start($)
     await edit($)
     grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
@@ -1681,9 +1685,12 @@ for (const [why, over, denied] of [
     await checkNew($, 'Simplify', 'Review')
     expect(await mergeAt($, w, 'c2')).toContain('no simplify pass over all of it yet')
     Object.assign(w.repos['/w/x'] as Repo, over)
-    const deny = await mergeAt($, w, over.head ?? 'c2')
-    if (denied) expect(deny).toContain('no simplify pass over all of it yet')
-    else expect(deny).toBeUndefined()
+    const head = over.head ?? 'c2'
+    expect(await mergeAt($, w, head)).toContain('no simplify pass over all of it yet')
+    await checkNew($, 'Simplify', 'Review')
+    expect(await mergeAt($, w, head)).toContain('no simplify pass over all of it yet')
+    await checkAll($)
+    expect(await mergeAt($, w, head)).toBeUndefined()
   })
 
 for (const [why, over] of [
@@ -1691,7 +1698,7 @@ for (const [why, over] of [
   ['rebased or amended', { head: 'd2', history: ['d2 d1', 'd1 b9'] }],
 ] as [string, Partial<Repo>][])
   test(`a small branch that is all new, written anew after its checks, asks for no other ones: ${why}`, async ($, on) => {
-    const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]] }) }, STARTED)
+    const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]] }) }, started())
     await start($)
     Object.assign(w.repos['/w/x'] as Repo, { head: 'c2', history: ['c2 c1', 'c1 b0'], since: { b0: [['src/a.ts', 450]] } })
     await checkNew($, 'Simplify')
@@ -1701,24 +1708,46 @@ for (const [why, over] of [
     expect(w.logged).toEqual([])
   })
 
-test('checks from before and after a long branch was written anew: only the later ones saw all of it', async ($, on) => {
-  const w = world(on, { '/w/x': longOne({ diff: [['src/a.ts', 4900]] }) }, STARTED)
-  await start($)
-  await edit($)
-  grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
-  await commit($, w, 'c2')
-  await checkNew($, 'Simplify')
-  Object.assign(w.repos['/w/x'] as Repo, { ...SQUASHED, ...SEEN })
-  await checkNew($, 'Review')
-  expect(await mergeAt($, w, 's1')).toContain('no simplify pass over all of it yet')
-  await checkNew($, 'Simplify')
-  expect(await mergeAt($, w, 's1')).toBeUndefined()
-})
-
-test('a commit that the notes leave out for its size is not what checks of what is new were asked about', async ($, on) => {
+test('an order from before a long branch was written anew, done to the letter after it: nobody was shown the old part', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)
   await edit($)
+  grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
+  expect((await commit($, w, 'c2')).context?.[0]).toContain('`git diff c1..feat/x`')
+  Object.assign(w.repos['/w/x'] as Repo, { history: ['d2 d1', 'd1 d0', 'd0 b0'], since: { b0: [['src/a.ts', 4900]] } })
+  expect((await commit($, w, 'd2')).context, 'the step is the same').toBeUndefined()
+  await checkNew($, 'Simplify', 'Review')
+  expect(await mergeAt($, w, 'd2')).toContain('no simplify pass over all of it yet')
+  await checkAll($)
+  expect(await mergeAt($, w, 'd2')).toBeUndefined()
+})
+
+for (const [why, over, stored, denied] of [
+  ['nothing but new work', {}, {}, false],
+  ['another branch was merged into it', { history: ['c2 c1 s1', 's1 b0', 'c1 b0'] }, {}, true],
+  ['an older commit was picked onto it', { old: ['c1'] }, {}, true],
+  ['nobody knows, as its record does not say', {}, { newOn: undefined }, true],
+  ['it was new on another base', {}, { newOn: 'origin/main' }, true],
+] as [string, Partial<Repo>, object, boolean][])
+  test(`a branch with a start, written anew into new commits only: whether checks of what is new open its merge is told by what was there before: ${why}`, async ($, on) => {
+    const since = { b0: [['src/a.ts', 450]], c1: [['src/a.ts', 450]] } as Repo['since']
+    const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]], since }) }, started(stored))
+    await start($)
+    Object.assign(w.repos['/w/x'] as Repo, { history: ['c2 c1', 'c1 b0'], ...over })
+    await commit($, w, 'c2')
+    Object.assign(w.repos['/w/x'] as Repo, { history: ['d2 d1', 'd1 b0'] })
+    await commit($, w, 'd2')
+    await checkNew($, 'Simplify', 'Review')
+    const deny = await mergeAt($, w, 'd2')
+    if (denied) expect(deny).toContain('no simplify pass over all of it yet')
+    else expect(deny).toBeUndefined()
+    await checkAll($)
+    expect(await mergeAt($, w, 'd2')).toBeUndefined()
+  })
+
+test('a commit that the notes leave out for its size is not what checks of what is new were asked about', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() }, started())
+  await start($)
   const old: [string, number] = ['src/old.ts', 6000]
   const history = [`${B} ${A}`, `${A} b0`]
   const since: Repo['since'] = { b0: [old, ['src/a.ts', 450]], [`b0..${A}`]: [old], [`${A}..${B}`]: [['src/a.ts', 450]], [A]: [['src/a.ts', 450]] }
@@ -1726,9 +1755,11 @@ test('a commit that the notes leave out for its size is not what checks of what 
   expect((await commit($, w, B)).context?.[0]).toContain('450 code lines since b0, where the count of this branch begins, without aaaaaaaaa: over 5000 lines in one commit)')
   await checkNew($, 'Simplify', 'Review')
   expect(await mergeAt($, w, B)).toContain('no simplify pass over all of it yet')
-  // The same in pieces that the notes do count, and ask to be checked
+  // In pieces the notes do count it, but the order they gave may be from before
   Object.assign(w.repos['/w/x'] as Repo, { head: D, history: [`${D} ${C}`, `${C} b0`], since: { ...since, [`b0..${C}`]: [['src/old.ts', 3000]], [`${C}..${D}`]: [['src/old.ts', 3000], ['src/a.ts', 450]] }, commits: { [B]: { history } } })
   await checkNew($, 'Simplify', 'Review')
+  expect(await mergeAt($, w, D)).toContain('no simplify pass over all of it yet')
+  await checkAll($)
   expect(await mergeAt($, w, D)).toBeUndefined()
 })
 
@@ -2090,20 +2121,20 @@ test('the simplify skill and a session of its own look at what is new on a long 
   }
 })
 
-test('the name of a long branch used again for a small one: ten lines are ten lines, and the merge waits for their review only', async ($, on) => {
+test('the name of a long branch used again for a small one: ten lines are ten lines, and the merge waits for a review of all ten', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)
   await edit($)
   Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 10]], history: ['n1 b0'], since: { b0: [['src/a.ts', 10]] } })
   expect((await commit($, w, 'n1')).context).toBeUndefined()
   expect(await stop($)).toBeUndefined()
-  expect(await mergeAt($, w, 'n1')).toStartWith('next-step: feat/x (10 code lines against origin/dev): no review yet.')
-  await report($, await spawn($, 'Review feat/x', { prompt: 'The new code of feat/x.', model: 'sonnet' }), 'READY')
-  expect(await mergeAt($, w, 'n1'), 'all that is there is new').toBeUndefined()
-  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 10], ['src/b.ts', 40]], history: ['m1 n1 s1', 's1 b0', 'n1 b0'] })
+  expect(await mergeAt($, w, 'n1')).toStartWith('next-step: feat/x (10 code lines against origin/dev): no review of all of it yet.')
+  await report($, await spawn($, 'Review feat/x', { prompt: '`origin/dev...feat/x`', model: 'sonnet' }), 'READY')
+  expect(await mergeAt($, w, 'n1')).toBeUndefined()
+  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 10], ['src/b.ts', 60]], history: ['m1 n1 s1', 's1 b0', 'n1 b0'], since: { b0: [['src/a.ts', 10]], n1: [['src/b.ts', 60]] } })
   await commit($, w, 'm1')
   await report($, await spawn($, 'Review feat/x', { prompt: 'The new code of feat/x.', model: 'sonnet' }), 'READY')
-  expect(await mergeAt($, w, 'm1'), 'but for what was merged into it').toContain('no review of all of it yet')
+  expect(await mergeAt($, w, 'm1'), 'what was merged into it').toContain('next-step: feat/x (70 code lines against origin/dev): ')
 })
 
 test('the merge of another branch into a long one is no word in the notes, but judged with the rest at the merge', async ($, on) => {
@@ -2144,6 +2175,38 @@ test('after a merge the notes of a long branch count what was written since', as
   expect((await commit($, w, 'c4')).context?.[0]).toContain('401 code lines since c2, where')
 })
 
+test('merged by squash and reset to the base: what is written then is all there is, and checks of it open the next merge', async ($, on) => {
+  const w = world(on, { '/w/x': longOne() })
+  await start($)
+  await edit($)
+  await checkAll($)
+  w.shell = () => void (w.pr.state = 'MERGED')
+  await w.clock.advance(60_000)
+  expect(await mergeAt($, w, 'c1')).toBeUndefined()
+  w.shell = () => {}
+  w.pr.state = 'OPEN'
+  await w.clock.advance(60_000)
+  expect(await stop($), 'its commits are still there').toBeUndefined()
+  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/a.ts', 450]], history: ['n1 b0'], since: { b0: [['src/a.ts', 450]] } })
+  await commit($, w, 'n1')
+  await checkNew($, 'Simplify', 'Review')
+  expect(await mergeAt($, w, 'n1')).toBeUndefined()
+})
+
+test('a merge of another branch after all of a long one was reviewed: the look at what is new since is ordered with it, and counts for all', async ($, on) => {
+  const w = world(on, { '/w/x': longOne({ diff: [['src/old.ts', 5001]] }) })
+  await start($)
+  await edit($)
+  await checkAll($)
+  Object.assign(w.repos['/w/x'] as Repo, { diff: [['src/old.ts', 5001], ['src/s.ts', 900], ['src/a.ts', 450]] })
+  grow(w, ['c2 m1', 'm1 c1 s1', 's1 c0'], { c1: [['src/s.ts', 900], ['src/a.ts', 450]], 'm1..c2': [['src/a.ts', 450]] })
+  const order = '`git diff c1..feat/x`, ("simplify" first in its description or name, `origin/dev...feat/x` and the folder'
+  expect((await commit($, w, 'c2')).context?.[0]).toContain(order)
+  expect(await report($, await spawn($, 'Simplify', { prompt: order }), 'Done.')).toMatch(/or if it cannot be reached a new agent with "review" first in its description or name, `origin\/dev\.\.\.feat\/x` and the folder of its checkout in its prompt\) looks at `git diff c1\.\.feat\/x`/)
+  await report($, await spawn($, 'Review', { prompt: '`git diff c1..feat/x`, all of it `origin/dev...feat/x`' }), 'READY')
+  expect(await mergeAt($, w, 'c2')).toBeUndefined()
+})
+
 /** A checkout whose branch has no history in common with the remote's main branch, and a worktree of it. */
 const HOME = '/w/home/.git'
 const home = (over: Partial<Repo> = {}) => ({
@@ -2174,6 +2237,21 @@ test('no history in common with the base: compared with the upstream, in a workt
   await report($, await spawn($, 'Review', { prompt: 'Review fix/h in /w/fix, `git diff origin/windows...fix/h`.' }), 'READY')
   expect(await merge()).toBeUndefined()
 })
+
+for (const [why, history, denied] of [['all new', [], false], ['with older work, though that was written anew before anybody looked', ['c1 b0'], true]] as [string, string[], boolean][])
+  test(`compared with an upstream only, ${why}: checks of what is new ${denied ? 'do not ' : ''}open its merge`, async ($, on) => {
+    const w = world(on, home({ history, since: { b0: [['src/a.ts', 450]] } }))
+    await start($)
+    await edit($, '/w/home/src/a.ts')
+    await report($, await spawn($, 'Simplify', { prompt: 'The new code in /w/home.' }), 'Done.')
+    Object.assign(w.repos['/w/home'] as Repo, { history: ['d1 b0'] })
+    await commit($, w, 'd1', { top: '/w/home' })
+    for (const kind of ['Simplify', 'Review']) await report($, await spawn($, kind, { prompt: 'The new code in /w/home.' }), 'READY')
+    w.pr = { ...w.pr, headRefName: 'main', headRefOid: 'd1' }
+    const { deny } = await sh($, MERGE)
+    if (denied) expect(deny).toContain('no review of all of it yet')
+    else expect(deny).toBeUndefined()
+  })
 
 test('a branch’s own upstream comes before that of the main checkout, and one that is gone is none', async ($, on) => {
   const w = world(on, home())
