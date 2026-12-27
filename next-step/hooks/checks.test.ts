@@ -49,7 +49,7 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['NOT-READY', 'NOT READY'],
     ['not READY yet', 'NOT READY'],
     ['NOT\nREADY', 'NOT READY'],
-    ['First round: NOT READY. Now: READY', 'READY'],
+    ['First round: NOT READY. Now: READY', 'NOT READY'],
     ['It was READY, now it is NOT READY', 'NOT READY'],
     ['Verdict: not ready', 'NOT READY'],
     ['Review-Verdict: READY', 'READY'],
@@ -101,6 +101,18 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['The branch is ready to merge.', undefined],
     ['ALREADY done', undefined],
     ['', undefined],
+    // Alone on its line it weighs like a label, wherever it stands
+    ['**NOT READY**\n\nI changed nothing.\n- In the lab: note, NOT READY, fix, READY from the same reviewer.', 'NOT READY'],
+    ['A reviewer said NOT READY, another one READY, and the lock stays.\n\n**READY**', 'READY'],
+    ['READY.\n\nThe rule was "NOT READY only for a real bug".', 'READY'],
+    ['## NOT READY\n\nThen the second round.\n\n## READY', 'READY'],
+    ['READY\n\nVerdict: NOT READY', 'NOT READY'],
+    ['Verdict: NOT READY\n\nThe fix was looked at.\n\n✅ READY', 'READY'],
+    ['READY?\nNo: NOT READY, for two bugs.', 'NOT READY'],
+    // Without either, a refusal stands: the READY beside it tells of another time, or of what comes after the fix
+    ['**Re-review of a..b: NOT READY.** One finding blocks it.\nWith it fixed, I would call it READY.', 'NOT READY'],
+    ['## Verdict for PR 5: NOT READY\nIt has no `Review-Verdict: READY` line.', 'NOT READY'],
+    ['fix/a: NOT READY. A timeout is missing.\nfix/b: READY', 'NOT READY'],
   ]
   for (const [text, verdict] of cases) expect(verdictOf(text), text).toBe(verdict)
 })
