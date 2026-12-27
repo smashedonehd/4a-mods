@@ -1800,7 +1800,8 @@ for (const [why, over, said] of [
   ['rebased since: from the commit that its last old one became', { history: ['c3 d2', 'd2 d1', 'd1 d0', 'd0 b9'], old: ['d0', 'd1'], since: { d1: [['src/a.ts', 401]] } }, '401 code lines since d1, where'],
   ['a commit since was amended', { history: ['c3 c1', 'c1 c0', 'c0 b0'], since: { c1: [['src/a.ts', 401]] } }, `401 code lines ${NEW}`],
   ['an old commit picked onto it', { history: ['c3 p1', 'p1 c2', 'c2 c1', 'c1 c0', 'c0 b0'], old: ['p1'], since: { 'c1..c2': [['src/a.ts', 201]], 'c2..p1': [['src/a.ts', 900]], 'p1..c3': [['src/a.ts', 200]] } }, `401 code lines ${NEW}`],
-  ['a large old commit picked onto it, with a sensitive file', { history: [`${B} ${A}`, `${A} c1`, 'c1 c0', 'c0 b0'], old: [A], since: { [`c1..${A}`]: [['src/login.ts', 5001]], [A]: [['src/a.ts', 5001]], c1: [['src/a.ts', 5001], ['src/login.ts', 5001]] } }, undefined],
+  ['a merge from before changes nothing in the order', { history: ['c3 c1', 'c1 c0 s0', 's0 b0', 'c0 b0'], old: ['s0'], since: { c1: [['src/a.ts', 401]] } }, 'simplifies the new code of feat/x, `git diff c1..feat/x`'],
+  ['a large old commit picked onto it, with a sensitive file', { history: [`${B} ${A}`, `${A} c2`, 'c2 c1', 'c1 c0', 'c0 b0'], old: [A], since: { 'c1..c2': [['src/a.ts', 10]], c2: [['src/login.ts', 5001]], [A]: [['src/b.ts', 5001]] } }, undefined],
   ['pushed or merged since: from where it leaves the base', { history: ['c3 b0'], since: { b0: [['src/a.ts', 401]] } }, '401 code lines since b0, where'],
 ] as [string, Partial<Repo>, string | undefined][])
   test(`a long branch: ${why}`, async ($, on) => {
@@ -1857,7 +1858,9 @@ test('the simplify skill and a session of its own look at what is new on a long 
   await start($)
   await edit($)
   const simplify = (args?: string) => $.tool.call({ tool: 'Skill', skill: 'simplify', args } as never)
+  w.cwd = '/elsewhere'
   await simplify()
+  w.cwd = '/w/x'
   expect(await mergeAt($, w, 'c1'), 'the skill').toContain('no simplify pass over all of it yet')
   await simplify('origin/dev...feat/x')
   expect(await mergeAt($, w, 'c1')).toContain('no review of all of it yet')
