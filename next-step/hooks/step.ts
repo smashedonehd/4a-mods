@@ -184,8 +184,8 @@ const strongEnough = (f: Facts) => (needsOpus(f) ? 'Opus' : 'Sonnet')
 /** The reviewer to go back to; none when it cannot be written to, or its READY would not count. */
 const toAsk = (f: Facts, open: Check | undefined) => (open && isStrong(open, f) ? open.agent : undefined)
 
-/** What a prompt has to name to be about this branch, all of it where that is asked for. */
-const named = (f: Facts) => (f.isWhole ? `\`${f.base}...${f.branch}\`` : f.branch)
+/** What a prompt has to name to be about this branch, all of it where that is asked for. One called `master` is known by its folder only. */
+const named = (f: Facts) => (f.isWhole ? `\`${f.base}...${f.branch}\` and the folder of its checkout` : f.branch)
 // How a new agent is known as a check of this branch (checks.ts)
 const known = (kind: Check['kind'], f: Facts) => `"${kind}" first in its description or name, ${f.isWhole ? named(f) : f.from ? 'the branch and the folder of its checkout' : 'the branch'} in its prompt`
 

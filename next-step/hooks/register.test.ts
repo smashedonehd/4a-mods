@@ -1593,7 +1593,7 @@ test('a branch that was long when it was first seen: silent until a piece of wor
   expect(await mergeAt($, w, 'c2')).toContain('over 400 and no simplify pass over all of it yet')
   await again($, w, 's2')
   await edit($)
-  expect(await mergeAt($, w, 'c2'), 'in full to a new chat').toStartWith(`next-step: ${ALL}over 400 and no simplify pass over all of it yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, \`origin/dev...feat/x\` in its prompt)`)
+  expect(await mergeAt($, w, 'c2'), 'in full to a new chat').toStartWith(`next-step: ${ALL}over 400 and no simplify pass over all of it yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, \`origin/dev...feat/x\` and the folder of its checkout in its prompt)`)
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 401]] })
   const said = (await commit($, w, 'c3')).context
   expect(said?.length).toBe(1)
@@ -1620,17 +1620,17 @@ test('checks of what is new open no merge of a long branch; one pass and one rev
   expect(await mergeAt($, w, 'c2')).toStartWith(`next-step: ${ALL}over 400 and no simplify pass over all of it yet.`)
   const all = 'All of it, `git diff origin/dev...feat/x`.'
   expect(await report($, await spawn($, 'Simplify', { prompt: all, model: 'sonnet' }), 'Done.'), 'a chat whose merge was denied goes on to what that waits for').toContain(
-    `${ALL}no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new, ("review" first in its description or name, \`origin/dev...feat/x\` in its prompt)`,
+    `${ALL}no review of all of it yet. Before you go on: see the change running yourself, then one agent on Opus reviews all of feat/x, old and new, ("review" first in its description or name, \`origin/dev...feat/x\` and the folder of its checkout in its prompt)`,
   )
   const deny = await mergeAt($, w, 'c2')
   expect(deny).toStartWith('next-step: feat/x: no review of all of it yet.')
   expect(deny).toContain('it was not recorded as one of all of it: ')
-  expect(deny).toContain('or its prompt did not name `origin/dev...feat/x`. Ask the same agent again, with `origin/dev...feat/x` in the message: that is recorded')
+  expect(deny).toContain('or its prompt did not name `origin/dev...feat/x` and the folder of its checkout. Ask the same agent again, with `origin/dev...feat/x` and the folder of its checkout in the message: that is recorded')
   const whole = await spawn($, 'Review', { prompt: all })
   await report($, whole, 'NOT READY')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
   await commit($, w, 'c3')
-  expect(await mergeAt($, w, 'c3')).toContain(`the last verdict is still NOT READY. Next: the same reviewer (SendMessage to ${whole}, or if it cannot be reached a new agent with "review" first in its description or name, \`origin/dev...feat/x\` in its prompt) looks at \`git diff c2..feat/x\``)
+  expect(await mergeAt($, w, 'c3')).toContain(`the last verdict is still NOT READY. Next: the same reviewer (SendMessage to ${whole}, or if it cannot be reached a new agent with "review" first in its description or name, \`origin/dev...feat/x\` and the folder of its checkout in its prompt) looks at \`git diff c2..feat/x\``)
   await spawn($, 'Review', { prompt: 'Look at the fix.', resume: { agentId: whole } })
   expect(await report($, whole, 'READY')).toContain(`${ALL}${DONE}`)
   expect(await mergeAt($, w, 'c3')).toBeUndefined()
@@ -1737,6 +1737,19 @@ test('nor is it to a chat that merges without having read a note', async ($, on)
   Object.assign(w.repos['/w/x'] as Repo, { history: [`${B} ${A}`, `${A} b0`] })
   await start($)
   expect(await mergeAt($, w, B)).toContain('feat/x (6000 code lines against origin/dev): over 400 and no simplify pass over all of it yet')
+})
+
+test('a long branch called master: the denial asks for its folder, which is how a check from elsewhere is known as one of it', async ($, on) => {
+  const w = world(on, { '/w/y': repo({ branch: 'feat/y', head: 'y1' }), '/w/x': longOne({ branch: 'master' }) })
+  await start($)
+  await edit($)
+  w.pr = { ...w.pr, headRefName: 'master' }
+  const merge = async () => (await sh($, `cd /w/x && ${MERGE}`)).deny
+  expect(await merge()).toContain('("simplify" first in its description or name, `origin/dev...master` and the folder of its checkout in its prompt)')
+  const prompt = 'All of `origin/dev...master` in /w/x.'
+  await report($, await spawn($, 'Simplify', { prompt }), 'Done.')
+  await report($, await spawn($, 'Review', { prompt }), 'READY')
+  expect(await merge()).toBeUndefined()
 })
 
 test('what a denied merge asks for counts, also where the branch gets its start only then', async ($, on) => {

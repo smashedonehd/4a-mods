@@ -501,7 +501,7 @@ test('all of a long branch: checks of what was new there are no checks of it, bu
 })
 
 test('all of a long branch: the texts say so and name the range that makes a check one of all of it', () => {
-  const range = '`origin/dev...feat/x`'
+  const range = '`origin/dev...feat/x` and the folder of its checkout'
   const known = (kind: string) => `("${kind}" first in its description or name, ${range} in its prompt)`
   const checks = [part(simplify), part(review())]
   expect(stepText(whole(), checks)).toContain(`feat/x (6450 code lines against origin/dev): over 400 and no simplify pass over all of it yet. Before you go on: one agent on Sonnet simplifies all the changed code of feat/x ${known('simplify')}`)
