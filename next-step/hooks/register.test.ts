@@ -1606,7 +1606,7 @@ test('checks of what is new open no merge of a long branch; one pass and one rev
   await edit($)
   grow(w, ['c2 c1'], { c1: [['src/a.ts', 450]] })
   await commit($, w, 'c2')
-  const part = 'The new code of feat/x, `git diff c1..feat/x`, compared with origin/dev.'
+  const part = 'The new code of feat/x, `git diff c1..feat/x`; the commits are in `git log origin/dev..feat/x`.'
   await report($, await spawn($, 'Simplify', { prompt: part, model: 'sonnet' }), 'Done.')
   const partial = await spawn($, 'Review', { prompt: part })
   const done = await report($, partial, 'READY')

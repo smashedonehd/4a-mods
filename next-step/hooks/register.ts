@@ -337,11 +337,12 @@ const withoutNotes = async ($: EngineInterface, text: string, locals: readonly L
 
 /**
  * Whether a check of a long-lived branch is about no more than what is new there, as the notes ask for. All of it is meant
- * where the range from the base is named, as a denied merge asks for.
+ * where the range from the base is named, as a denied merge asks for: with three dots, since `git log origin/dev..` is a
+ * way to look around in any prompt.
  */
 const isPartOf = async ($: EngineInterface, owner: Branch, text: string): Promise<true | undefined> => {
   const { since, base } = ((await $.store.get(keyOf(owner))) ?? {}) as Partial<Held>
-  return (since && !text.includes(`${base}..`)) || undefined
+  return (since && !text.includes(`${base}...`)) || undefined
 }
 
 /** What a check is asked to look at. */
