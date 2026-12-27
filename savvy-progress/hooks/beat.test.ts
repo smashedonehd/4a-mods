@@ -39,7 +39,10 @@ const faultsOf = (animation: string, stops: Stop[], fps: number): string[] => {
   if (animation.includes('alternate') && !animation.includes('jump-none')) faults.push('never at its far end')
   for (const property of new Set(stops.flatMap(s => Object.keys(s.style)))) {
     if (property === 'animation-timing-function') continue
-    const own = [{ at: 0, style: {} }, ...stops, { at: 100, style: {} }].filter((s: Stop, i, all) => property in s.style || (i === 0 && !(property in stops[0]!.style && stops[0]!.at === 0)) || (i === all.length - 1 && !(property in stops.at(-1)!.style && stops.at(-1)!.at === 100))) as Stop[]
+    const own: Stop[] = stops.filter(s => property in s.style)
+    // Where a property is not named at an end, the loop starts or stops at the element's own value
+    if (own[0]!.at > 0) own.unshift({ at: 0, style: {} })
+    if (own.at(-1)!.at < 100) own.push({ at: 100, style: {} })
     own.slice(1).forEach((to, i) => {
       const from = own[i]!
       if (from.style[property] === to.style[property]) return
