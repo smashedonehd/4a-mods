@@ -8,7 +8,7 @@ claude plugin install next-step@4a-mods
 
 ## What is due
 
-Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch. The first that fits:
+Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch, unless that has an upstream of its own that holds the work. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
 2. **Fix:** the last review said NOT READY and nothing was committed since.
@@ -100,9 +100,11 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A session counts as headless unless the engine says that somebody attends it (`CLAUDE_CODE_SESSION_ATTENDED` of `$.process.hookEnv()` is `1`). When the engine cannot say, the mod is silent at the end of a turn. A `claude -p` with the app's `CLAUDE_CODE_ENTRYPOINT=claude-desktop` in its environment but no `CLAUDE_CODE_CHILD_SESSION` counts as attended, so it is told too.
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
 - When the reviewed commit no longer exists in the repository, the mod says nothing about the branch and lets its merge through. A simplify pass whose commit is gone counts as done.
-- What a simplify pass rewrote is known from the commits of its own agent or session. When another one commits it, as after the `simplify` skill in the main conversation, or the commit is missed (above), it counts as new code and may ask for one more pass.
+- What a simplify pass rewrote is known from the commits of its own agent or session. When another one commits it, as after the `simplify` skill in the main conversation, or the commit is missed (above), it counts as new code and may ask for one more pass. The other way round, what somebody else commits while the pass runs counts as seen by it once its agent has committed; the review still sees it.
+- A check of a long-lived branch that ran before a new chat's first work there counts for all of it, whatever it was asked about.
 - A merge is held back only in Claude's Bash and PowerShell commands that are found as above. A merge on the web, by `gh api`, in a script file or in your own terminal is not.
-- `git push && gh pr merge` in one command is judged at the head before the push.
+- `git push && gh pr merge` in one command is judged at the head before the push. A head that is only on the remote, as after "Update branch" on the web, is not judged until it is fetched.
+- A chat still on 0.3.0 opens merges of a long-lived branch on checks of what is new there. Reload the plugins in every open chat after the update.
 - A merge whose pull request number is a shell variable that the command does not set to a plain value, as when it comes out of brackets (`$n = (gh pr list …)`), or whose pull request is made in the same command, is not judged.
 - Where a branch that was reviewed is merged into a long-lived one as a fast-forward, its lines count as new there: nothing tells them from commits made there.
 - The notes of a long-lived branch miss what is amended into a commit older than its start, and a commit that was given an older date. The merge does not.
