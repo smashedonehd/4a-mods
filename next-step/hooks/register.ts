@@ -19,9 +19,9 @@ type Held = {
   /** On a long-lived branch the second it was first worked on here: its notes count what was written since. 0 on any other, absent as long as nobody worked on it */
   since?: number
   /**
-   * The base that all of the branch was written on since then, as long as no look at it found more than the notes show: a
-   * check of what is new saw all of it. Gone for good at the first such look, until a merge: what a rewrite makes of the
-   * dates later says nothing of what a check was shown. Absent too where nobody knows
+   * The base on which all of the branch is new since then, so that a check of what is new saw all of it. The first look
+   * that finds more than the notes show deletes it, until the next merge: a rewrite changes the dates, not what a check
+   * was shown. Absent too where nobody knows
    */
   newOn?: string
   /** What it was compared with then, or when a merge was denied last: for when nothing else says so any more, and to know the range of all of it in a prompt */
