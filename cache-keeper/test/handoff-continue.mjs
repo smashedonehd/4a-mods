@@ -193,6 +193,7 @@ async function boot(cwd, id, opts = {}) {
       }),
     },
   }
+  // below: what the hooks beneath answer, or a promise of it
   const fire = async (name, e, pred = () => true, below = {}) => {
     let out
     for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async () => below)
@@ -4672,6 +4673,57 @@ await check('a reload as the old module writes its record, after a stronger choi
   await holding.next.end({ turnId: 'busy' })
   assert.deepEqual([holding.clears(), holding.sent().length], [1, 1])
   assert.ok(holding.sent()[0].endsWith('\n- and the colour'))
+})
+
+await check('a reload while the other mods still hear a turn\'s end: the new module knows it is over, though a background agent works on', async () => {
+  // Queued behind that turn, or written while a turn that could not be held ran
+  for (const [id, isWritten] of [['rl000070-0', false], ['rl000071-0', true]]) {
+    const g = gated()
+    let heard
+    const r = await reloaded(id, async (s, oldTimers) => {
+      if (isWritten) {
+        await atTurnEnd()(s)
+        await flush(oldTimers)
+        await type(s, 'look at @a.ts')
+        await s.fire('turn.start', { turnId: 't2' })
+      } else await s.fire('tool.call', SKILL)
+      s.fire('turn.complete', { reason: 'answer', turnId: isWritten ? 't2' : 'busy' }, undefined, new Promise((done) => (heard = done)))
+      await settle()
+    }, { fork: isWritten ? g.fork : undefined, status: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.clears()], [1, 1], id)
+    // The old one comes back from those hooks, and from its fork
+    heard({})
+    await g.open()
+    await flush(r.oldTimers)
+    assert.deepEqual([r.files(), r.clears(), r.sent().length], [1, 1, 1], id)
+  }
+})
+
+await check('a Stop hook that sends Claude back does not end the turn: no write and no clear until its real end, also over a reload there', async () => {
+  for (const [id, isSwapped] of [['rl000073-0', false], ['rl000074-0', true]]) {
+    // As the host raises it for a mod's hook and a settings hook: the next request of the
+    // same turn follows, and turn.complete comes once, after the last Stop
+    const goesOn = async (s, timers, ticks) => {
+      await s.fire('classic.Stop', { stop_hook_active: false }, undefined, { block: 'commit first' })
+      await s.step('busy')
+      await ticks[0]()
+      await flush(timers)
+    }
+    const ticks = []
+    const nextTicks = []
+    const r = await reloaded(id, async (s, oldTimers) => {
+      await s.fire('tool.call', SKILL)
+      if (!isSwapped) return
+      await goesOn(s, oldTimers, ticks)
+    }, { status: 'busy', ticks }, { ticks: nextTicks })
+    await goesOn(r.next, r.timers, nextTicks)
+    assert.ok((await type(r.next, 'later'))?.drop, 'still held')
+    assert.deepEqual([r.forks(), r.clears(), r.sent()], [0, 0, []], id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
+  }
 })
 
 // ======================= keep warm across a reload =======================

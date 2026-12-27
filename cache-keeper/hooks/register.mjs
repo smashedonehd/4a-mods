@@ -235,6 +235,7 @@ async function loadHeld($) {
 const DUE_REF = { plugin: 'cache-keeper', key: 'due' }
 const DUE_MAX = 3 * MIN // each tick writes it anew, in a turn too: an older one was left behind (the mod was off)
 let me = 0
+let overId = null // the turn whose end was raised; S.working stays on until the hooks beneath heard it
 
 // Changes the record; change(value) gives the new one, or nothing to leave it. Resolves to the
 // record as it was, null when it was left or the host keeps no state (a reload forgets it then).
@@ -260,7 +261,7 @@ async function keepDue($, after = P.pending || (P.phase === 'working' ? P.after 
   const at = await $.clock.now()
   await changeDue($, (was) => {
     isMine = !was || !(was.by > me) // a broken `by` stops nobody
-    return isMine && (was || after) && { by: me, id: S.id, after, inTurn: S.working, at }
+    return isMine && (was || after) && { by: me, id: S.id, after, inTurn: S.working && S.turnId !== overId, at }
   })
   return isMine
 }
@@ -2670,8 +2671,12 @@ export function register(on, options) {
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId) return next(e)
+    // On the record before the hooks beneath run: a module that loads meanwhile hears no end. Stop
+    // hooks, which can send Claude back into the turn, are done by the time this is raised
+    overId = e.turnId
+    if (handoffInFlight()) await keepDue($)
     const r = await next(e)
-    if (e.agentId) return r
     now = await $.clock.now()
     // The next turn may have started while this hook waited: the chat is
     // still working then, and that turn's own end makes it idle
