@@ -89,7 +89,7 @@ const FAINT = '#ffffff26'
 // More steps than this share the pieces of the bar
 const PIECES = 24
 const dotsSvg = (color: string): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 12"><style>circle{fill:${color};animation:dot 1.2s infinite}.b{animation-delay:.18s}.c{animation-delay:.36s}@keyframes dot{40%{opacity:.25;transform:translateY(-3px)}}${CALM}</style><circle cx="5" cy="7" r="3.5"/><circle class="b" cx="18" cy="7" r="3.5"/><circle class="c" cx="31" cy="7" r="3.5"/></svg>`
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 12"><style>circle{fill:${color};animation:dot 1.25s steps(4) infinite}.b{animation-delay:.125s}.c{animation-delay:.25s}@keyframes dot{40%{opacity:.25;transform:translateY(-3px);animation-timing-function:steps(6)}}${CALM}</style><circle cx="5" cy="7" r="3.5"/><circle class="b" cx="18" cy="7" r="3.5"/><circle class="c" cx="31" cy="7" r="3.5"/></svg>`
 // `claude-opus-5-5` as people say it; any other name as it is
 const modelName = (id: string): string => id.replace(/^claude-([a-z])([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/, (_, a: string, b: string, n: string, m?: string) => `${a.toUpperCase()}${b} ${n}${m ? `.${m}` : ''}`)
 

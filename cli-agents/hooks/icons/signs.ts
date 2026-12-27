@@ -1,4 +1,5 @@
 import type { IconState, Subject } from '../../types'
+import { moves } from './beat'
 import type { IconStyle } from './index'
 
 // Solid signs on a coloured tile, the finished share fills them from the bottom.
@@ -17,6 +18,8 @@ const TILES: Record<Subject, Record<IconState, Tile>> = {
 const TILE =
   'M35.3 4L60.7 4C69.7 4 74.2 4 79.1 5.5C84.4 7.5 88.5 11.6 90.5 16.9C92 21.8 92 26.3 92 35.3L92 60.7C92 69.7 92 74.2 90.5 79.1C88.5 84.4 84.4 88.5 79.1 90.5C74.2 92 69.7 92 60.7 92L35.3 92C26.3 92 21.8 92 16.9 90.5C11.6 88.5 7.5 84.4 5.5 79.1C4 74.2 4 69.7 4 60.7L4 35.3C4 26.3 4 21.8 5.5 16.9C7.5 11.6 11.6 7.5 16.9 5.5C21.8 4 26.3 4 35.3 4Z'
 
+// What travels in these signs, wheels and lines of text, looks choppy at 8 a second
+const FAST = { fps: 16 }
 // `step`: the share has just changed. Without it the check is there from the first frame on: an
 // image's clock starts when it is first painted, so a mark that waits is missing until then.
 const css = `
@@ -33,44 +36,30 @@ const css = `
 .total{transform-origin:52px 57px}
 .van{transform-origin:29px 65px}
 
-.run .door{animation:door 3.4s infinite}
-@keyframes door{0%,24%{transform:none;animation-timing-function:cubic-bezier(.4,0,.2,1)}46%{transform:scaleX(.36) skewY(15deg);animation-timing-function:ease-in-out}58%{transform:scaleX(.42) skewY(13deg);animation-timing-function:cubic-bezier(.6,0,.9,.5)}72%,100%{transform:none}}
-.run .cabin{animation:cabin 3.4s infinite}
-@keyframes cabin{0%,71.5%{transform:none}74%{transform:rotate(1.6deg)}78%{transform:rotate(-1deg)}82%{transform:rotate(.5deg)}87%,100%{transform:none}}
-.run .heart{animation:heart 3.4s infinite}
-@keyframes heart{0%,5%{transform:none}11%{transform:scale(1.16)}20%,100%{transform:none}}
+${moves('.run .door', 'door', { 0: 'transform:none', 7: 'transform:none', 13: 'transform:scaleX(.36) skewY(15deg)', 16: 'transform:scaleX(.42) skewY(13deg)', 20: 'transform:none', 28: 'transform:none' })}
+${moves('.run .cabin', 'cabin', { 0: 'transform:none', 20: 'transform:none', 21: 'transform:rotate(1.6deg)', 22: 'transform:rotate(-1deg)', 23: 'transform:rotate(.5deg)', 24: 'transform:none', 28: 'transform:none' })}
+${moves('.run .heart', 'heart', { 0: 'transform:none', 1: 'transform:none', 3: 'transform:scale(1.16)', 6: 'transform:none', 28: 'transform:none' })}
 
-.run .wheel{animation:wheel 1.5s linear infinite}
+.run .wheel{animation:wheel 1.5s steps(24) infinite}
 @keyframes wheel{to{transform:rotate(360deg)}}
-.run .van{animation:van 1.5s ease-in-out infinite}
-@keyframes van{0%,100%{transform:none}22%{transform:translateY(-1.6px) rotate(-.6deg)}48%{transform:translateY(.4px) rotate(.7deg)}72%{transform:translateY(-.8px) rotate(.1deg)}}
-.run .road{animation:road .8s linear infinite}
+${moves('.run .van', 'van', { 0: 'transform:none', 5: 'transform:translateY(-1.6px) rotate(-.6deg)', 12: 'transform:translateY(.4px) rotate(.7deg)', 17: 'transform:translateY(-.8px) rotate(.1deg)', 24: 'transform:none' }, FAST)}
+.run .road{animation:road .8125s steps(13) infinite}
 @keyframes road{to{stroke-dashoffset:34}}
 
-.run .feed{animation:feed 3.4s infinite cubic-bezier(.5,0,.2,1)}
-@keyframes feed{0%{transform:none}9%,50%{transform:translateY(-12.5px)}59%,100%{transform:translateY(-25px)}}
-.run .print-1{animation:print-1 3.4s infinite linear}
-@keyframes print-1{0%,10%{transform:translateX(-34px)}30%,100%{transform:none}}
-.run .print-2{animation:print-2 3.4s infinite linear}
-@keyframes print-2{0%,60%{transform:translateX(-34px)}88%,100%{transform:none}}
-.run .sheet{animation:sheet 1.7s infinite}
-@keyframes sheet{0%,18%,100%{transform:none}7%{transform:translateY(-1.8px)}}
-.run .total{animation:total 3.4s infinite}
-@keyframes total{0%,88%,100%{transform:none}93%{transform:scale(1.12)}}
+${moves('.run .feed', 'feed', { 0: 'transform:none', 5: 'transform:translateY(-12.5px)', 28: 'transform:translateY(-12.5px)', 33: 'transform:translateY(-25px)', 56: 'transform:translateY(-25px)' }, FAST)}
+${moves('.run .print-1', 'print-1', { 0: 'transform:translateX(-34px)', 6: 'transform:translateX(-34px)', 17: 'transform:none', 56: 'transform:none' }, FAST)}
+${moves('.run .print-2', 'print-2', { 0: 'transform:translateX(-34px)', 34: 'transform:translateX(-34px)', 49: 'transform:none', 56: 'transform:none' }, FAST)}
+${moves('.run .sheet', 'sheet', { 0: 'transform:none', 2: 'transform:translateY(-1.8px)', 5: 'transform:none', 28: 'transform:none' }, FAST)}
+${moves('.run .total', 'total', { 0: 'transform:none', 49: 'transform:none', 52: 'transform:scale(1.12)', 56: 'transform:none' }, FAST)}
 
-.run .cursor{animation:cursor 3.4s infinite step-end}
-@keyframes cursor{0%{opacity:1}10%{opacity:0}20%{opacity:1}30%{opacity:0}40%{opacity:1;transform:none}50%{transform:translateX(8.5px)}60%{transform:translateX(17px)}72%,100%{opacity:0;transform:translateX(17px)}}
-.run .key-1{animation:key-1 3.4s infinite step-end}
-@keyframes key-1{0%{opacity:0}50%,100%{opacity:1}}
-.run .key-2{animation:key-2 3.4s infinite step-end}
-@keyframes key-2{0%{opacity:0}60%,100%{opacity:1}}
-.run .lines{animation:lines 3.4s infinite cubic-bezier(.5,0,.2,1)}
-@keyframes lines{0%,76%{transform:none}88%,100%{transform:translateY(-36px)}}
+${moves('.run .cursor', 'cursor', { 0: 'opacity:1;transform:none', 6: 'opacity:0;transform:none', 11: 'opacity:1;transform:none', 17: 'opacity:0;transform:none', 22: 'opacity:1;transform:none', 28: 'opacity:1;transform:translateX(8.5px)', 34: 'opacity:1;transform:translateX(17px)', 40: 'opacity:0;transform:translateX(17px)', 56: 'opacity:0;transform:translateX(17px)' }, { fps: 16, isHeld: true })}
+${moves('.run .key-1', 'key-1', { 0: 'opacity:0', 28: 'opacity:1', 56: 'opacity:1' }, { fps: 16, isHeld: true })}
+${moves('.run .key-2', 'key-2', { 0: 'opacity:0', 34: 'opacity:1', 56: 'opacity:1' }, { fps: 16, isHeld: true })}
+${moves('.run .lines', 'lines', { 0: 'transform:none', 43: 'transform:none', 49: 'transform:translateY(-36px)', 56: 'transform:translateY(-36px)' }, FAST)}
 
-.quiet .sign{opacity:.7;animation:breathe 6s ease-in-out infinite}
+.quiet .sign{opacity:.7;animation:breathe 6s steps(24) infinite}
 @keyframes breathe{50%{opacity:.5}}
-.quiet .cursor{animation:doze 6s ease-in-out infinite}
-@keyframes doze{0%,40%,100%{opacity:1}60%,80%{opacity:0}}
+${moves('.quiet .cursor', 'doze', { 0: 'opacity:1', 19: 'opacity:1', 29: 'opacity:0', 38: 'opacity:0', 48: 'opacity:1' })}
 
 .done .sign{transform-origin:48px 48px;animation:pop .7s cubic-bezier(.3,1.5,.5,1) .5s both}
 @keyframes pop{0%{transform:none}40%{transform:scale(1.06)}100%{transform:none}}
