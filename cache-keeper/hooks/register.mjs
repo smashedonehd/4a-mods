@@ -170,7 +170,7 @@ function landingGrowth() {
 }
 
 function landingOverdue() {
-  return landing() && L.noted && (L.steps >= LANDING_STEPS || landingGrowth() >= LANDING_TOKENS)
+  return landing() && L.noted && !!S.turnId && (L.steps >= LANDING_STEPS || landingGrowth() >= LANDING_TOKENS)
 }
 
 // After a request of the landing turn: the card's figures and "stop now" redraw
@@ -227,6 +227,86 @@ async function loadHeld($) {
     // nothing kept
   }
   if (held.length) $.clock.after(1000, () => settleHold($))
+}
+
+// The handoff this module has queued or is writing, in $.state for the module a reload (an
+// update of the mod) puts in its place: takeDue goes on with it there. `by` is when the module
+// that has it loaded: the old one's last hooks may still run then, and it is out for good.
+const DUE_REF = { plugin: 'cache-keeper', key: 'due' }
+const DUE_MAX = 3 * MIN // each tick writes it anew, in a turn too: an older one was left behind (the mod was off)
+let me = 0
+let overId = null // the turn whose end was raised; S.working stays on until the hooks beneath heard it
+
+// Changes the record; change(value) gives the new one, or nothing to leave it. Resolves to the
+// record as it was, null when it was left or the host keeps no state (a reload forgets it then).
+async function changeDue($, change) {
+  try {
+    for (let i = 0; i < 5; i++) {
+      const { value, version } = await $.state.get(DUE_REF)
+      const next = change(value)
+      if (!next) return null
+      const r = await $.state.set(DUE_REF, next, { ifVersion: version })
+      if (!r || r.isSet) return value || null
+    }
+  } catch {
+    // no state
+  }
+  return null
+}
+
+// Keeps what is due now ('' nothing). False once a newer module has taken over: this one
+// writes, clears and sends nothing more.
+async function keepDue($, after = P.pending || (P.phase === 'working' ? P.after : '')) {
+  let isMine = true
+  const at = await $.clock.now()
+  await changeDue($, (was) => {
+    isMine = !was || !(was.by > me) // a broken `by` stops nobody
+    return isMine && (was || after) && { by: me, id: S.id, after, inTurn: S.working && S.turnId !== overId, at }
+  })
+  return isMine
+}
+
+// Takes over the record of what the module before this one had due, for takeDue to go on with
+let claimed = null
+async function claimDue($) {
+  claimed = await changeDue($, (was) => was && was.after && was.by < me && { ...was, by: me })
+}
+
+// The handoff claimed goes on here, with its choice, or waits on for the running turn's end. At
+// the start, before what was held is let go, and at each tick: a turn's end that came as this
+// module loaded was heard by the old one alone.
+async function takeDue($) {
+  const due = claimed
+  if (!due) return
+  // A /clear since, or left behind (one with no true time too). The end of a running turn
+  // starts an auto handoff by itself
+  const isLate = !(Math.abs(now - due.at) <= DUE_MAX)
+  if (due.id !== S.id || isLate || (S.working && due.after === 'auto')) {
+    claimed = null
+    if (isLate && due.id === S.id) $.ui.toast(`A handoff was due, but Cache Keeper was away for over ${DUE_MAX / MIN} minutes (the computer slept, the mod was off or the clock changed), so it is not written. Type /${names.handoff} for a new one.`, { timeoutMs: 15000 })
+    return void (await keepDue($, ''))
+  }
+  await readUsage($)
+  claimed = null
+  P.pending = due.after
+  if (S.working) return startLanding()
+  offHook($, () => {
+    const after = P.pending
+    P.pending = ''
+    // None: a turn that ended meanwhile started it
+    return after === 'auto' ? startAutoHandoff($) : after && runPipeline($, after)
+  }, 50)
+}
+
+// Whether a turn may be running, as the host tells it (a background agent's work counts too);
+// `unknown` when it tells nothing
+async function turnRuns($, unknown = true) {
+  try {
+    const { state } = await $.session.info()
+    return state ? state.status !== 'idle' : unknown
+  } catch {
+    return unknown
+  }
 }
 
 // Held only while a handoff that clears is queued or running, or its clear is due
@@ -660,20 +740,30 @@ async function withEarlier($, own) {
   }
 }
 
+const READ_AGAIN = 1000 // ms before the next try
+
 // The user's messages for the handoff as userRows() gives them, the handoff this
 // chat started from included: { rows, hasGap, isCut }. hasGap: some may be missing, here or
 // already in that handoff; isCut: the chat goes on from another one, see newTranscript().
-// Never rejects: without the transcript file it is what $.session.messages() has, and a
-// toast says what that lacks.
-async function userMessages($, messages) {
+// A read of its own transcript that fails starts over with nothing kept, `left` more times: a chat that changes its
+// folder as a turn ends has its transcript moved while it is read. Never rejects: without the
+// transcript file it is what $.session.messages() has, and a toast says what that lacks.
+async function userMessages($, messages, left = 2) {
   const own = newTranscript()
   let found = { rows: [], hasGap: false }
   try {
     const file = await eachTranscriptPart($, (text) => readInto(own, text))
     own.file = file.replace(/\\/g, '/')
     if (file) found = await withEarlier($, own)
-    else if (messages.length) throw new Error('its transcript file was not found')
+    else if (messages.length) {
+      left = 0 // in no folder at all: no move takes it from all of them
+      throw new Error('its transcript file was not found')
+    }
   } catch (err) {
+    if (left) {
+      await new Promise((done) => $.clock.after(READ_AGAIN, done))
+      return userMessages($, messages, left - 1)
+    }
     $.ui.toast(`Could not read all your messages for the handoff: ${errText(err)}. Those sent while Claude worked may be missing from it.`, { timeoutMs: 15000 })
     found = { rows: messageRows(messages), hasGap: true }
   }
@@ -760,6 +850,7 @@ async function runPipeline($, after = 'ask') {
   const merged = (prev) => (AFTER_RANK[prev] > AFTER_RANK[after] ? prev : after)
   if (P.phase === 'working') {
     P.after = merged(P.after)
+    await keepDue($)
     $.ui.toast(`The handoff is already being written.${P.after === 'clear' ? ' The chat clears and continues once it is in.' : ''}`)
     return
   }
@@ -767,6 +858,7 @@ async function runPipeline($, after = 'ask') {
     now = await $.clock.now()
     if (!P.pending) startLanding()
     P.pending = merged(P.pending)
+    await keepDue($)
     $.ui.invalidate('ui.render')
     $.ui.toast('Session handoff queued: it starts when Claude finishes this turn.')
     return
@@ -781,6 +873,7 @@ async function runPipeline($, after = 'ask') {
   H.clearDue = false
   startTicker($)
   try {
+    if (!(await keepDue($))) return // a newer module writes it
     now = await $.clock.now()
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
@@ -816,6 +909,8 @@ async function runPipeline($, after = 'ask') {
       if (!r || !r.isAnswered || !String(r.text || '').trim()) throw new Error(forkFailure(r))
       return r
     }, () => `${Math.max(1, Math.round((now - P.stepAt) / 1000))} s`)
+    // Given up before the save: from here on a reload starts no second one
+    if (!(await keepDue($, ''))) return
     const saved = await runStep($, 5, async () => {
       const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words, g.hasGap))
       const text = red.text.trim()
@@ -847,6 +942,8 @@ async function runPipeline($, after = 'ask') {
       await settleHold($)
     }
   } catch (err) {
+    // Taken over: what is held waits for that module's handoff
+    if (!(await keepDue($, ''))) return
     const i = P.steps.findIndex((s) => s.status === 'run')
     if (i >= 0) P.steps[i] = { status: 'fail', detail: P.steps[i].detail }
     Object.assign(P, { phase: 'failed', error: errText(err, 160), typed: P.typed || wasTyped })
@@ -854,6 +951,7 @@ async function runPipeline($, after = 'ask') {
   } finally {
     // The countdown keeps the ticker for its seconds
     if (!P.autoAt) stopTicker()
+    await keepDue($) // a press during the save kept it again
     $.ui.invalidate('ui.render')
   }
 }
@@ -1115,7 +1213,8 @@ async function clearAndSend($) {
   try {
     await $.command.run({ command: 'clear', args: '' })
   } catch (err) {
-    $.ui.toast('Could not run /clear: ' + errText(err) + (path ? ` The handoff is saved at ${path}.` : ''), { timeoutMs: 10000 })
+    // Not the card's button: after the person's own Esc or Stop the host refuses a press too, until something is typed
+    $.ui.toast(`This chat could not be cleared: type /${names.handoff} continue to do it. /clear said: ${errText(err)}.${path ? ` The handoff is saved at ${path}.` : ''}`, { timeoutMs: 10000 })
     return
   }
   H.text = ''
@@ -1274,8 +1373,8 @@ function autoHandoffDue() {
 
 // Off the hook, a moment after the turn's end: a turn that started meanwhile
 // (a queued message) must not get a landing note nobody asked for
-function startAutoHandoff($) {
-  if (S.working || !autoHandoffDue()) return
+async function startAutoHandoff($) {
+  if (S.working || !autoHandoffDue()) return void (await keepDue($))
   snoozeTo = S.ctx + SNOOZE
   return runPipeline($, 'auto')
 }
@@ -1322,13 +1421,21 @@ async function refreshHandoff($) {
 async function queueSkillHandoff($, args) {
   if (handoffInFlight()) return
   now = await $.clock.now()
+  S.working = true // a module that loaded in this turn may not know: the skill is called in one
   startLanding(true) // the skill's own text is the wind-down note
   P.pending = afterFromArgs(args)
+  await keepDue($)
   $.ui.invalidate('ui.render')
 }
 
 function handoffInFlight() {
   return !!P.pending || P.phase === 'working'
+}
+
+// The queued handoff starts now that its turn is over: once, also when turn.complete and a tick
+// both see that
+function startQueued($, ms) {
+  offHook($, () => P.pending && runPipeline($, P.pending), ms)
 }
 
 // "stop now" on the card: the person ends the turn the handoff waits for
@@ -2087,6 +2194,18 @@ function myHeartbeat() {
   }
 }
 
+async function readUsage($) {
+  try {
+    const usage = await $.session.usage()
+    if (usage.context && usage.context.tokens) S.ctx = usage.context.tokens
+    if (usage.context && usage.context.window) S.window = usage.context.window
+    if (usage.cost) S.costUsd = usage.cost.usd
+    if (Array.isArray(usage.rateLimits) && usage.rateLimits.length) S.rateLimits = usage.rateLimits
+  } catch {
+    // usage unavailable: keep the per-request figures
+  }
+}
+
 async function registerCommand($, name, description, argumentHint, immediate) {
   const spec = immediate ? { name, description, argumentHint, immediate: true } : { name, description, argumentHint }
   try {
@@ -2246,6 +2365,16 @@ async function tick($) {
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
+  // The turn that ran as this module loaded ended then too, heard by the old one alone
+  if (S.working && !(await turnRuns($))) {
+    S.working = false
+    startQueued($, 0)
+  }
+  if (P.pending || P.phase) await keepDue($)
+  else {
+    await claimDue($)
+    await takeDue($)
+  }
   await readRecording($)
   await applyRemoteCommands($)
   await keepWarmStep($)
@@ -2324,7 +2453,11 @@ export function register(on, options) {
   if (options && offerTokens(options.handoffOfferAt) !== null) offerChoice = options.handoffOfferAt
 
   on('session.start', async ($, e, next) => {
-    now = await $.clock.now()
+    me = now = await $.clock.now()
+    // Above the last module's also once the clock was set back, or this one gives way to it for good
+    await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
+    // Before another hook of this module can write over it
+    await claimDue($)
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     S.id = await $.session.id()
     // Read before a turn's start or end during this hook writes a new one
@@ -2338,9 +2471,18 @@ export function register(on, options) {
     try {
       await loadSettings($)
     } catch (err) {
-      if (!(await healStore($, err))) throw err
+      if (!(await healStore($, err))) {
+        claimed = null // nothing goes on with it, and it must not keep an auto handoff from starting
+        throw err
+      }
       await loadSettings($)
     }
+    // A turn that runs as this module loads: the old one heard its start, and told its last
+    // heartbeat or, sooner, the record (not an auto handoff's: no turn's start writes that anew).
+    // Its end may have come here during this hook
+    const inTurn = claimed && claimed.after !== 'auto' ? claimed.inTurn : was && was.state !== 'idle'
+    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
+    await takeDue($)
     await loadHeld($)
     await readRecording($)
     names.cache = (await registerCommand($, 'cache', 'Cache Keeper status and settings', '[ttl 5|60|auto] [guard on|off] [big 150k] [alerts on|off] [handoff 300k|off|auto on|off] [autoclear on|off]')) || names.cache
@@ -2379,6 +2521,7 @@ export function register(on, options) {
       // The turn its handoff lacks went with the old chat; a branch still has it
       if (e.source === 'clear') P.typed = false
       if (held.length) $.clock.after(300, () => settleHold($))
+      await keepDue($)
     }
     try {
       S.id = (await $.session.id()) || S.id
@@ -2491,6 +2634,7 @@ export function register(on, options) {
     // let go by Keep chat or Open file, one that could not be held, a report):
     // it is not in that handoff, so Clear and continue writes a fresh one first
     if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
+    if (handoffInFlight()) await keepDue($)
     await heartbeat($, true)
     return next(e)
   })
@@ -2498,6 +2642,7 @@ export function register(on, options) {
   // Each main-loop request: did it read the cache, or rewrite it?
   on('turn.step', async function* ($, e, next) {
     const startedAt = await $.clock.now()
+    if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
     const result = yield* next(e)
     if (e.agentId || !result) return result
     if (L.noted && landing()) L.steps++
@@ -2532,8 +2677,12 @@ export function register(on, options) {
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId) return next(e)
+    // On the record before the hooks beneath run: a module that loads meanwhile hears no end. Stop
+    // hooks, which can send Claude back into the turn, are done by the time this is raised
+    overId = e.turnId
+    if (handoffInFlight()) await keepDue($)
     const r = await next(e)
-    if (e.agentId) return r
     now = await $.clock.now()
     // The next turn may have started while this hook waited: the chat is
     // still working then, and that turn's own end makes it idle
@@ -2544,25 +2693,22 @@ export function register(on, options) {
     }
     S.waitingSince = 0
     S.lastTurnEnd = now
-    try {
-      const usage = await $.session.usage()
-      if (usage.context && usage.context.tokens) S.ctx = usage.context.tokens
-      if (usage.context && usage.context.window) S.window = usage.context.window
-      if (usage.cost) S.costUsd = usage.cost.usd
-      if (Array.isArray(usage.rateLimits) && usage.rateLimits.length) S.rateLimits = usage.rateLimits
-    } catch {
-      // usage unavailable: keep the per-request figures
-    }
+    await readUsage($)
     // A handoff queued behind this turn starts now, off this hook (the fork
     // needs the turn's end). An interrupted turn starts it too: "stop now".
-    if (!overlapped && P.pending) offHook($, () => runPipeline($, P.pending || 'ask'), 50)
-    else if (!overlapped && P.autoWait) {
+    if (!overlapped && handoffInFlight()) await keepDue($) // no longer in a turn
+    if (!overlapped && P.pending) {
+      startQueued($, 50)
+    } else if (!overlapped && P.autoWait) {
       // The armed auto clear: the turn just ended, so its handoff is out of date
       cancelAutoClear()
       if (P.phase === 'ready' && !H.continuing) autoClearGo($, true)
       else offHook($, () => releaseIfFree($))
     } else if (H.clearDue && !H.continuing) clearAndContinueLater($, 300, true)
-    else if (!overlapped && e.reason !== 'interrupted' && autoHandoffDue()) offHook($, () => startAutoHandoff($), 50)
+    else if (!claimed && !overlapped && e.reason !== 'interrupted' && autoHandoffDue()) {
+      await keepDue($, 'auto')
+      offHook($, () => startAutoHandoff($), 50)
+    }
     await heartbeat($, true)
     $.ui.invalidate('ui.render')
     return r

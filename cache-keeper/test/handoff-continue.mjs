@@ -8,6 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate } from '../hooks/register.mjs'
+import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
 const check = async (name, fn) => {
@@ -67,9 +68,11 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
-// (userConfig), configDeny, home
+// (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
+// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
+  T++ // no two modules load at the same moment
   const { register } = await import(`../hooks/register.mjs?boot=${++instance}`)
   const hs = []
   register((name, a, b) => hs.push({ name, filter: b ? a : null, fn: b || a }), options || {})
@@ -126,11 +129,11 @@ async function boot(cwd, id, opts = {}) {
       id: async () => id,
       cwd: async () => cwd,
       model: async () => 'claude-opus-5-5',
-      usage: async () => ({}),
+      usage: async () => opts.usage || {},
       messages: async () => (typeof msgs === 'function' ? msgs() : msgs),
       surface: async () => 'terminal',
-      // opts.transcript: the path $.session.info names; without it the host has no such call
-      ...(opts.transcript && { info: async () => ({ transcriptPath: opts.transcript }) }),
+      // opts.transcript: the path $.session.info names; without it and a status the host has no such call
+      ...((opts.transcript || opts.status) && { info: async () => ({ transcriptPath: opts.transcript, state: opts.status && { status: opts.status } }) }),
     },
     model: { fork: async (r) => (prompts.push(r.prompt), forkFn(r.prompt)), ...(opts.complete ? { complete: async (r) => (completes.push(r), opts.complete(r)) } : {}) },
     state: {
@@ -144,7 +147,10 @@ async function boot(cwd, id, opts = {}) {
       },
     },
     store: {
-      get: async (k) => store.get(k) ?? null,
+      get: async (k) => {
+        if (opts.noSettings && k === 'settings') throw new Error('EBUSY')
+        return store.get(k) ?? null
+      },
       set: async (k, v) => void store.set(k, v),
       delete: async (k) => void store.delete(k),
       keys: async () => [...store.keys()],
@@ -190,12 +196,14 @@ async function boot(cwd, id, opts = {}) {
       }),
     },
   }
+  // below: what the hooks beneath answer, or a promise of it
   const fire = async (name, e, pred = () => true, below = {}) => {
     let out
     for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async () => below)
     return out
   }
-  await fire('session.start', {})
+  // As the host does, a start that throws is passed over
+  await fire('session.start', {}).catch((err) => { if (!opts.noSettings) throw err })
   await settle()
   if (working) await fire('turn.start', { turnId: 'busy' })
   const run = async (command, args = '') => {
@@ -205,10 +213,10 @@ async function boot(cwd, id, opts = {}) {
     await settle()
     return { log: [...log], text: r && r.text, passed: !!(r && r.passed) }
   }
-  // One main-loop response; read: the cache read tokens (the context size)
-  const step = async (turnId = 't0', read = 1000) => {
+  // One main-loop response, or an agent's; read: the cache read tokens (the context size)
+  const step = async (turnId = 't0', read = 1000, agentId) => {
     for (const h of hs.filter((x) => x.name === 'turn.step')) {
-      const it = h.fn($, { turnId }, function* () {
+      const it = h.fn($, { turnId, ...(agentId && { agentId }) }, function* () {
         return { turnId, stopReason: 'end_turn', usage: read === null ? undefined : { input_tokens: 10, cache_read_input_tokens: read } }
       })
       while (!(await it.next()).done);
@@ -236,7 +244,7 @@ async function boot(cwd, id, opts = {}) {
     id = newId
     await fire('classic.SessionStart', { source: 'clear' })
   }
-  return { fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
+  return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
 }
 
 // Every string a drawn tree shows, joined
@@ -1355,7 +1363,8 @@ async function handOffAmong(id, transcripts, opts = {}) {
   const { log } = await s.run('handoff', 'keep')
   for (const path of Object.keys(transcripts)) files.delete(path), mtimes.delete(path)
   const saved = files.get(handoffs().find((k) => k.includes(id.slice(0, 8)))) || ''
-  assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
+  // Its own transcript, unreadable, is tried again
+  if (opts.readFail !== true) assert.equal(new Set(s.reads.map((r) => JSON.stringify(r))).size, s.reads.length, 'no part is read twice')
   return { s, saved, words: wordsIn(saved).words, toasts: log.filter((l) => l.startsWith('toast:')), read: [...new Set(s.reads.map((r) => r.path))] }
 }
 const GAP = /^Copied by Cache Keeper [^\n]* quote Claude\. Messages of the user's may be missing here: a transcript that holds them could not be found or read\. [^\n]*ask the user\.$/m
@@ -4148,6 +4157,648 @@ await check('a transcript file found nowhere: a toast says that messages may be 
   assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
 })
 
+// The transcript of a chat with something in it that $.session.messages() has not: a message
+// sent while Claude worked and a reason for refusing. More than one read long
+const LONG = () => {
+  const pad = () => row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] } })
+  // Without a time a row read twice would count twice
+  return [typed('FIRST typed', { timestamp: undefined }), pad(), queued('SECOND while you worked'), pad(), refused('THIRD, a reason')].join('\n') + '\n'
+}
+const heardOnce = (saved) => ['FIRST typed', 'SECOND while you worked', 'THIRD, a reason'].map((w) => saved.split(w).length - 1)
+
+await check('a transcript that moves to another folder while it is read is read again there: every message once, no word of missing ones', async () => {
+  for (const [id, failsAt] of [['mv000005-0', [2]], ['mv000006-0', [1, 3]]]) {
+    const [old, moved] = [`/home/.claude/projects/-w-before/${id}.jsonl`, `/home/.claude/projects/-w-after/${id}.jsonl`]
+    files.set(old, LONG())
+    let n = 0
+    const onRead = (p) => {
+      if (!failsAt.includes(++n)) return
+      // The first time the file is gone from under the read, then its new place cannot be read either
+      if (p === moved) throw new Error('EBUSY')
+      files.set(moved, files.get(old))
+      files.delete(old)
+    }
+    const s = await boot('/w/before', id, { transcript: old, onRead, messages: [MESSAGES[1], { role: 'user', text: 'FIRST typed', toolUses: [] }] })
+    const r = await s.run('handoff', 'keep')
+    const saved = files.get(handoffs().at(-1))
+    files.delete(moved)
+    assert.ok(handoffs().at(-1).includes(id.slice(0, 8)))
+    assert.deepEqual(heardOnce(saved), [1, 1, 1], id)
+    assert.ok(!saved.includes('may be missing here'))
+    assert.ok(!r.log.some((l) => l.startsWith('toast:Could not read')), r.log.join(' | '))
+  }
+})
+
+await check('a transcript that stays unreadable is tried three times, a second apart, then what is missing is said once', async () => {
+  const file = '/home/.claude/projects/-w-new4/mv000007-0.jsonl'
+  files.set(file, LONG())
+  const timers = []
+  const s = await boot('/w/new4', 'mv000007-0', { transcript: file, readFail: true, timers })
+  timers.length = 0
+  await s.run('handoff', 'keep')
+  for (const reads of [1, 2, 3]) {
+    await timers.shift()() // the pipeline's own start, then each wait
+    await settle()
+    assert.equal(s.reads.length, reads)
+  }
+  files.delete(file)
+  assert.equal(s.log.filter((l) => l.startsWith('toast:Could not read all your messages')).length, 1)
+  assert.match(files.get(handoffs().at(-1)), /may be missing here/)
+})
+
+// ======================= prices =======================
+
+await check('prices: a current model has its own, one newer than the table its family\'s newest, an older one keeps its own', () => {
+  const rate = (model, prompt) => {
+    const { input, output, read } = priceFor(model, prompt)
+    return [input, output, read]
+  }
+  const newest = { 'opus-5-6': [4, 20, 0.2], 'sonnet-5-6': [2, 10, 0.1], 'haiku-5-5': [0.1, 0.5, 0.01], 'fable-5-2': [8, 40, 0.2], 'mythos-5-2': [8, 40, 0.2] }
+  for (const [id, price] of Object.entries(newest)) {
+    const family = id.split('-')[0]
+    for (const model of [id, `${id}[1m]`, `${id}-20261201`, `${id}-20261201[1m]`, `${family}-5-9`, `${family}-6`, `${family}-6-20270101`]) assert.deepEqual(rate('claude-' + model), price, model)
+    assert.deepEqual(rate(`us.anthropic.claude-${id}-20261201-v1:0`), price)
+    assert.equal(priceFor(`claude-${id}[1m]`).id, id)
+    assert.deepEqual(rate(family), price)
+  }
+  const older = { 'opus-5': [5, 25, 0.5], 'opus-4-5-20251101': [5, 25, 0.5], 'opus-4-1-20250805': [15, 75, 1.5], 'opus-4-20250514': [15, 75, 1.5], 'sonnet-5': [2, 10, 0.2], 'sonnet-4-20250514': [3, 15, 0.3], 'haiku-4-5-20251001': [1, 5, 0.1], 'fable-5': [10, 50, 1], 'fable-5-1': [10, 50, 0.25] }
+  for (const [id, price] of Object.entries(older)) assert.deepEqual(rate('claude-' + id), price, id)
+  assert.deepEqual(rate(''), newest['opus-5-6'])
+  // Haiku 5.5 costs more once the prompt, its cached part included, is over 100,000 tokens
+  assert.deepEqual(rate('claude-haiku-5-5', 100001), [0.5, 2.5, 0.05])
+  assert.equal(rewriteCost(200000, 'claude-haiku-5-5'), 0.2)
+  assert.equal(requestCost({ input_tokens: 1000, cache_read_input_tokens: 100000 }, 'claude-haiku-5-5'), 0.0055)
+})
+
+await check('a /clear the host refuses, as after the person\'s own Esc: the toast names the command that does it, and it does', async () => {
+  let stopped = true
+  const onClear = async () => {
+    if (stopped) throw new Error('the session was stopped and nobody has sent input since')
+  }
+  const s = await boot('/w/refused', 'rf000001-0', { onClear })
+  await s.run('handoff')
+  assert.equal(s.sent.length, 0)
+  assert.ok(s.log.some((l) => /^toast:.*type \/handoff continue/.test(l)), s.log.join(' | '))
+  stopped = false
+  await s.run('handoff', 'continue')
+  assert.equal(s.sent.length, 1)
+})
+
+// ======================= a reload with a handoff due =======================
+
+const SKILL = { tool: 'Skill', skill: 'cache-keeper:session-handoff' }
+const AT_LIMIT = { usage: { context: { tokens: 342000, window: 1000000 } } }
+// A chat with a handoff due in its last module, `how`, and the module a reload puts there:
+// { old, next, both (the clears, the forks and what was sent, of the two), files (its handoffs) }.
+// old.timers run only where a test lets the old module live on.
+const reloaded = async (id, how, opts = {}, nextOpts = {}) => {
+  const oldTimers = []
+  const old = await boot('/w/' + id, id, { working: true, timers: oldTimers, ...opts })
+  oldTimers.length = 0
+  await how(old, oldTimers)
+  const timers = []
+  const next = await boot('/w/' + id, id, { timers, ...opts, fork: undefined, ...nextOpts })
+  const all = [old, next]
+  return {
+    old, oldTimers, next, timers,
+    clears: () => all.flatMap((s) => s.commands).filter((c) => c.command === 'clear').length,
+    forks: () => all.flatMap((s) => s.prompts).length,
+    sent: () => all.flatMap((s) => s.sent).map((p) => p.text),
+    files: () => handoffs().filter((k) => k.includes(id.slice(0, 8))).length,
+  }
+}
+const atTurnEnd = (args) => async (s) => {
+  await s.fire('tool.call', { ...SKILL, args })
+  await s.end({ turnId: 'busy' })
+}
+// The write under way: a fork that answers when the test says so
+const gated = () => {
+  let open
+  const gate = new Promise((r) => (open = r))
+  return { open: async (r = { isAnswered: true, text: GOOD }) => (open(r), await settle(), await settle()), fork: () => gate }
+}
+
+await check('a reload at the turn\'s end: the handoff queued by the skill is written by the new module, one file and one clear, also when the old one lives on', async () => {
+  for (const [id, lives] of [['rl000001-0', false], ['rl000002-0', true]]) {
+    const r = await reloaded(id, atTurnEnd())
+    if (lives) await flush(r.oldTimers)
+    await flush(r.timers)
+    if (lives) await flush(r.oldTimers)
+    assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
+    assert.ok(r.sent()[0].endsWith(SAVED))
+    // Done is done: the next reload starts nothing
+    const t3 = []
+    const third = await boot('/w/' + id, id, { timers: t3 })
+    await flush(t3)
+    assert.deepEqual([third.prompts.length, third.commands.length], [0, 0])
+  }
+})
+
+await check('a reload at the end of a turn past the limit: the auto handoff is written once and counts down', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const r = await reloaded('rl000003-0', (s) => s.end({ turnId: 'busy' }), AT_LIMIT)
+  while (r.timers.length && !r.files()) await (r.timers.shift()(), settle())
+  assert.ok(texts(await r.next.render()).includes('Clearing in 5 s'))
+  // Kept: the size is known again, so the next turn's end starts no other
+  await r.next.press('ck-ho-keep')
+  await flush(r.timers)
+  await r.next.fire('turn.start', { turnId: 't2' })
+  await r.next.end({ turnId: 't2' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 0])
+  store.set('settings', { ...OFF })
+})
+
+await check('a reload while the handoff is written: the new module writes it, and the old one, should it come back, saves, clears and sends nothing', async () => {
+  for (const [id, back] of [['rl000004-0', null], ['rl000005-0', { isAnswered: true, text: GOOD }], ['rl000006-0', { isAnswered: false, reason: 'aborted' }]]) {
+    const g = gated()
+    const r = await reloaded(id, async (s, timers) => {
+      await atTurnEnd()(s)
+      await flush(timers)
+      // Typed while it is written: held, and sent with the handoff
+      assert.ok((await s.fire('prompt.submit', { text: 'and the colour', origin: { kind: 'composer' } }))?.drop)
+    }, { fork: g.fork })
+    if (back) await g.open(back)
+    await flush(r.oldTimers)
+    assert.deepEqual([r.files(), r.clears(), r.sent()], [0, 0, []], 'the old one gave way')
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 2, 1, 1], id)
+    assert.ok(r.sent()[0].endsWith('\n- and the colour'), r.sent()[0].slice(-200))
+  }
+})
+
+await check('a reload keeps the choice of a due handoff: keep the chat, ask, and no clear once a message was typed that could not be held', async () => {
+  store.set('settings', { ...OFF, autoClear: true })
+  const kept = await reloaded('rl000007-0', atTurnEnd('keep'))
+  await flush(kept.timers)
+  assert.deepEqual([kept.files(), kept.clears()], [1, 0])
+  assert.ok(!texts(await kept.next.render()).includes('Clearing in'))
+  // Asked for from the card: it counts down here with auto clear on, and only asks with it off
+  for (const [id, autoClear] of [['rl000008-0', true], ['rl000009-0', false]]) {
+    store.set('settings', { ...OFF, autoClear })
+    const asked = await reloaded(id, async (s, timers) => {
+      await s.press('ck-ho-start')
+      await flush(timers)
+      await s.end({ turnId: 'busy' })
+    })
+    await flush(asked.timers)
+    assert.deepEqual([asked.files(), asked.clears()], [1, autoClear ? 1 : 0], id)
+  }
+  store.set('settings', { ...OFF, autoHandoff: true })
+  const g = gated()
+  const typedOn = await reloaded('rl000010-0', async (s, timers) => {
+    await s.end({ turnId: 'busy' })
+    await flush(timers)
+    await s.fire('prompt.submit', { text: 'look at @a.ts', origin: { kind: 'composer' } })
+    await s.fire('turn.start', { turnId: 't2' })
+  }, { ...AT_LIMIT, fork: g.fork }, { status: 'busy' })
+  await flush(typedOn.timers)
+  assert.equal(typedOn.next.prompts.length, 0, 'that turn runs')
+  await typedOn.next.end({ turnId: 't2' })
+  await flush(typedOn.timers)
+  assert.deepEqual([typedOn.files(), typedOn.clears()], [1, 0])
+  store.set('settings', { ...OFF })
+})
+
+await check('a reload in the middle of a turn: the queued handoff waits for its end, prompts are held, and an end nobody heard is noticed', async () => {
+  const ask = (s) => s.fire('tool.call', SKILL)
+  const r = await reloaded('rl000011-0', ask, {}, { status: 'busy' })
+  T += HOUR // a long turn
+  await flush(r.timers)
+  assert.equal(r.forks(), 0)
+  assert.match(texts(await r.next.render()), /Handoff queued/)
+  assert.ok((await r.next.fire('prompt.submit', { text: 'later', origin: { kind: 'composer' } }))?.drop)
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1])
+  // Over as the module loads, or just after: no turn.complete comes here
+  const heard = []
+  const over = await reloaded('rl000012-0', async (s) => {
+    await ask(s)
+    T += HOUR
+    await heard[0]()
+  }, { ticks: heard }, { status: 'idle', ticks: [] })
+  await flush(over.timers)
+  assert.deepEqual([over.files(), over.clears()], [1, 1])
+  const ticks = []
+  const soonOver = await reloaded('rl000013-0', ask, {}, { status: 'busy', ticks })
+  await ticks[0]()
+  await flush(soonOver.timers)
+  assert.equal(soonOver.forks(), 0)
+  soonOver.next.opts.status = 'idle'
+  await ticks[0]()
+  await flush(soonOver.timers)
+  assert.deepEqual([soonOver.files(), soonOver.clears()], [1, 1])
+})
+
+await check('a turn that ends past the limit as the mod reloads, its end heard by the old module alone: the new one writes the handoff', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  // With and without a record of an earlier handoff in this chat
+  for (const [id, args] of [['rl000027-0'], ['rl000028-0', 'keep']]) {
+    const ticks = []
+    const r = await reloaded(id, async (s, timers) => {
+      if (args) {
+        await atTurnEnd(args)(s)
+        await flush(timers)
+        await s.press('ck-ho-close')
+        await s.fire('prompt.submit', { text: 'go on', origin: { kind: 'composer' } })
+        await s.fire('turn.start', { turnId: 't2' })
+        s.opts.usage = { context: { tokens: 460000, window: 1000000 } } // past the card's snooze
+      }
+    }, AT_LIMIT, { ticks, status: 'idle' })
+    await flush(r.timers)
+    const before = r.files()
+    await r.old.end({ turnId: args ? 't2' : 'busy' })
+    // Its timers go with it
+    await ticks[0]()
+    await flush(r.timers)
+    assert.deepEqual([r.files() - before, r.next.prompts.length, r.clears()], [1, 1, 1], id)
+  }
+  store.set('settings', { ...OFF })
+})
+
+await check('a reload brings back no auto handoff over a turn that began, nor one turned off, kept, closed, failed or snoozed', async () => {
+  const on = { ...OFF, autoHandoff: true }
+  const write = async (s, timers) => {
+    await s.end({ turnId: 'busy' })
+    await timers.shift()()
+    await settle()
+    await settle()
+  }
+  const none = async (id, how, opts, nextOpts) => {
+    store.set('settings', on)
+    const r = await reloaded(id, how, { ...AT_LIMIT, ...opts }, nextOpts)
+    const written = r.files()
+    await flush(r.timers)
+    assert.deepEqual([r.next.prompts.length, r.files() - written, r.clears()], [0, 0, 0], id)
+    return r
+  }
+  // A turn began while it was written: its own end starts one, once
+  const g = gated()
+  const r = await none('rl000014-0', async (s, timers) => {
+    await write(s, timers)
+    await s.fire('turn.start', { turnId: 't2' })
+  }, { fork: g.fork }, { status: 'busy' })
+  assert.ok(!texts(await r.next.render()).includes('Handoff queued'), 'nobody asked for one: that turn is not told to wind down')
+  await r.next.end({ turnId: 't2' })
+  await flush(r.timers)
+  assert.deepEqual([r.next.prompts.length, r.files(), r.clears()], [1, 1, 1])
+  // It began before the first one could start
+  await none('rl000029-0', async (s, timers) => {
+    await s.end({ turnId: 'busy' })
+    await s.fire('turn.start', { turnId: 't2' })
+    await flush(timers)
+  }, {}, { status: 'busy' })
+  await none('rl000030-0', async (s) => {
+    await s.end({ turnId: 'busy' })
+    await s.fire('turn.start', { turnId: 't2' })
+  }, {}, { status: 'busy' })
+  await none('rl000015-0', async (s) => {
+    await s.end({ turnId: 'busy' })
+    await s.run('cache', 'handoff auto off')
+    on.autoHandoff = false
+  })
+  on.autoHandoff = true
+  for (const [id, key] of [['rl000016-0', 'ck-ho-keep'], ['rl000017-0', 'ck-ho-close']]) await none(id, async (s, timers) => {
+    await write(s, timers)
+    await s.press(key)
+  })
+  await none('rl000018-0', write, { fork: async () => ({ isAnswered: false, reason: 'api-error', status: 500 }) })
+  await none('rl000019-0', async (s) => {
+    await s.step('busy', 342000)
+    await s.press('ck-ho-hide')
+    await s.end({ turnId: 'busy' })
+  })
+  // And past the limit alone, with nothing due: a chat opened again does not hand itself off
+  await none('rl000020-0', async () => {})
+  store.set('settings', { ...OFF })
+})
+
+await check('a due handoff left behind long ago, or by the chat before a /clear, does not start; what was held goes on', async () => {
+  const old = await reloaded('rl000021-0', async (s) => {
+    await atTurnEnd()(s)
+    assert.ok((await s.fire('prompt.submit', { text: 'held', origin: { kind: 'composer' } }))?.drop)
+    T += 4 * 60e3
+  })
+  const saysLate = (s) => s.log.filter((l) => /^toast:A handoff was due/.test(l)).length
+  assert.equal(saysLate(old.next), 1)
+  await flush(old.timers)
+  assert.deepEqual([old.forks(), old.clears(), old.sent()], [0, 0, ['held']])
+  // Still in the middle of its turn when the app went down, and opened again days later
+  const ask = (s) => s.fire('tool.call', SKILL).then(() => void (T += 3 * DAY))
+  const days = await reloaded('rl000022-0', ask, {}, { status: 'idle' })
+  await flush(days.timers)
+  assert.deepEqual([days.forks(), days.clears()], [0, 0])
+  // The host may keep the values of a session over a /clear, or not: here it does
+  const s = await boot('/w/rl23', 'rl000023-0', { working: true, timers: [] })
+  await s.fire('tool.call', SKILL)
+  states.set('rl000024-0:due', states.get('rl000023-0:due'))
+  const timers = []
+  const next = await boot('/w/rl23', 'rl000024-0', { timers, status: 'busy' })
+  assert.equal(saysLate(next), 0)
+  await next.end()
+  await flush(timers)
+  assert.equal(next.prompts.length, 0, 'another chat')
+  // It has its own: no record of an older module stands in its way
+  states.set('rl000024-0:due', { version: 9, value: { by: 1, id: 'rl000023-0', after: 'clear', inTurn: false, at: T } })
+  await next.run('handoff', 'keep')
+  await flush(timers)
+  assert.equal(next.prompts.length, 1)
+  // Cleared while it was queued: gone with the chat, also when that chat is resumed
+  const c = await boot('/w/rl25', 'rl000025-0', { working: true, timers: [] })
+  await c.fire('tool.call', SKILL)
+  await c.clearChat('rl000025-0')
+  assert.equal(states.get('rl000025-0:due').value.after, '')
+})
+
+await check('a press while the handoff is being saved leaves nothing due behind it', async () => {
+  const id = 'rl000026-0'
+  const s = await boot('/w/rl26', id, { fork: async () => ({ isAnswered: true, text: GOOD }) })
+  const write = s.fs.write
+  s.fs.write = async (p, t) => {
+    if (p.endsWith('.md') && !p.endsWith('.draft.md')) {
+      s.fs.write = write
+      await s.press('ck-ho-clear')
+    }
+    return write(p, t)
+  }
+  await s.run('handoff', 'keep')
+  await settle()
+  assert.equal(s.commands.filter((c) => c.command === 'clear').length, 1, 'the press took')
+  assert.equal(states.get(`${id}:due`).value.after, '')
+})
+
+const type = (s, text) => s.fire('prompt.submit', { text, origin: { kind: 'composer' } })
+
+await check('a reload in a turn takes over a handoff kept fresh, not one left behind in an earlier turn or with no true time', async () => {
+  for (const [id, age, starts] of [['rl000031-0', 2 * 60e3, 1], ['rl000032-0', 4 * 60e3, 0], ['rl000033-0', -HOUR, 0], ['rl000034-0', NaN, 0]]) {
+    const r = await reloaded(id, async (s) => {
+      await s.fire('tool.call', SKILL)
+      states.get(`${id}:due`).value.at -= age
+    }, {}, { status: 'busy' })
+    assert.equal(!!(await type(r.next, 'later'))?.drop, !!starts, id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.forks(), r.clears()], [starts, starts], id)
+  }
+})
+
+await check('a module that loads in a turn knows it runs: a handoff asked for there waits for the end, also over one more reload', async () => {
+  const asks = [
+    [(s) => s.fire('tool.call', SKILL), 1],
+    [(s) => s.press('ck-ho-start'), 0],
+    [(s) => s.run('handoff'), 1],
+    [(s) => s.run('cache-keeper:session-handoff'), 1],
+    // The mod came on in this turn: nobody told it
+    [(s) => s.fire('tool.call', SKILL), 1, true],
+  ]
+  for (const [i, [ask, clears, isNew]] of asks.entries()) {
+    const id = `rl00004${i}-0`
+    if (!isNew) await boot('/w/' + id, id, { working: true, timers: [], status: 'busy' })
+    const r = await reloaded(id, async (s, timers) => {
+      await ask(s)
+      await flush(timers)
+    }, { working: false, status: 'busy' })
+    await flush(r.timers)
+    assert.equal(r.forks(), 0, id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, clears], id)
+  }
+})
+
+await check('with no turn running a handoff does not wait for one: a background agent at work, an end heard by the old module alone, a skill called outside a turn', async () => {
+  const starts = async (s, timers) => {
+    await s.run('handoff', 'keep')
+    await flush(timers)
+    return s.prompts.length
+  }
+  const agent = await reloaded('rl000050-0', (s) => s.end({ turnId: 'busy' }), { status: 'busy' })
+  assert.equal(await starts(agent.next, agent.timers), 1)
+  const ticks = []
+  const over = await reloaded('rl000051-0', () => {}, {}, { status: 'busy', ticks })
+  over.next.opts.status = 'idle'
+  await ticks[0]()
+  assert.equal(await starts(over.next, over.timers), 1)
+  const [timers, heard] = [[], []]
+  const s = await boot('/w/rl52', 'rl000052-0', { timers, status: 'idle', ticks: heard })
+  await s.fire('tool.call', SKILL)
+  await heard[0]()
+  await flush(timers)
+  assert.equal(s.prompts.length, 1)
+})
+
+await check('a short turn that passed while the handoff was written holds it up no longer after a reload, though a background agent works on', async () => {
+  const g = gated()
+  const passed = await reloaded('rl000053-0', async (old, oldTimers) => {
+    await atTurnEnd()(old)
+    await flush(oldTimers)
+    await type(old, 'look at @a.ts')
+    await old.fire('turn.start', { turnId: 't2' })
+    await old.end({ turnId: 't2' })
+  }, { fork: g.fork }, { status: 'busy' })
+  await flush(passed.timers)
+  assert.deepEqual([passed.files(), passed.clears()], [1, 1])
+})
+
+await check('a turn\'s end heard as the new module loads leaves the handoff that is due its choice', async () => {
+  store.set('settings', { ...OFF, autoHandoff: true })
+  // Busy: a background agent works on
+  for (const [id, args, clears, status] of [['rl000054-0', 'keep', 0, 'idle'], ['rl000055-0', '', 1, 'idle'], ['rl000056-0', '', 1, 'busy']]) {
+    let kept
+    const onList = async (fire) => {
+      if (kept) return
+      kept = 'loading'
+      await fire('turn.complete', { reason: 'answer', turnId: 'busy' })
+      kept = states.get(`${id}:due`).value.after // what one more reload right now would find
+    }
+    const r = await reloaded(id, (s) => s.fire('tool.call', { ...SKILL, args }), AT_LIMIT, { status, onList })
+    await flush(r.timers)
+    assert.deepEqual([kept, r.files(), r.clears()], [args ? 'none' : 'clear', 1, clears], id)
+  }
+  store.set('settings', { ...OFF })
+})
+
+await check('a broken record of a due handoff, or a clock set back since, stops no handoff and holds no message', async () => {
+  for (const [i, by] of ['x', undefined, {}, T + HOUR].entries()) {
+    const id = `rl00006${i}-0`
+    states.set(`${id}:due`, { version: 3, value: { by, id, after: '', inTurn: false, at: T } })
+    const timers = []
+    const s = await boot('/w/' + id, id, { timers })
+    await s.run('handoff')
+    await flush(timers)
+    assert.ok(cleared(s.log), id)
+    assert.ok(!(await type(s, 'go on'))?.drop, id)
+  }
+  // Set back with one queued: the next module goes on with it all the same
+  const heard = []
+  const r = await reloaded('rl000064-0', async (s) => {
+    await s.fire('tool.call', SKILL)
+    T -= HOUR
+    await heard[0]()
+  }, { ticks: heard, status: 'busy' }, { ticks: [] })
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  T += HOUR
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
+})
+
+await check('"stop now" after a reload in the turn names that turn, and is not offered before it is known', async () => {
+  const r = await reloaded('rl000065-0', (s) => s.fire('tool.call', SKILL), {}, { status: 'busy' })
+  await r.next.fire('classic.PostToolBatch', {})
+  await r.next.fire('session.measure', { context: { tokens: 500000 } })
+  assert.match(texts(await r.next.render()), /Handoff queued/)
+  assert.ok(!r.next.buttons.has('ck-ho-stop'))
+  await r.next.step('busy', 500000)
+  await r.next.step('sub', 1000, 'agent-1') // an agent's request is not this turn's
+  await r.next.render()
+  assert.ok(r.next.buttons.has('ck-ho-stop'))
+  await r.next.press('ck-ho-stop')
+  assert.ok(r.next.log.includes('abort:busy'), r.next.log.join(' | '))
+})
+
+await check('a reload as the old module writes its record, after a stronger choice, and with a message held: one handoff, that choice, nothing sent into the turn', async () => {
+  // The new one loads between the old one's look at the record and its write
+  const g = gated()
+  const timers = []
+  let next
+  const race = await reloaded('rl000066-0', async (old, oldTimers) => {
+    await atTurnEnd()(old)
+    await flush(oldTimers)
+    const { get } = old.state
+    old.state.get = async (ref) => {
+      const kept = await get(ref)
+      if (ref.key === 'due' && !next) next = await (next = boot('/w/rl000066-0', 'rl000066-0', { timers }))
+      return kept
+    }
+    await g.open()
+    await flush(oldTimers)
+    await flush(timers)
+  }, { fork: g.fork })
+  assert.deepEqual([race.files(), race.old.commands.length, next.commands.length], [1, 0, 1])
+  // Kept at first, then asked to clear while it is written
+  const g2 = gated()
+  const stronger = await reloaded('rl000067-0', async (s, oldTimers) => {
+    await atTurnEnd('keep')(s)
+    await flush(oldTimers)
+    await s.run('handoff')
+    await flush(oldTimers)
+  }, { fork: g2.fork })
+  await flush(stronger.timers)
+  assert.deepEqual([stronger.files(), stronger.clears()], [1, 1])
+  // Timers that fire at once: what was held waits for what is due all the same
+  const holding = await reloaded('rl000068-0', async (s) => {
+    await s.fire('tool.call', SKILL)
+    assert.ok((await type(s, 'and the colour'))?.drop)
+  }, {}, { status: 'busy', timers: undefined })
+  assert.deepEqual(holding.sent(), [])
+  await holding.next.end({ turnId: 'busy' })
+  assert.deepEqual([holding.clears(), holding.sent().length], [1, 1])
+  assert.ok(holding.sent()[0].endsWith('\n- and the colour'))
+})
+
+await check('a reload while the other mods still hear a turn\'s end: the new module knows it is over, though a background agent works on', async () => {
+  // Queued behind that turn, or written while a turn that could not be held ran
+  for (const [id, isWritten] of [['rl000070-0', false], ['rl000071-0', true]]) {
+    const g = gated()
+    let heard
+    const r = await reloaded(id, async (s, oldTimers) => {
+      if (isWritten) {
+        await atTurnEnd()(s)
+        await flush(oldTimers)
+        await type(s, 'look at @a.ts')
+        await s.fire('turn.start', { turnId: 't2' })
+      } else await s.fire('tool.call', SKILL)
+      s.fire('turn.complete', { reason: 'answer', turnId: isWritten ? 't2' : 'busy' }, undefined, new Promise((done) => (heard = done)))
+      await settle()
+    }, { fork: isWritten ? g.fork : undefined, status: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.clears()], [1, 1], id)
+    // The old one comes back from those hooks, and from its fork
+    heard({})
+    await g.open()
+    await flush(r.oldTimers)
+    assert.deepEqual([r.files(), r.clears(), r.sent().length], [1, 1, 1], id)
+  }
+})
+
+await check('a Stop hook that sends Claude back does not end the turn: no write and no clear until its real end, also over a reload there', async () => {
+  for (const [id, isSwapped] of [['rl000073-0', false], ['rl000074-0', true]]) {
+    // As the host raises it for a mod's hook and a settings hook: the next request of the
+    // same turn follows, and turn.complete comes once, after the last Stop
+    const goesOn = async (s, timers, ticks) => {
+      await s.fire('classic.Stop', { stop_hook_active: false }, undefined, { block: 'commit first' })
+      await s.step('busy')
+      await ticks[0]()
+      await flush(timers)
+    }
+    const ticks = []
+    const nextTicks = []
+    const r = await reloaded(id, async (s, oldTimers) => {
+      await s.fire('tool.call', SKILL)
+      if (!isSwapped) return
+      await goesOn(s, oldTimers, ticks)
+    }, { status: 'busy', ticks }, { ticks: nextTicks })
+    await goesOn(r.next, r.timers, nextTicks)
+    assert.ok((await type(r.next, 'later'))?.drop, 'still held')
+    assert.deepEqual([r.forks(), r.clears(), r.sent()], [0, 0, []], id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
+  }
+})
+
+await check('a reload in the save starts no second handoff', async () => {
+  const id = 'rl000075-0'
+  const oldTimers = []
+  const timers = []
+  let next
+  const old = await boot('/w/' + id, id, { timers: oldTimers })
+  const { write } = old.fs
+  old.fs.write = async (p, t) => {
+    await write(p, t)
+    if (p.endsWith('.md') && !p.endsWith('.draft.md')) next = await boot('/w/' + id, id, { timers })
+  }
+  await old.run('handoff')
+  await flush(oldTimers)
+  await flush(timers)
+  assert.deepEqual([handoffs().filter((k) => k.includes(id.slice(0, 8))).length, next.prompts.length, next.commands.length], [1, 0, 0])
+})
+
+await check('a host that cannot say what the session is doing: the queued handoff waits for the turn\'s end after a reload', async () => {
+  const ticks = []
+  // No status: $.session.info fails here
+  const r = await reloaded('rl000076-0', (s) => s.fire('tool.call', SKILL), {}, { ticks })
+  await ticks[0]()
+  await flush(r.timers)
+  assert.equal(r.forks(), 0)
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
+})
+
+await check('a handoff that takes over 3 minutes to write is kept fresh, and a reload goes on with it', async () => {
+  const g = gated()
+  const ticks = []
+  const r = await reloaded('rl000077-0', async (s, oldTimers) => {
+    await atTurnEnd()(s)
+    await flush(oldTimers)
+    for (let i = 0; i < 2; i++) {
+      T += 2 * 60e3
+      await ticks[0]()
+    }
+  }, { fork: g.fork, ticks }, { ticks: [] })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.clears()], [1, 1])
+})
+
+await check('a start that cannot read the settings leaves no handoff claimed: the next turn past the limit starts one', async () => {
+  const r = await reloaded('rl000078-0', (s) => s.fire('tool.call', SKILL), { ...AT_LIMIT, status: 'busy' }, { noSettings: true })
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.equal(r.next.prompts.length, 1)
+})
+
 // ======================= keep warm across a reload =======================
 
 const PING = { isAnswered: true, text: 'ok', usage: { input_tokens: 10, cache_read_input_tokens: 90000 } }
@@ -4226,7 +4877,7 @@ await check('clear and continue sends the handoff and runs no skill used before 
   const s = await boot('/w/rev', 'rev00001-0')
   await s.run('caveman:caveman', 'ultra')
   // Nothing about the skill is kept for the fresh chat
-  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:')), [])
+  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && k !== 'rev00001-0:due'), [])
   await s.run('handoff')
   assert.ok(s.log.includes('run:clear'), s.log.join(' | '))
   assert.ok(!s.log.some((l) => l.startsWith('run:') && l !== 'run:clear'), s.log.join(' | '))
