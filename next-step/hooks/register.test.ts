@@ -1676,9 +1676,14 @@ test('one commit of over 5,000 lines on a long branch leaves its own lines out, 
   expect(await stop($)).toBeUndefined()
   grow(w, [`${C} ${B}`, `${B} ${A}`, `${A} c1`], { c1: [['src/a.ts', 401], pages], [`c1..${A}`]: [['src/a.ts', 300]], [`${A}..${B}`]: [pages], [B]: [['src/a.ts', 101]] })
   expect((await commit($, w, C)).context?.[0], 'before it and after it').toContain(`401 code lines ${NEW}, without bbbbbbbbb: over 5000 lines in one commit)`)
-  grow(w, [`${D} ${C}`, `${C} ${B}`, `${B} ${A}`, `${A} c1`], { c1: [['src/a.ts', 401], pages, ['src/feature.ts', 5000], ['src/login.ts', 40]], [`c1..${A}`]: [['src/a.ts', 300]], [`${A}..${B}`]: [pages], [`${B}..${C}`]: [['src/a.ts', 101]], [C]: [['src/feature.ts', 5000], ['src/login.ts', 40]] })
+  grow(w, [`${D} ${C}`, `${C} ${B}`, `${B} ${A}`, `${A} c1`], { c1: [['src/a.ts', 401], pages, ['src/feature.ts', 5000], ['src/login.ts', 40]], [`c1..${A}`]: [['src/a.ts', 300]], [`${A}..${B}`]: [pages], [`${B}..${C}`]: [['src/a.ts', 101]], [`${B}..${D}`]: [['src/a.ts', 101], ['src/feature.ts', 5000], ['src/login.ts', 40]], [C]: [['src/feature.ts', 5000], ['src/login.ts', 40]] })
+  const calls = w.calls.length
   w.repos['/w/x']!.head = D
   expect(await report($, await spawn($, 'Simplify', { prompt: 'New code of feat/x.' }), 'Done.'), 'the sensitive file in one that is left out').toContain(`feat/x (441 code lines ${NEW}, without ddddddddd, bbbbbbbbb: over 5000 lines in one commit): no review yet. Before you go on: see the change running yourself, then one agent on Opus reviews the new code of feat/x, \`git diff c1..feat/x\`, ("review" first in its description or name, the branch and the folder of its checkout in its prompt), security included for the files "src/login.ts"`)
+  expect(w.calls.slice(calls).filter(c => c.includes('diff-tree') && c.includes('--numstat')).length, 'only the new one is looked at on its own').toBe(3 + 1)
+  w.calls.length = 0
+  await stop($)
+  expect(w.calls.filter(c => c.includes('diff-tree')).length, 'and none a second time').toBe(3)
   expect(await mergeAt($, w, D)).toContain('no simplify pass over all of it yet')
 })
 

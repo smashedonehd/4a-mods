@@ -44,6 +44,8 @@ const checkers = new Map<string, Checker>()
 let own: Own | undefined
 // The last commit of every subagent on a branch, by `<agent id> <branch key>`, with no id in a session that is a check. A review of one's own work is none, and a simplify pass ends there
 const authors = new Map<string, string>()
+// Single commits of long-lived branches that were looked at, by id: of one with over 5,000 lines its sensitive files, of any other nothing
+const sized = new Map<string, Changed[] | undefined>()
 // What this conversation was told; every key starts with its session id, so /clear starts afresh
 const said = new Set<string>()
 const lastTold = new Map<string, string>()
@@ -211,40 +213,52 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     for (const c of commits) found.delete(c.id)
     return [...found].sort().join()
   }
-  /** Commits of over 5,000 lines on their own: pages or drawings that were stored. Only their sensitive files count, and never what waited before them. */
-  const stored = new Set<string>()
-  /** What was done on a long-lived branch itself, in ranges without its merges and what is older than its start. Undefined when `seen` does not lead to `to`. */
-  const ownRanges = (seen: string, to: string): string[][] | undefined => {
+  /**
+   * What was done on a long-lived branch itself, in ranges without its merges, what is older than its start, and commits of
+   * over 5,000 lines on their own: pages or drawings that were stored. Of those only the sensitive files are left, and what
+   * waited before them. Undefined when `seen` does not lead to `to`.
+   */
+  const ownWork = (seen: string, to: string): { ranges: string[][]; stored: Changed[] } | undefined => {
     const ranges: string[][] = []
+    const stored: Changed[] = []
     let end = to
     for (let c = to; c !== seen; ) {
       const commit = byId.get(c)
       const next = commit?.parents[0]
       if (!next) return undefined
-      if (commit.parents.length > 1 || commit.at < since || stored.has(c)) {
+      const isOld = commit.parents.length > 1 || commit.at < since
+      if (isOld || sized.get(c)) {
         if (end !== c) ranges.push([c, end])
-        if (stored.has(c)) ranges.push([next, c])
+        if (!isOld) stored.push(...(sized.get(c) ?? []))
         end = next
       }
       c = next
     }
-    return end === seen ? ranges : [...ranges, [seen, end]]
+    return { ranges: end === seen ? ranges : [...ranges, [seen, end]], stored }
   }
-  /** Each range by its end, which `diff-tree --stdin` is given first, and prints. */
-  const inRanges = (args: string[], ranges: string[][]) => git($, repo, ['-c', 'core.quotePath=off', 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
-  const inWhole = (args: string[], ...range: string[]) => git($, repo, ['-c', 'core.quotePath=off', 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
-  const partsOf = async (args: string[], ranges: string[][]) =>
-    (await inRanges(args, ranges)).split(/(?:^|\0)(?=[\da-f]{40,64}\0)/).map(part => ({ to: part.slice(0, part.indexOf('\0')), files: parseNumstat(part.slice(part.indexOf('\0') + 1)) }))
+  const quotePath = ['-c', 'core.quotePath=off']
+  /** The diffs of all ranges in one go; each is given by its end first. */
+  const inRanges = (args: string[], ranges: string[][]) => git($, repo, [...quotePath, 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
+  const inWhole = (args: string[], ...range: string[]) => git($, repo, [...quotePath, 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
   const whole = `${base}...${head}`
-  const fromStart = start ? ownRanges(start, head) : undefined
-  const generated = generatedIn(await (fromStart ? inRanges(PATCH, fromStart) : inWhole(PATCH, whole)))
-  const filesIn = async (args: string[], ranges: string[][]) => (await partsOf(args, ranges)).flatMap(({ to, files }) => (stored.has(to) ? files.filter(f => isSensitive(f.path, generated)) : files))
-  let files = fromStart ? await filesIn(NUMSTAT, fromStart) : parseNumstat(await inWhole(NUMSTAT, whole))
-  if (start && fromStart && linesOf(files, generated) > LONG) {
-    const single = commits.filter(c => c.parents.length === 1 && c.at >= since).map(c => [c.parents[0] as string, c.id])
-    for (const { to, files } of await partsOf(NUMSTAT, single)) if (linesOf(files, generated) > LONG) stored.add(to)
-    if (stored.size) files = await filesIn(NUMSTAT, ownRanges(start, head) ?? [])
-    facts.stored = [...stored]
+  const work = start ? ownWork(start, head) : undefined
+  const read = (args: string[]) => (work ? inRanges(args, work.ranges) : inWhole(args, whole))
+  const [patch, stat] = await Promise.all([read(PATCH), read(NUMSTAT)])
+  const generated = generatedIn(patch)
+  let files = [...parseNumstat(stat), ...(work?.stored ?? [])]
+  if (start) {
+    const unknown = commits.filter(c => c.parents.length === 1 && c.at >= since && !sized.has(c.id))
+    if (unknown.length && linesOf(files, generated) > LONG) {
+      for (const c of unknown) sized.set(c.id, undefined)
+      for (const part of (await inRanges(NUMSTAT, unknown.map(c => [c.parents[0] as string, c.id]))).split(/(?:^|\0)(?=[\da-f]{40,64}\0)/)) {
+        const [id = ''] = part.split('\0', 1)
+        const own = parseNumstat(part.slice(id.length + 1))
+        if (linesOf(own, generated) > LONG) sized.set(id, own.filter(f => isSensitive(f.path, generated)))
+      }
+      // Once more without them
+      if (unknown.some(c => sized.get(c.id))) return stateOf($, { repo, branch }, { ref })
+    }
+    facts.stored = commits.filter(c => c.at >= since && sized.get(c.id)).map(c => c.id)
   }
   facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && c.at >= since)
   if (facts.hasMerges) {
@@ -260,9 +274,9 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     return own
   }
   const changesSince = async (seen: string, to = head) => {
-    const ranges = start ? ownRanges(seen, to) : undefined
+    const work = start ? ownWork(seen, to) : undefined
     const args = ['--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z']
-    const all = (ranges ? await filesIn(args, ranges) : parseNumstat(await inWhole(args, seen, to))).filter(f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)))
+    const all = [...parseNumstat(await (work ? inRanges(args, work.ranges) : inWhole(args, seen, to))), ...(work?.stored ?? [])].filter(f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)))
     // After a merge of the base or a rebase its lines are in there too. On a long-lived branch only its own new files are looked at anyway
     const [then, now] = start || !all.length || rootsOf(seen) === rootsOf(to) ? [] : await Promise.all([ownAt(seen), ownAt(to)])
     const own = all.filter(f => !isOnlyBase(then?.get(f.path), now?.get(f.path)))
