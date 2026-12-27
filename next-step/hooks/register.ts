@@ -227,10 +227,9 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
       const commit = byId.get(c)
       const next = commit?.parents[0]
       if (!next) return undefined
-      const isOld = commit.parents.length > 1 || commit.at < since
-      if (isOld || sized.get(c)) {
+      if (commit.parents.length > 1 || commit.at < since || sized.get(c)) {
         if (end !== c) ranges.push([c, end])
-        if (!isOld) stored.push(...(sized.get(c) ?? []))
+        stored.push(...(sized.get(c) ?? []))
         end = next
       }
       c = next

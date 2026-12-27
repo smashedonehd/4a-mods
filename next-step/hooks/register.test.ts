@@ -63,6 +63,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     prs: {} as Record<string, object>,
     logged: [] as string[],
     calls: [] as string[],
+    /** What git was given to read, for each call that got something */
+    fed: [] as string[],
     isBroken: false,
     /** The exit code of a git command, or an error when it hangs; as usual when undefined */
     fault: (() => undefined) as (command: string) => number | Error | undefined,
@@ -91,6 +93,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('process.run', (_$, e) => {
     const argv = [...e.argv]
     w.calls.push(argv.join(' '))
+    if (e.init?.stdin) w.fed.push(e.init.stdin)
     const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never
     const fault = w.fault(argv.join(' '))
     if (w.isBroken || fault instanceof Error) throw new Error('spawn failed')
@@ -1704,6 +1707,10 @@ test('many commits together over 5,000 lines are work', async ($, on) => {
   await edit($)
   grow(w, [`${B} ${A}`, `${A} c1`], { c1: [['src/a.ts', 5100]], [`c1..${A}`]: [['src/a.ts', 401]], [A]: [['src/a.ts', 4700]] })
   expect((await commit($, w, B)).context?.[0]).toContain(`5100 code lines ${NEW}`)
+  const single = `${B} ${A}\n${A} c1\n`
+  expect(w.fed.filter(f => f.includes(`${A} c1`)), 'each on its own, but none of the old ones').toEqual([single])
+  await stop($)
+  expect(w.fed.filter(f => f === single).length, 'and only once').toBe(1)
 })
 
 test('a branch that was long when it was first seen: a subagent’s small commit is worth no word with its report', async ($, on) => {
