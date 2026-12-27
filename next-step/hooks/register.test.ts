@@ -1777,6 +1777,19 @@ for (const [why, over, newOn, denied] of [
     else expect(deny).toBeUndefined()
   })
 
+for (const [why, begun, denied] of [
+  ['begun after the merge before', T0 + 1000, false],
+  ['begun before it', T0 - 1000, true],
+] as [string, number, boolean][])
+  test(`checks of what is new open a merge only for what came after the one before: ${why}`, async ($, on) => {
+    const seen = { model: 'claude-opus-5-6', commit: 'c1', isPartial: true, begun }
+    const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]] }) }, started({ checks: [{ ...seen, kind: 'simplify' }, { ...seen, kind: 'review', verdict: 'READY' }] }))
+    await start($)
+    const deny = await mergeAt($, w, 'c1')
+    if (denied) expect(deny).toContain('no simplify pass over all of it yet')
+    else expect(deny).toBeUndefined()
+  })
+
 test('a merge denied under a refusal by one that saw only what was new: done as told, all of it is reviewed, and no other merge is denied', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)

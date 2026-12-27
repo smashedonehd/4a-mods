@@ -224,7 +224,8 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   if (since && !isWhole) facts.from = startOf(commits, since)
   /** What the notes leave out: work from before the start, what a merge brought in, and a commit of over 5,000 lines */
   const isLeftOut = (c: Commit) => c.at < since || c.parents.length > 1 || !!sized.get(c.id)
-  const isNew = newOn === base && !commits.some(isLeftOut)
+  // A check that began before the merge which made the branch new was asked about what was new then
+  const isNew = newOn === base && !commits.some(isLeftOut) && !checks.some(c => c.isPartial && (c.begun ?? Infinity) < since * 1000)
   facts.isWhole = isWhole && !!since && !isNew
   // What was merged last is still there until the base is fetched, or after a squash the branch reset, but had its checks
   const mergedLast = behind(commits, merged ?? '')
