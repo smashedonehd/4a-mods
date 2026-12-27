@@ -355,6 +355,12 @@ const noteOf = (r: Row): { text: string; name: string; tail: string; isWarn: boo
   return said([`${running.length} ${s.running}`, ...(waiting ? [`${waiting} ${s.waiting}`] : [])].join(', '))
 }
 
+// The app presents its whole window anew for each frame in which a picture of it changes, whatever little that is. So all
+// that moves in one picture changes in the same frames, on a beat of 8 a second: periods and delays are whole eighths of
+// a second, and what lies between two keyframes goes in steps of one eighth.
+// The bar's four groups, in eighths: from bright to faint, at work and ended, and how far in each starts
+const TWINKLE = [[9, 13, 0], [11, 15, 6], [8, 18, 10], [13, 14, 3]] as const
+
 // `isNested`: Plan Keeper's row is above this one
 const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): string => {
   const name = fitText(tr().pane, 13, Math.max(60, W * 0.4))
@@ -446,8 +452,7 @@ const rowSvg = (r: Row, W: number, isWorking: boolean, isNested: boolean): strin
 .t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}.w{fill:#a86200}
 @media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}.w{fill:#e0a23c}}
 /* Pixels twinkle in four out-of-phase groups; an ended bar settles to a slow glow. */
-.t0,.t1,.t2,.t3{animation:tw ${isEnded ? 3.2 : 2.2}s ease-in-out infinite}
-.t1{animation-duration:${isEnded ? 3.8 : 2.8}s;animation-delay:-.7s}.t2{animation-duration:${isEnded ? 4.4 : 1.9}s;animation-delay:-1.3s}.t3{animation-duration:${isEnded ? 3.5 : 3.3}s;animation-delay:-.4s}
+${TWINKLE.map(([work, ended, lag], i) => `.t${i}{animation:tw ${(isEnded ? ended : work) / 4}s steps(${isEnded ? ended : work}) -${lag / 8}s infinite}`).join('')}
 @keyframes tw{0%,100%{opacity:1}50%{opacity:${isEnded ? 0.8 : 0.3}}}
 @media (prefers-reduced-motion: reduce){.t0,.t1,.t2,.t3{animation:none}}
 </style>
@@ -1060,7 +1065,7 @@ const gridSvg = (W: number, H: number) => `<svg xmlns="http://www.w3.org/2000/sv
 const PANE_CSS = `<style>
 .t{fill:#1f1f1f}.s{fill:#6b6b68}.m{fill:#9a9a96}.k{fill:#ecebe8}.ln{stroke:#e4e4e1}.tile{fill:#f4f3f0}
 @media (prefers-color-scheme: dark){.t{fill:#ececec}.s{fill:#a8a8a4}.m{fill:#7d7d79}.k{fill:#2c2c2b}.ln{stroke:#333331}.tile{fill:#262625}}
-.live{animation:p 1.6s ease-in-out infinite}@keyframes p{50%{opacity:.3}}
+.live{animation:p 1.5s steps(6) infinite}@keyframes p{50%{opacity:.3}}
 @media (prefers-reduced-motion: reduce){.live{animation:none}}
 </style>`
 
@@ -1089,7 +1094,7 @@ const crabBody = (f: Fill, armFront = 0, armCls?: string): void => {
   f(21, 22, 2, 4, CLAY, 'lb')
 }
 
-// Pure CSS, run by the compositor: no redraws. Periods divide one second, so the
+// Pure CSS, on the beat (see TWINKLE). Periods divide one second, so the
 // once-a-second redraw of a running row restarts them in phase. Every crab walks;
 // each costume adds its prop's own motion on top.
 const CRAB_CSS = `<style>
@@ -1097,7 +1102,7 @@ const CRAB_CSS = `<style>
 .run .bd{animation:bob .5s steps(1) infinite -.125s}
 .run g{transform-box:fill-box}
 @keyframes st{50%{transform:translateY(-1px)}}@keyframes bob{50%{transform:translateY(1px)}}
-.c-fable.run{animation:float 1s ease-in-out infinite}
+.c-fable.run{animation:float 1s steps(4) infinite}
 .c-fable.run .la,.c-fable.run .lb,.c-fable.run .bd{animation:none}
 .c-fable.run .ant{animation:blink 1s steps(1) infinite}
 .c-fable.run .star{animation:blink .5s steps(1) infinite -.25s}
@@ -1105,15 +1110,15 @@ const CRAB_CSS = `<style>
 .c-heavy.run .it{animation:scan 1s steps(1) infinite}
 .c-heavy.run .gl{animation:blink 1s steps(1) infinite -.5s}
 @keyframes scan{25%{transform:translate(-1px,1px)}50%{transform:translate(-2px,2px)}75%{transform:translate(-1px,1px)}}
-.c-careful.run .it{transform-origin:100% 100%;animation:twist .5s ease-in-out infinite}
+.c-careful.run .it{transform-origin:100% 100%;animation:twist .5s steps(2) infinite}
 @keyframes twist{50%{transform:rotate(-35deg)}}
-.c-medium.run .pan{transform-origin:0 50%;animation:tilt 1s ease-in-out infinite}
-.c-medium.run .egg{animation:flip 1s ease-in-out infinite}
-@keyframes tilt{20%,40%{transform:rotate(-12deg)}}@keyframes flip{30%{transform:translateY(-5px) scaleY(-1)}60%{transform:translateY(0)}}
+.c-medium.run .pan{transform-origin:0 50%;animation:tilt 1s steps(2) infinite}
+.c-medium.run .egg{animation:flip 1s steps(3) infinite}
+@keyframes tilt{25%{transform:rotate(-12deg)}37.5%{transform:rotate(-12deg);animation-timing-function:steps(5)}}@keyframes flip{37.5%{transform:translateY(-5px) scaleY(-1)}75%,100%{transform:none}}
 .c-light.run .la{animation-duration:.25s}.c-light.run .lb{animation-duration:.25s;animation-delay:-.125s}
 .c-light.run .flag{transform-origin:0 50%;animation:wave .25s steps(1) infinite}
 @keyframes wave{50%{transform:skewY(-12deg) scaleX(.85)}}
-.c-explore.run .it{transform-origin:50% 100%;animation:fence .5s ease-in-out infinite}
+.c-explore.run .it{transform-origin:50% 100%;animation:fence .5s steps(2) infinite}
 @keyframes fence{50%{transform:rotate(25deg)}}
 .c-judge.run .it{transform-origin:50% 100%;animation:strike .5s steps(1) infinite}
 @keyframes strike{50%{transform:rotate(-30deg)}}
@@ -1121,14 +1126,14 @@ const CRAB_CSS = `<style>
 .c-analyst.run .it{transform-origin:50% 100%;animation:rise 1s steps(1) infinite}
 @keyframes rise{50%{transform:scaleY(.6)}}
 .c-photographer .fl{opacity:0}.c-photographer.run .fl{animation:flash 1s steps(1) infinite}
-@keyframes flash{0%,80%{opacity:0}90%{opacity:1}}
+@keyframes flash{0%,75%{opacity:0}87.5%{opacity:1}}
 .c-writer.run .it{animation:scribble .5s steps(1) infinite}
 @keyframes scribble{25%{transform:translate(-1px,1px)}50%{transform:translate(0,1px)}75%{transform:translate(-1px,0)}}
-.c-factcheck.run .k1{animation:tick 1s steps(1) infinite}.c-factcheck.run .k2{animation:tick 1s steps(1) infinite -.67s}.c-factcheck.run .k3{animation:tick 1s steps(1) infinite -.33s}
-@keyframes tick{0%{opacity:.15}33%{opacity:1}}
+.c-factcheck.run .k1{animation:tick 1s steps(1) infinite}.c-factcheck.run .k2{animation:tick 1s steps(1) infinite -.625s}.c-factcheck.run .k3{animation:tick 1s steps(1) infinite -.375s}
+@keyframes tick{0%{opacity:.15}37.5%{opacity:1}}
 .c-caveman.run .it{transform-origin:50% 100%;animation:strike .5s steps(1) infinite}
 .c-architect.run .bl{animation:blink 1s steps(1) infinite}
-.c-courier.run .it{animation:fly .5s ease-in-out infinite}
+.c-courier.run .it{animation:fly .5s steps(2) infinite}
 @keyframes fly{50%{transform:translate(1px,-2px)}}
 @media (prefers-reduced-motion: reduce){.run,.run g{animation:none!important}}
 </style>`
@@ -1458,15 +1463,15 @@ const AVATAR_CSS = `<style>
 .av .la{animation:st .5s steps(1) infinite}.av .lb{animation:st .5s steps(1) infinite -.25s}
 .p-write .bd,.p-delegate .bd{animation:bob .5s steps(1) infinite -.125s}
 .p-think .la,.p-think .lb,.p-wait .la,.p-wait .lb{animation:none}
-.p-think .b1{animation:pop 2.4s steps(1) infinite}.p-think .b2{animation:pop 2.4s steps(1) infinite .4s}.p-think .b3{animation:pop 2.4s steps(1) infinite .8s}
+.p-think .b1{animation:pop 2.5s steps(1) infinite}.p-think .b2{animation:pop 2.5s steps(1) infinite .375s}.p-think .b3{animation:pop 2.5s steps(1) infinite .75s}
 @keyframes pop{0%{opacity:0}10%{opacity:1}85%{opacity:1}95%{opacity:0}}
 .p-write .it{animation:scribble .5s steps(1) infinite}
-.p-wait .wv{transform-origin:50% 100%;animation:hail .6s steps(1) infinite}
+.p-wait .wv{transform-origin:50% 100%;animation:hail .5s steps(1) infinite}
 @keyframes hail{50%{transform:rotate(-20deg)}}
-.p-wait .q{animation:nod 1.2s ease-in-out infinite}@keyframes nod{50%{transform:translateY(-1px)}}
-.p-delegate .e1,.p-delegate .e2,.p-delegate .e3{animation:send 1.5s linear infinite}
+.p-wait .q{animation:nod 1.25s steps(5) infinite}@keyframes nod{50%{transform:translateY(-1px)}}
+.p-delegate .e1,.p-delegate .e2,.p-delegate .e3{animation:send 1.5s steps(3) infinite}
 .p-delegate .e2{animation-delay:-.5s}.p-delegate .e3{animation-delay:-1s}
-@keyframes send{0%{transform:translate(-4px,0);opacity:0}20%{opacity:1}100%{transform:translate(6px,-3px);opacity:0}}
+@keyframes send{0%{transform:translate(-4px,0);opacity:0}25%{transform:translate(-1.5px,-.75px);opacity:1;animation-timing-function:steps(9)}100%{transform:translate(6px,-3px);opacity:0}}
 @media (prefers-reduced-motion: reduce){.av,.av g{animation:none!important}}
 </style>`
 
