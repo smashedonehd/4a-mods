@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 const PLUGIN = 'savvy-progress'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } as const
 
-type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
 
 // One worker on `model`, known to the panel before any usage arrives; `request` is
 // what each of its model requests reports.
@@ -28,29 +28,73 @@ const step = async ($: Engine, model: string) => {
 
 const shows = async ($: Engine, text: RegExp) => {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
-  return ui.find({ type: 'Text', text })
+  const found = await ui.find({ type: 'Text', text })
+  await ui.unmount()
+  return found
 }
 
 // List prices in USD per million tokens, cache writes at the 1-hour rate: a turn of
-// 1M input, 1M output, 2M cache read and 1M cache write costs input + output + 2 × read + write.
-const TURN: Usage = { input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
+// 2M input, 1M output, 2M cache read and 1M cache write costs 2 × input + output + 2 × read + write.
+const TURN: Usage = { input_tokens: 2e6, output_tokens: 1e6, cache_read_input_tokens: 2e6, cache_creation_input_tokens: 1e6 }
 const PRICED: readonly (readonly [model: string, shown: string])[] = [
-  ['claude-fable-5-1', '$80.5'], // 10 + 50 + 2 × 0.25 + 20
-  ['claude-fable-5', '$82.0'], // 10 + 50 + 2 × 1 + 20
-  ['claude-opus-5-5', '$32.4'], // 4 + 20 + 2 × 0.20 + 8
-  ['claude-opus-5', '$41.0'], // 5 + 25 + 2 × 0.50 + 10
-  ['claude-opus-4-8', '$41.0'],
-  ['claude-sonnet-5-5', '$16.2'], // 2 + 10 + 2 × 0.10 + 4
-  ['claude-sonnet-5', '$16.4'], // 2 + 10 + 2 × 0.20 + 4
-  ['claude-sonnet-4-6', '$24.6'], // 3 + 15 + 2 × 0.30 + 6
-  ['claude-haiku-5-5', '$0.82'], // 0.10 + 0.50 + 2 × 0.01 + 0.20
-  ['claude-haiku-4-5', '$8.20'], // 1 + 5 + 2 × 0.10 + 2
+  ['claude-fable-5-2', '$72.4'], // 2 × 8 + 40 + 2 × 0.20 + 16
+  ['claude-fable-5-1', '$90.5'], // 2 × 10 + 50 + 2 × 0.25 + 20
+  ['claude-fable-5', '$92.0'], // 2 × 10 + 50 + 2 × 1 + 20
+  ['claude-fable-5-20260601', '$92.0'],
+  ['claude-opus-5-6', '$36.4'], // 2 × 4 + 20 + 2 × 0.20 + 8
+  ['claude-opus-5-5', '$36.4'],
+  ['claude-opus-5', '$46.0'], // 2 × 5 + 25 + 2 × 0.50 + 10
+  ['claude-opus-5-20260601', '$46.0'],
+  ['claude-opus-4-8', '$46.0'],
+  ['claude-opus-4-5-20251101', '$46.0'],
+  ['claude-opus-4-1-20250805', '$138.0'], // 2 × 15 + 75 + 2 × 1.50 + 30
+  ['claude-opus-4-20250514', '$138.0'],
+  ['claude-sonnet-5-6', '$18.2'], // 2 × 2 + 10 + 2 × 0.10 + 4
+  ['claude-sonnet-5-5', '$18.2'],
+  ['claude-sonnet-5', '$18.4'], // 2 × 2 + 10 + 2 × 0.20 + 4
+  ['claude-sonnet-5-20260601', '$18.4'],
+  ['claude-sonnet-4-6', '$27.6'], // 2 × 3 + 15 + 2 × 0.30 + 6
+  ['claude-haiku-5-5', '$0.92'], // 2 × 0.10 + 0.50 + 2 × 0.01 + 0.20
+  ['claude-haiku-4-5', '$9.20'], // 2 × 1 + 5 + 2 × 0.10 + 2
+  // Releases the table does not know cost like the newest of their family
+  ['claude-fable-5-10', '$72.4'],
+  ['claude-mythos-6', '$72.4'],
+  ['claude-opus-5-10', '$36.4'],
+  ['claude-opus-6-20270101', '$36.4'],
+  ['claude-sonnet-5-10', '$18.2'],
+  ['claude-haiku-6', '$0.92'],
+  // A model of no known family costs like the newest Opus
+  ['some-other-model', '$36.4'],
+  // The way a gateway may write it: capitals, a dot in the release
+  ['anthropic/Claude-Opus-4.8', '$46.0'],
 ]
 
 for (const [model, shown] of PRICED) {
   test(`cost: a turn on ${model} shows ≈${shown}`, async ($, on) => {
-    await worker($, on, model)
+    // Started on another model: the one the turn names is the one that is paid
+    await worker($, on, 'claude-sonnet-4-6')
     await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: 'a1', reason: 'answer', answer: 'ok', usage: { model, ...TURN } })
+
+    expect(await shows($, new RegExp(`≈\\${shown} `))).toBeDefined()
+  })
+}
+
+// The same turn on Opus 5.6 with its 1M of cache writes by lifetime: 2 × 4 + 20 + 2 × 0.20 = 28.4 and the
+// writes, five minutes at 1.25 × input (5), one hour at 2 × input (8). `TURN` above names no lifetime.
+const LIFETIMES: readonly (readonly [name: string, fiveMinutes: number, oneHour: number, shown: string])[] = [
+  ['five minutes', 1e6, 0, '$33.4'],
+  ['one hour', 0, 1e6, '$36.4'],
+  ['half and half', 5e5, 5e5, '$34.9'], // 2.5 + 4
+  ['a part unnamed, priced as five minutes like in /cost', 4e5, 1e5, '$33.7'], // 4.5 + 0.8
+  ['one hour named and the rest unnamed', 0, 5e5, '$34.9'], // 2.5 + 4
+  ['parts past the whole, which stays the measure', 3e6, 2e6, '$36.4'], // 8
+]
+
+for (const [name, ephemeral_5m_input_tokens, ephemeral_1h_input_tokens, shown] of LIFETIMES) {
+  test(`cost: cache writes by lifetime, ${name}: ≈${shown}`, async ($, on) => {
+    const model = 'claude-opus-5-6'
+    await worker($, on, model)
+    await ($.turn.complete as (e: unknown) => Promise<unknown>)({ agentId: 'a1', reason: 'answer', answer: 'ok', usage: { model, ...TURN, ephemeral_5m_input_tokens, ephemeral_1h_input_tokens } })
 
     expect(await shows($, new RegExp(`≈\\${shown} `))).toBeDefined()
   })
@@ -59,11 +103,43 @@ for (const [model, shown] of PRICED) {
 // Haiku 5.5 is priced by prompt length, per request: 120K of prompt is over the 100K line.
 const LONG: Usage = { input_tokens: 20_000, output_tokens: 10_000, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 50_000 }
 
-test('cost: a Haiku 5.5 request over 100K prompt tokens pays the long-prompt prices', async ($, on) => {
-  await worker($, on, 'claude-haiku-5-5', LONG)
+for (const model of ['claude-haiku-5-5', 'claude-haiku-5-6']) {
+  test(`cost: a ${model} request over 100K prompt tokens pays the long-prompt prices`, async ($, on) => {
+    await worker($, on, model, LONG)
+    await step($, model)
+    // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 1.00) / 1M = 0.0875; at the short-prompt prices it is 0.0175.
+    expect(await shows($, /≈\$0\.09 /)).toBeDefined()
+  })
+}
+
+// The same request with its cache writes named as five-minute ones
+const LONG_5M: Usage = { ...LONG, ephemeral_5m_input_tokens: 50_000, ephemeral_1h_input_tokens: 0 }
+
+test('cost: five-minute writes count into the prompt length of Haiku 5.5', async ($, on) => {
+  await worker($, on, 'claude-haiku-5-5', LONG_5M)
   await step($, 'claude-haiku-5-5')
-  // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 1.00) / 1M = 0.0875; at the short-prompt prices it is 0.0175.
-  expect(await shows($, /≈\$0\.09 /)).toBeDefined()
+  // (20K × 0.50 + 10K × 2.50 + 50K × 0.05 + 50K × 0.625) / 1M = 0.06875
+  expect(await shows($, /≈\$0\.07 /)).toBeDefined()
+})
+
+test('cost: a run saved before writes were priced by lifetime keeps its cost and adds the new request', async ($, on) => {
+  // The panel's state as an older version left it, until the next write
+  let saved: unknown
+  on('state.get', async (_$, e, next) => {
+    const got = await next(e)
+    return saved && (e as { key: string }).key === 'agents' ? ({ value: { ...got.value, value: [saved] } } as never) : got
+  })
+  on('state.set', (_$, e, next) => {
+    if ((e as { key: string }).key === 'agents') saved = undefined
+    return next(e)
+  })
+  await worker($, on, 'claude-opus-5-6', LONG_5M)
+  saved = { id: 'a1', agentId: 'a1', type: 'general-purpose', description: 'Priced work', model: 'claude-opus-5-6', status: 'running', startedAt: 0, contextTokens: 0, contextMax: 1e6, tokens: 9, costUsd: 1.5, steps: 3, round: 1 }
+  expect(await shows($, /≈\$1\.50 /)).toBeDefined()
+
+  await step($, 'claude-opus-5-6')
+  // 1.5 + (20K × 4 + 10K × 20 + 50K × 0.20 + 50K × 5) / 1M = 2.04; with one-hour writes it is 2.19.
+  expect(await shows($, /≈\$2\.04 /)).toBeDefined()
 })
 
 test('cost: Haiku 4.5 has one price whatever the prompt length', async ($, on) => {
