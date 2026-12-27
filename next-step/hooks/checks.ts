@@ -39,6 +39,8 @@ export const skillKind = (name: string): Check['kind'] | undefined => {
 const LABEL = /^[^\p{L}]*(?:[\p{L}\p{N}]+[ *_-]+){0,2}verdi[ck]t[^\p{L}]*:/iu
 // "Previous verdict:", "Last round's verdict:", "Předchozí verdikt:"
 const OLD_LABEL = /^[^\p{L}]*(?:\p{L}+ )?(?:previous|earlier|prior|last|předchozí|minul)[^:]{0,30}verdi[ck]t[^\p{L}]*:/iu
+// "**NOT READY**", "READY." with nothing else on the line, which weighs like a label
+const ALONE = /^[^\p{L}\p{N}]*(NOT[\s*_-]+)?READY[^\p{L}\p{N}?]*$/u
 // "NOT READY", "not quite READY", "isn't READY", "není READY"
 const NOT = "(?:\\b(?:not|never|cannot|nen[ií])|n['’]t)(?!\\p{L})"
 const SAID = new RegExp(`(?:(${NOT})(?:[\\s*_]+\\p{L}+){0,2}?[\\s*_-]+|\\b)READY\\b`, 'giu')
@@ -47,6 +49,9 @@ const NOT_THERE = new RegExp(`${NOT}[^.,;:!?]*ready(?!\\p{L})`, 'iu')
 const DOUBT =
   /(?<!\p{L})(?:once|after|if|when|as soon as|unless|until|provided|assuming|pending|far from|almost|nearly|až|jakmile|pokud|když|po opravě|skoro|téměř)(?!\p{L})/iu
 const SENTENCE = /[.!?]\s|\n/
+// A "NOT" at the end of a line belongs to the READY on the next one
+const CUT = /\bnot\W*$/i
+const FENCE = /^\s*(?:```|~~~)/
 
 /** What a line says behind its label: READY only as the first word. */
 const underLabel = (said: string): Check['verdict'] => {
@@ -66,7 +71,10 @@ const inProse = (text: string): Check['verdict'][] =>
       return around.some(s => DOUBT.test(s ?? '')) ? undefined : 'READY'
     })
 
-/** What the last labelled line says ("Verdict: …"); without one, the last READY or NOT READY. Of a doubtful one only an earlier NOT READY is left. */
+/**
+ * What the last line says that is labelled ("Verdict: …") or holds the verdict alone; of a doubtful one only an earlier
+ * NOT READY is left. Without such a line a NOT READY anywhere stands: a READY beside it tells what comes after the fix, or of another time.
+ */
 export const verdictOf = (text: string): Check['verdict'] => {
   const lines = text.normalize('NFC').split('\n').filter(l => /\S/.test(l))
   const others: string[] = []
@@ -77,6 +85,13 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const start = line.slice(0, 200)
     const old = OLD_LABEL.exec(start)
     const label = old ?? LABEL.exec(start)
+    const alone = label ? null : ALONE.exec(line)
+    // What a code block shows lifts no NOT READY in front of it
+    const isShown = alone && labelled.at(-1) === 'NOT READY' && lines.slice(0, i).filter(l => FENCE.test(l)).length % 2 === 1
+    if (alone && !isShown && !CUT.test(others.at(-1)?.slice(-20) ?? '')) {
+      labelled.push(alone[1] ? 'NOT READY' : 'READY')
+      continue
+    }
     if (!label) {
       others.push(line)
       continue
@@ -84,10 +99,14 @@ export const verdictOf = (text: string): Check['verdict'] => {
     const rest = line.slice(label[0].length)
     // A label on a line of its own is about the next one
     const about = /[\p{L}\p{N}]/u.test(rest) ? rest : (lines[++i] ?? '')
+    const isCut = !old && CUT.test(about.slice(-20)) && /^\W*ready\b/i.test(lines[i + 1] ?? '')
+    if (isCut) i++
     if (old) others.push(about.replace([...about.matchAll(SAID)][0]?.[0] ?? '', ''))
-    else labelled.push(underLabel(about.slice(0, 200)))
+    else labelled.push(isCut ? 'NOT READY' : underLabel(about.slice(0, 200)))
   }
-  const said = [...inProse(others.join('\n')), ...labelled]
+  const prose = inProse(others.join('\n'))
+  if (!labelled.length && prose.includes('NOT READY')) return 'NOT READY'
+  const said = [...prose, ...labelled]
   return said.at(-1) ?? (said.filter(Boolean).at(-1) === 'NOT READY' ? 'NOT READY' : undefined)
 }
 
@@ -120,6 +139,21 @@ export const nameIn = <L extends Local>(locals: readonly L[], text: string): L |
 
 /** A pull request by its number, which says nothing of the branch; a skill takes the bare number. */
 export const namesPr = (text: string): boolean => /^\s*#?\d+\s*$|\bPR[\s#]*\d|\bpull(?:\/| request[\s#]*)\d/i.test(text)
+
+// Claude's own folder may be a repository too, and every brief and note lies in it
+const OWN_FOLDER = /(?:^|\/)\.claude$/i
+// What is written to be used there is no note, also where git ignores it
+const NO_NOTE = /^(?:agents|commands|hooks|rules|skills)(?:\/|$)/i
+
+/** The paths of a text that may be notes in Claude's own folder, as they stand there, each with where it is within that folder. */
+export const notesIn = (text: string, top: string): { said: string; path: string }[] => {
+  if (!OWN_FOLDER.test(plain(top))) return []
+  // The same three spellings as in `plain`
+  const spelled = quoted(top).replace(/^([a-z]):/, '(?:$1:|(?<=[\\s"\'`(=:]|^)/$1)').replaceAll('/', '[\\\\/]+')
+  return [...text.matchAll(new RegExp(`${spelled}[\\\\/]+([^\\s"'\`<>|*?]+)`, 'gi'))]
+    .map(m => ({ said: m[0], path: (m[1] ?? '').replace(/[.,;:)\]\\/]+$/, '').replace(/\\+/g, '/') }))
+    .filter(({ path }) => path && !NO_NOTE.test(path))
+}
 
 /**
  * The branch that `text` names, by its name or else by the folder of its checkout. Undefined when it names none;

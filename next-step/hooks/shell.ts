@@ -20,6 +20,9 @@ const into = (dirs: Dirs, dir: string | undefined): Dirs => (dirs && dir && !/^~
 
 const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
   const found: Command[] = []
+  // What the command itself sets to a plain value: `W=/d/x; git -C "$W" commit`, in PowerShell `$W = 'D:\x'`
+  const vars = new Map<string, string>()
+  const filled = (w: string) => w.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => vars.get(a ?? b ?? '') ?? all)
   const heredocs: { end: string; hasTabs: boolean }[] = []
   const escape = isPowerShell ? '`' : '\\'
   let i = 0
@@ -52,7 +55,11 @@ const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
     const endCommand = () => {
       endWord()
       isTarget = false
-      const [name = '', ...rest] = bare(words)
+      words.forEach((w, n) => {
+        const [, name, value = ''] = /^\$?(\w+)=([\s\S]*)$/.exec(isPowerShell && words[n + 1] === '=' ? `${w}=${words[n + 2] ?? ''}` : w) ?? []
+        if (name) vars.set(name, filled(value))
+      })
+      const [name = '', ...rest] = bare(words).map(filled)
       if (CD.test(name)) dirs = into(dirs, rest.find(w => !w.startsWith('-')))
       else if (name) found.push({ dirs, words: [name, ...rest] })
       words = []
@@ -89,6 +96,8 @@ const commandsOf = (s: string, isPowerShell: boolean): Command[] => {
       } else if (c === '#' && word === undefined) match(/[^\n]*/y)
       else if (c === '(') {
         i++
+        // What `$n = (gh pr list …)` holds nobody can tell, as with `$( )`
+        if ((word ?? words.at(-1))?.endsWith('=')) word = `${word ?? ''}$`
         if (!word?.endsWith('$')) endCommand()
         block(')', dirs)
       } else if (c === ')' && end) {
