@@ -8,7 +8,7 @@ claude plugin install next-step@4a-mods
 
 ## What is due
 
-Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch, unless that has an upstream of its own that holds the work. The first that fits:
+Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch, unless that has an upstream of its own that shares history with it. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
 2. **Fix:** the last review said NOT READY and nothing was committed since.
@@ -31,7 +31,7 @@ Lines of code are added plus deleted ones. Text, data, lock files and generated 
 
 **A merge is judged by all of the branch,** a long-lived one too: where the count begins may keep a note back, but lets no merge through. A check that was asked about no more than what is new does not count there, except for its NOT READY. So the first merge of such a branch waits for one simplify pass and one review of all of it. The denial says so and gives what their prompts have to name: the range, as `origin/dev...feat/x`, and the folder of the checkout, since a branch called `master`, `main` or `dev` is known by nothing else. Whether a check is about all of the branch is told by that range alone. A prompt that names it but asks for less counts for all; one with `dev...feat/x` or `origin/dev..feat/x` counts for what is new only and costs one more round. A reviewer that went over all of it once may then look at a fix alone. One that saw only what was new may not: after its NOT READY the denial asks for the fix and for a review of all of it, or for a look at everything since such a review where there was one. When nobody is to go over that much, letting it through is up to you (below).
 
-Checks of what is new are enough where there never was more to see. For that the branch must have been all new at its start: the start came with a merge by `gh pr merge`, or at a first look that had nothing but an upstream to compare it with and found no older work. And no look since may have found work from before the start (what was merged last aside), a merge, or a commit of over 5,000 lines. Once one has, that holds until the next merge by `gh pr merge`: a squash, a rebase or new dates do not make the branch all new again. One that got its start for its length is not all new before such a merge, nor is one whose record does not say.
+Checks of what is new are enough where there never was more to see. For that the branch must have been all new at its start: the start came with a merge by `gh pr merge`, or at a first look that had nothing but an upstream to compare it with and found no older work. And no look since may have found work from before the start (what was merged last aside), a merge, or a commit of over 5,000 lines, nor may a check of what was new have run over the merge it started with. Once one has, that holds until the next merge by `gh pr merge`: a squash, a rebase or new dates do not make the branch all new again. One that got its start for its length is not all new before such a merge, nor is one whose record does not say.
 
 ## When it speaks
 
@@ -101,7 +101,7 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A branch switched outside the chat's shell, in your own terminal, is known from the first commit on it or the next git command that touches branches.
 - When the reviewed commit no longer exists in the repository, the mod says nothing about the branch and lets its merge through. A simplify pass whose commit is gone counts as done.
 - What a simplify pass rewrote is known from the commits of its own agent or session. When another one commits it, as after the `simplify` skill in the main conversation, or the commit is missed (above), it counts as new code and may ask for one more pass. The other way round, what somebody else commits while the pass runs counts as seen by it once its agent has committed; the review still sees it.
-- A check of a long-lived branch that ran before a new chat's first work there counts for all of it, whatever it was asked about.
+- A check of a long-lived branch that ran before the first work of any chat there counts for all of it, whatever it was asked about.
 - A merge is held back only in Claude's Bash and PowerShell commands that are found as above. A merge on the web, by `gh api`, in a script file or in your own terminal is not.
 - `git push && gh pr merge` in one command is judged at the head before the push. A head that is only on the remote, as after "Update branch" on the web, is not judged until it is fetched.
 - A chat still on 0.3.0 opens merges of a long-lived branch on checks of what is new there. Reload the plugins in every open chat after the update.
