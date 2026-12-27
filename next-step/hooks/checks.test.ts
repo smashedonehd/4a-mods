@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf } from './checks'
 
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
@@ -49,7 +49,7 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['NOT-READY', 'NOT READY'],
     ['not READY yet', 'NOT READY'],
     ['NOT\nREADY', 'NOT READY'],
-    ['First round: NOT READY. Now: READY', 'READY'],
+    ['First round: NOT READY. Now: READY', 'NOT READY'],
     ['It was READY, now it is NOT READY', 'NOT READY'],
     ['Verdict: not ready', 'NOT READY'],
     ['Review-Verdict: READY', 'READY'],
@@ -101,6 +101,26 @@ test('the verdict: the last one said, and NOT READY is never READY', () => {
     ['The branch is ready to merge.', undefined],
     ['ALREADY done', undefined],
     ['', undefined],
+    ['Verdict: with that open this branch is NOT\nREADY.', 'NOT READY'],
+    ['Review-Verdict: **NOT**\n**READY**\n\nTwo findings.', 'NOT READY'],
+    ['Verdict:\n\nNOT\nREADY', 'NOT READY'],
+    ['Verdict: one thing I did not\nVerdict: READY', 'READY'],
+    ['Previous verdict: NOT\nREADY', 'NOT READY'],
+    // Alone on its line it weighs like a label, wherever it stands
+    ['**NOT READY**\n\nI changed nothing.\n- In the lab: note, NOT READY, fix, READY from the same reviewer.', 'NOT READY'],
+    ['A reviewer said NOT READY, another one READY, and the lock stays.\n\n**READY**', 'READY'],
+    ['READY.\n\nThe rule was "NOT READY only for a real bug".', 'READY'],
+    ['## NOT READY\n\nThen the second round.\n\n## READY', 'READY'],
+    ['READY\n\nVerdict: NOT READY', 'NOT READY'],
+    ['Verdict: NOT READY\n\nWhat the gate prints:\n```\nREADY\n```', 'NOT READY'],
+    ['Verdict: NOT READY\n\n```\nnpm test\n```\n\nFixed and looked at again.\n\nREADY', 'READY'],
+    ['The first round was NOT READY.\n\n```\nREADY\n```', 'READY'],
+    ['Verdict: NOT READY\n\nThe fix was looked at.\n\n✅ READY', 'READY'],
+    ['READY?\nNo: NOT READY, for two bugs.', 'NOT READY'],
+    // Without either, a refusal stands: the READY beside it tells of another time, or of what comes after the fix
+    ['**Re-review of a..b: NOT READY.** One finding blocks it.\nWith it fixed, I would call it READY.', 'NOT READY'],
+    ['## Verdict for PR 5: NOT READY\nIt has no `Review-Verdict: READY` line.', 'NOT READY'],
+    ['fix/a: NOT READY. A timeout is missing.\nfix/b: READY', 'NOT READY'],
   ]
   for (const [text, verdict] of cases) expect(verdictOf(text), text).toBe(verdict)
 })
@@ -158,4 +178,21 @@ test('the branch a prompt names, by name or folder', () => {
   const twin = w('feat/one', 'D:/other', { repo: 'S' })
   expect(namedIn([one, twin], 'feat/one')).toBe(null)
   expect(namedIn([one, twin], 'feat/one', 'S'), 'the repository at hand').toBe(twin)
+})
+
+test('Claude’s own folder names its branch like any other; what may be a note in it is told apart from what is used there', () => {
+  const w = (branch: string, top: string, repo = 'R') => ({ repo, branch, top, isBase: false })
+  const home = w('main', 'C:/Users/u/.claude', 'H')
+  const inside = w('fix/h', 'C:/Users/u/.claude/worktrees/h', 'H')
+  const one = w('feat/one', 'D:/work/one')
+  const all = [home, inside, one]
+  expect(namedIn(all, 'Review C:/Users/u/.claude/hooks/a.py, all of it.')).toBe(home)
+  expect(namedIn(all, 'Review C:/Users/u/.claude/hooks/a.py. It came from D:/work/one.')).toBe(null)
+  expect(namedIn(all, 'Read C:/Users/u/.claude/notes/BRIEF.md. Review feat/one.')).toBe(one)
+  expect(namedIn(all, 'Look at C:\\Users\\u\\.claude\\worktrees\\h\\hooks')).toBe(inside)
+  const paths = (text: string, top = home.top) => notesIn(text, top).map(n => n.path)
+  for (const text of ['Read C:/Users/u/.claude/notes/x/BRIEF.md.', 'Read "C:\\Users\\u\\.claude\\notes\\x\\BRIEF.md"', '{"file":"c:\\\\users\\\\u\\\\.claude\\\\notes\\\\x\\\\BRIEF.md"}', 'cat /c/Users/u/.claude/notes/x/BRIEF.md, then']) expect(paths(text), text).toEqual(['notes/x/BRIEF.md'])
+  expect(paths('C:/Users/u/.claude/skills/x/run.py, C:/Users/u/.claude/hooks/a.py and C:/Users/u/.claude/agents')).toEqual([])
+  expect(paths('D:/work/one/notes/a.md', one.top), 'any other folder has none').toEqual([])
+  expect(notesIn('In /home/u/.claude/plans/a.md', '/home/u/.claude')).toEqual([{ said: '/home/u/.claude/plans/a.md', path: 'plans/a.md' }])
 })
