@@ -46,6 +46,7 @@ for (const [outer, inner] of CHAINS) {
   const plugins = [...outer.map(p => ({ ...p, tier: 'prepend' as const })), ...inner.map(p => ({ ...p, tier: 'append' as const }))]
   test(`footer order with ${names.join(' over ')}`, { plugins }, async ($, on) => {
     const opened: unknown[] = []
+    on('ui.panes', () => ({ value: [] }))
     on('ui.open', (_, e): any => {
       opened.push(e.id)
       return { value: { isPlaced: true } }

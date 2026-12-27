@@ -1658,12 +1658,15 @@ test("the Plugins tab measures a plugin's servers by its manifest name", async (
   await ui.unmount()
 })
 
-test('a tab another mod asks for opens at once', { plugins: [{ name: 'asker', register(on: any) {
+// Another mod: what a turn's text holds as JSON is the tab it asks for
+const asker = { name: 'asker', register(on: any) {
   on('turn.start', async ($: any, e: any, next: any) => {
     await $.state.set({ plugin: 'asker', key: 'togglesTab' }, JSON.parse(e.text)).catch(() => {})
     return next(e)
   })
-} }] }, async ($, on) => {
+} }
+
+test('a tab another mod asks for opens at once', { plugins: [asker] }, async ($, on) => {
   const opened: string[] = [], toasts: string[] = []
   let isPlaced = true, isDenied = false
   on('command.list', () => ({ value: [] }) as any)
@@ -1671,6 +1674,7 @@ test('a tab another mod asks for opens at once', { plugins: [{ name: 'asker', re
   on('settings.read', () => ({ value: {} }))
   on('turn.start', (_, e): any => ({ turnId: e.turnId }))
   on('ui.toast', (_, e): any => { toasts.push(e.text); return { value: undefined } })
+  on('ui.panes', () => ({ value: [] }))
   on('ui.open', (_, e): any => {
     opened.push(e.id)
     return { value: isPlaced ? { isPlaced } : { isPlaced, reason: 'under 144 columns' } }
@@ -1696,4 +1700,34 @@ test('a tab another mod asks for opens at once', { plugins: [{ name: 'asker', re
   expect(await ask('plugins')).toEqual([3, 'plugins'])
   expect(toasts.length).toBe(1)
   await ui.unmount()
+})
+
+test("from behind another mod's pane it is asked for with focus, and only from there", { plugins: [asker] }, async ($, on) => {
+  let panes: { isPlaced: boolean; isShown: boolean }[] = []
+  const asked: string[] = []
+  on('command.list', () => ({ value: [] }) as any)
+  on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
+  on('settings.read', () => ({ value: {} }))
+  on('turn.start', (_, e): any => ({ turnId: e.turnId }))
+  on('ui.panes', (): any => ({ value: panes.map(p => ({ id: PANE.requestId, title: 'Toggles', isFocused: false, ...p })) }))
+  on('ui.open', (_, e): any => {
+    asked.push(e.focus ? 'focus' : 'open')
+    return { value: { isPlaced: true } }
+  })
+  const footer = await $.ui.mount({ plugin: 'plugin-toggles', surface: 'desktop', component: 'SessionMode', props: { modes: [] } })
+  const ways = {
+    command: () => $.command.run({ command: 'toggles', args: '' } as any),
+    mod: () => $.turn.start({ text: '"skills"', turnId: `t${asked.length}` } as any),
+    button: () => footer.press({ key: 'open' }),
+  }
+  const seen: Record<string, string> = {}
+  for (const [way, open] of Object.entries(ways)) {
+    asked.length = 0
+    // Not open, shown, behind, and open but undrawn in a narrow terminal
+    for (panes of [[], [{ isPlaced: true, isShown: true }], [{ isPlaced: true, isShown: false }], [{ isPlaced: false, isShown: false }]]) await open()
+    seen[way] = asked.join(' ')
+  }
+  const right = 'open open focus open'
+  expect(seen).toEqual({ command: right, mod: right, button: right })
+  await footer.unmount()
 })
