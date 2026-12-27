@@ -1748,6 +1748,17 @@ test('where the count of a long branch begins stays in a new chat', async ($, on
   expect(await stop($)).toContain(`401 code lines ${NEW}`)
 })
 
+test('a long branch whose diff is too slow to read has a start all the same; one whose size cannot be told has none', async ($, on) => {
+  const w = world(on, { '/w/x': longOne(), '/w/y': longOne({ branch: 'feat/y' }) })
+  await start($)
+  w.fault = c => (/diff .*\.\.\./.test(c) && c.includes('-U0') ? new Error('timed out') : undefined)
+  await edit($)
+  w.fault = c => (/diff .*\.\.\./.test(c) ? new Error('timed out') : undefined)
+  await edit($, '/w/y/src/a.ts')
+  w.fault = () => undefined
+  expect(await stop($)).toStartWith('next-step: feat/y (30000 code lines against origin/dev): over 400 and no simplify pass yet.')
+})
+
 test('a branch that grew long in chats that did not simplify is counted whole', async ($, on) => {
   const w = world(on)
   await start($)

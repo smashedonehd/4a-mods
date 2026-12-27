@@ -153,8 +153,9 @@ const isLong = async ($: EngineInterface, repo: string, base: string, ref: strin
   const start = startOf(commits, since)
   if (!commits.some(c => c.id === start)) return false
   const read = (args: string[]) => git($, repo, ['-c', 'core.quotePath=off', 'diff', ...args, `${base}...${start}`, '--'])
-  const files = parseNumstat(await read(NUMSTAT))
-  return linesOf(files, new Set()) > LONG && linesOf(files, generatedIn(await read(PATCH))) > LONG
+  // A diff that is too slow to be read is not one of a few generated files
+  const [stat, patch] = await Promise.all([read(NUMSTAT), read(PATCH).catch(() => '')])
+  return linesOf(parseNumstat(stat), generatedIn(patch)) > LONG
 }
 
 /** Watches the branch checked out at `place`, where work was done that began at `began`, unless nothing can ever be due on it. */
