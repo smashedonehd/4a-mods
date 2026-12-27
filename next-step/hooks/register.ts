@@ -21,7 +21,9 @@ type Held = {
   /** What it was compared with then, for when nothing else says so any more */
   base?: string
 }
-type Checker = { kind: Check['kind']; model: string; commit: string; begun: number; owner: Branch; isPartial?: true; isRunning: boolean }
+/** What a check is asked to look at. */
+type Asked = { owner: Branch; isPartial?: true }
+type Checker = Asked & { kind: Check['kind']; model: string; commit: string; begun: number; isRunning: boolean }
 
 /** This session itself, when it was started as a check. */
 type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When it was last asked something */ askedAt?: number; /** `askedAt` of the last command; none since the last record */ begun?: number }
@@ -132,6 +134,8 @@ const keep = async ($: EngineInterface, key: string, change: (held: Held) => voi
 const DIFF = ['-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
 const NUMSTAT = [...DIFF, '--numstat', '-z']
 const PATCH = [...DIFF, '-U0']
+/** Before a diff, so that a path with diacritics is read as it is */
+const UNQUOTED = ['-c', 'core.quotePath=off']
 
 /** `at` is the second it was written, which an amend and a rebase leave as it was. */
 type Commit = { id: string; at: number; parents: string[] }
@@ -152,7 +156,7 @@ const isLong = async ($: EngineInterface, repo: string, base: string, ref: strin
   const commits = await commitsOf($, repo, base, ref)
   const start = startOf(commits, since)
   if (!commits.some(c => c.id === start)) return false
-  const read = (args: string[]) => git($, repo, ['-c', 'core.quotePath=off', 'diff', ...args, `${base}...${start}`, '--'])
+  const read = (args: string[]) => git($, repo, [...UNQUOTED, 'diff', ...args, `${base}...${start}`, '--'])
   // A diff that is too slow to be read is not one of a few generated files
   const [stat, patch] = await Promise.all([read(NUMSTAT), read(PATCH).catch(() => '')])
   return linesOf(parseNumstat(stat), generatedIn(patch)) > LONG
@@ -236,13 +240,12 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
     }
     return { ranges: end === seen ? ranges : [...ranges, [seen, end]], stored }
   }
-  const quotePath = ['-c', 'core.quotePath=off']
   /** The diffs of all ranges in one go; each is given by its end first. */
-  const inRanges = (args: string[], ranges: string[][]) => git($, repo, [...quotePath, 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
-  const inWhole = (args: string[], ...range: string[]) => git($, repo, [...quotePath, 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
+  const inRanges = (args: string[], ranges: string[][]) => git($, repo, [...UNQUOTED, 'diff-tree', '--stdin', '-r', ...args], ranges.map(([from, to]) => `${to} ${from}\n`).join(''))
+  const diffOf = (args: string[], ...range: string[]) => git($, repo, [...UNQUOTED, 'diff', ...args, ...range, '--'], undefined, isWhole ? WHOLE_MS : RUN_MS)
   const whole = `${base}...${head}`
   const work = start ? ownWork(start, head) : undefined
-  const read = (args: string[]) => (work ? inRanges(args, work.ranges) : inWhole(args, whole))
+  const read = (args: string[]) => (work ? inRanges(args, work.ranges) : diffOf(args, whole))
   const [patch, stat] = await Promise.all([read(PATCH), read(NUMSTAT)])
   const generated = generatedIn(patch)
   let files = [...parseNumstat(stat), ...(work?.stored ?? [])]
@@ -263,20 +266,20 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   facts.hasMerges = !!start && commits.some(c => c.parents.length > 1 && c.at >= since)
   if (facts.hasMerges) {
     // What was merged by squash on the web and came back with the base is new no more
-    const left = new Set((await inWhole(['--name-only', '--no-renames', '-z'], whole)).split('\0'))
+    const left = new Set((await diffOf(['--name-only', '--no-renames', '-z'], whole)).split('\0'))
     files = files.filter(f => left.has(f.path))
   }
   const paths = new Set(files.map(f => f.path))
   const owns = new Map<string, Promise<Map<string, OwnDiff>>>()
   const ownAt = (commit: string) => {
-    const own = owns.get(commit) ?? inWhole([...DIFF, '-U3', '--full-index'], `${base}...${commit}`).then(ownIn, () => new Map())
+    const own = owns.get(commit) ?? diffOf([...DIFF, '-U3', '--full-index'], `${base}...${commit}`).then(ownIn, () => new Map())
     owns.set(commit, own)
     return own
   }
   const changesSince = async (seen: string, to = head) => {
-    const work = start ? ownWork(seen, to) : undefined
+    const part = start ? ownWork(seen, to) : undefined
     const args = ['--no-renames', '--no-ext-diff', '--no-textconv', '--numstat', '-z']
-    const all = [...parseNumstat(await (work ? inRanges(args, work.ranges) : inWhole(args, seen, to))), ...(work?.stored ?? [])].filter(f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)))
+    const all = [...parseNumstat(await (part ? inRanges(args, part.ranges) : diffOf(args, seen, to))), ...(part?.stored ?? [])].filter(f => paths.has(f.path) && (isCode(f.path, generated) || isSensitive(f.path, generated)))
     // After a merge of the base or a rebase its lines are in there too. On a long-lived branch only its own new files are looked at anyway
     const [then, now] = start || !all.length || rootsOf(seen) === rootsOf(to) ? [] : await Promise.all([ownAt(seen), ownAt(to)])
     const own = all.filter(f => !isOnlyBase(then?.get(f.path), now?.get(f.path)))
@@ -288,7 +291,7 @@ const stateOf = async ($: EngineInterface, { repo, branch }: Branch, { ref = `re
   if (last && last !== head) {
     // Not the open review, so its commit may be gone
     facts.last = await attempt($, async () => {
-      const lines = start ? (await changesSince(start, last)).changedLines : linesOf(parseNumstat(await inWhole(NUMSTAT, `${base}...${last}`)), generated)
+      const lines = start ? (await changesSince(start, last)).changedLines : linesOf(parseNumstat(await diffOf(NUMSTAT, `${base}...${last}`)), generated)
       return { commit: last, lines, changedLines: (await changesSince(last)).changedLines }
     })
   }
@@ -339,11 +342,11 @@ const localsNear = async ($: EngineInterface, here?: Branch): Promise<Local[]> =
 /** A prompt without the briefs and notes in Claude's own folder that git ignores there: where they lie says nothing of what a check is about. */
 const withoutNotes = async ($: EngineInterface, text: string, locals: readonly Local[]): Promise<string> => {
   let said = text
-  for (const { top } of locals) {
-    const notes = top ? notesIn(text, top) : []
+  for (const top of locals.flatMap(l => l.top ?? [])) {
+    const notes = notesIn(text, top)
     if (!notes.length) continue
     // It prints those it ignores; when it fails they all count as named
-    const ignored = new Set((await git($, top as string, ['check-ignore', '--stdin', '-z'], notes.map(n => `${n.path}\0`).join('')).catch(() => '')).split('\0'))
+    const ignored = new Set((await git($, top, ['check-ignore', '--stdin', '-z'], notes.map(n => `${n.path}\0`).join('')).catch(() => '')).split('\0'))
     for (const n of notes) if (ignored.has(n.path)) said = said.replaceAll(n.said, ' ')
   }
   return said
@@ -354,13 +357,11 @@ const withoutNotes = async ($: EngineInterface, text: string, locals: readonly L
  * where the range from the base is named, as a denied merge asks for: with three dots, since `git log origin/dev..` is a
  * way to look around in any prompt.
  */
-const isPartOf = async ($: EngineInterface, owner: Branch, text: string): Promise<true | undefined> => {
+const asksPart = async ($: EngineInterface, owner: Branch, text: string): Promise<true | undefined> => {
   const { since, base } = ((await $.store.get(keyOf(owner))) ?? {}) as Partial<Held>
   return (since && !text.includes(`${base}...`)) || undefined
 }
 
-/** What a check is asked to look at. */
-type Asked = { owner: Branch; isPartial?: true }
 /** The branch a check is about: the one its prompt names, else the one of its folder; null as namedIn says it, and for a pull request. */
 const askedOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Asked | null | undefined> => {
   const here = folder === undefined ? undefined : await placeOf($, folder)
@@ -368,15 +369,16 @@ const askedOf = async ($: EngineInterface, text: string, folder: string | undefi
   const said = await withoutNotes($, text, locals)
   let named = namedIn(locals, said, here?.repo)
   // With nothing but notes there, a chat that works in that folder means it
-  if (named === undefined && said !== text) named = namedIn(locals.filter(l => reposNear(here).includes(l.repo)), text, here?.repo)
+  const near = reposNear(here)
+  if (named === undefined && said !== text) named = namedIn(locals.filter(l => near.includes(l.repo)), text, here?.repo)
   if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   if (!owner) return owner
   // Asked before the branch may get its start below: until then nobody is told to look at less than all of it
-  const isPartial = await isPartOf($, owner, text)
+  const isPartial = await asksPart($, owner, text)
   // A branch that is only reviewed here is somebody else's to finish
   if (owner.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) await watch($, { repo: owner.repo, branch: owner.branch, top: owner.top })
-  return { owner: { repo: owner.repo, branch: owner.branch }, isPartial }
+  return { owner, isPartial }
 }
 
 /** A skill's review or simplify pass, run by the model or typed; it says nothing of its verdict. */
@@ -390,7 +392,7 @@ const bySkill = async <T>($: EngineInterface, name: string, args: string, agentI
     let asked = await askedOf($, args, folder)
     // Simplify is for the work at hand; a review may be about anything
     const [one, another] = watched.values()
-    if (asked === undefined && kind === 'simplify' && !agentId && one && !another) asked = { owner: one, isPartial: await isPartOf($, one, args) }
+    if (asked === undefined && kind === 'simplify' && !agentId && one && !another) asked = { owner: one, isPartial: await asksPart($, one, args) }
     if (!asked) return undefined
     const model = agentId ? (await $.agent.list()).find(a => a.id === agentId)?.model : await $.session.model()
     return { ...asked, kind, model: model ?? '', commit: await headOf($, asked.owner), begun: await $.clock.now() }
@@ -419,7 +421,7 @@ const recordOwn = async ($: EngineInterface, self: Own, report: string): Promise
   const seen = (await git($, owner.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${owner.branch}@{${at}}`]).catch(() => '')).trim()
   const session = await $.session.id()
   const wrote = ` ${keyOf(owner)}`
-  const check: Check = { kind: self.kind, session, model: await $.session.model(), commit: authors.get(wrote) || seen || (await headOf($, owner)), verdict, isPartial: await isPartOf($, owner, self.asked), begun: self.begun, done: await $.clock.now() }
+  const check: Check = { kind: self.kind, session, model: await $.session.model(), commit: authors.get(wrote) || seen || (await headOf($, owner)), verdict, isPartial: await asksPart($, owner, self.asked), begun: self.begun, done: await $.clock.now() }
   authors.delete(wrote)
   await keep($, keyOf(owner), held => {
     const before = held.checks.find(c => c.session === session)
@@ -670,7 +672,7 @@ export const register: Register = on => {
       const asked = kind && (known ?? (await askedOf($, e.prompt, e.cwd ?? (await $.session.cwd()))))
       if (!asked) return undefined
       // One that went over all of the branch still speaks for all of it when it looks at a fix
-      const isPartial = known?.isPartial ? await isPartOf($, known.owner, e.prompt) : asked.isPartial
+      const isPartial = known?.isPartial ? await asksPart($, known.owner, e.prompt) : asked.isPartial
       return { kind, owner: asked.owner, isPartial, commit: await headOf($, asked.owner), begun: await $.clock.now() }
     })
     const r = await next(e)
