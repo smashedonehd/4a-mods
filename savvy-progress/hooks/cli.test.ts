@@ -42,11 +42,13 @@ function host(on: On, id: string, env: Record<string, string>) {
   on('session.start', () => ({ cwd: '.' }) as never)
   on('session.end', () => ({ sessionId: id }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  // What each model request reports, for a test to change
+  const usage = { model: 'claude-haiku-5-5', input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   on('turn.step', async function* () {
-    return { turnId: 'turn', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'claude-haiku-5-5', input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never
+    return { turnId: 'turn', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: { ...usage } } as never
   })
   on('turn.complete', () => ({ text: '' }) as never)
-  return { set }
+  return { set, usage }
 }
 
 test('cli: a parent tells what it starts its id', async ($, on) => {
@@ -69,6 +71,22 @@ test('cli: a worker reports its task and steps into the store under its parent',
   expect(store.get('cli/P/W')).toMatchObject({ status: 'done' })
 })
 
+test('cli: a worker adds up what its requests cost, each priced by its own prompt length', async ($, on) => {
+  const { store, usage } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P', SAVVY_PROGRESS_TASK: 'Build the import' })
+  await $.session.start(start as never)
+  const request = async (input_tokens: number) => {
+    Object.assign(usage, { input_tokens, output_tokens: 1000, cache_read_input_tokens: 70_000, cache_creation_input_tokens: 10_000, ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 10_000 })
+    for await (const _ of $.turn.step({ turnId: 'turn', index: 0, model: 'claude-haiku-5-5', messageCount: 1 } as never)) void _
+    return Math.round((store.get('cli/P/W') as { costUsd: number }).costUsd * 1e9)
+  }
+  // Haiku 5.5 with a prompt of 100,000 tokens, in billionths of a dollar:
+  // 20,000 × 100 + 1,000 × 500 + 70,000 × 10 + 10,000 × 200
+  expect(await request(20_000)).toBe(5_200_000)
+  // One token more pays the long-prompt prices, on top of the first request:
+  // 20,001 × 500 + 1,000 × 2,500 + 70,000 × 50 + 10,000 × 1,000
+  expect(await request(20_001)).toBe(5_200_000 + 26_000_500)
+})
+
 test('cli: a worker with no task shows only once it reports a step, titled by it', async ($, on) => {
   const { store } = session(on, 'W', { SAVVY_PROGRESS_PARENT: 'P' })
   await $.session.start(start as never)
@@ -78,7 +96,7 @@ test('cli: a worker with no task shows only once it reports a step, titled by it
 })
 
 test('cli: the parent draws a worker row with its plan tier and steps, and drops the key once done', async ($, on) => {
-  const record = { title: 'Build the import', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 1000, tokens: 5000, costUsd: 0.01, steps: 3, stepDone: 2, stepTotal: 5, stepNote: 'tests' }
+  const record = { title: 'Build the import', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 1000, tokens: 5000, costUsd: 0.31, steps: 3, stepDone: 2, stepTotal: 5, stepNote: 'tests' }
   const { clock, store } = session(on, 'P', {}, { 'cli/P/W': record, 'cli/Q/X': { ...record, title: 'Someone else' } })
   await $.session.start(start as never)
   await $.tool.call({ tool: PROGRESS, title: 'Import', total: 1, phase: 'delegate', tasks: [{ title: 'Build the import', tier: 'careful' }] } as never)
@@ -87,6 +105,7 @@ test('cli: the parent draws a worker row with its plan tier and steps, and drops
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'savvy-agents', props: pane })
   expect(await ui.find({ text: /Build the import/ })).toBeDefined()
   expect(await ui.find({ text: /2\/5/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /≈\$0\.31 \d/ })).toBeDefined()
   // Another session's worker is not this one's
   expect(await ui.find({ text: /Someone else/ })).toBeUndefined()
   await ui.unmount()

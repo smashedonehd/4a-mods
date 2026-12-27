@@ -513,22 +513,29 @@ const tierModel = (tier: string): string => {
 const runModel = (a: AgentRun): string => (a.effort ? `${modelName(a.model)} · ${effortWord(a.effort)}` : modelName(a.model))
 
 // USD per million tokens: input, output, cache read, cache write. The first row that
-// matches a model id wins, so a release sits above its family.
-// The engine reports tokens, not money, so the panel's cost is an estimate. It reports
-// one cache-write count with no split by lifetime; writes are priced at the 1-hour
-// rate (2x input), which is what Claude Code writes on a subscription.
+// matches a model id wins. A family's last row is its newest price and takes every release
+// not named above it, so one that came after this table costs like the newest one here.
+// When a price changes, name the older releases in a row of their own.
+// The panel's cost is an estimate from the tokens; the cost the engine reports per agent
+// is not read. The cache write here is the 1-hour rate (2x input); `costOf` prices the
+// 5-minute ones.
 type Price = [input: number, output: number, cacheRead: number, cacheWrite: number]
 
+const HAIKU: Price = [0.1, 0.5, 0.01, 0.2]
+
+// `5(?!-\d\d?\b)` is release 5 itself, also with a date after it, and not 5.x
 const PRICES: [RegExp, Price][] = [
-  [/(fable|mythos)-5-1/, [10, 50, 0.25, 20]],
-  [/fable|mythos/, [10, 50, 1, 20]],
-  [/opus-5-5/, [4, 20, 0.2, 8]],
-  [/opus/, [5, 25, 0.5, 10]],
-  [/sonnet-5-5/, [2, 10, 0.1, 4]],
-  [/sonnet-5/, [2, 10, 0.2, 4]],
-  [/sonnet/, [3, 15, 0.3, 6]],
-  [/haiku-5-5/, [0.1, 0.5, 0.01, 0.2]],
-  [/haiku/, [1, 5, 0.1, 2]],
+  [/(fable|mythos)-5(?!-\d\d?\b)/, [10, 50, 1, 20]],
+  [/(fable|mythos)-5-1\b/, [10, 50, 0.25, 20]],
+  [/fable|mythos/, [8, 40, 0.2, 16]],
+  [/opus-4(?!-[5-8]\b)/, [15, 75, 1.5, 30]], // 4 and 4.1
+  [/opus-(4|5(?!-\d\d?\b))/, [5, 25, 0.5, 10]],
+  [/opus/, [4, 20, 0.2, 8]],
+  [/sonnet-4/, [3, 15, 0.3, 6]],
+  [/sonnet-5(?!-\d\d?\b)/, [2, 10, 0.2, 4]],
+  [/sonnet/, [2, 10, 0.1, 4]],
+  [/haiku-4/, [1, 5, 0.1, 2]],
+  [/haiku/, HAIKU],
 ]
 
 // Haiku 5.5 is priced by prompt length: a request whose prompt (input, cache reads and
@@ -541,24 +548,35 @@ type Usage = {
   output_tokens: number
   cache_read_input_tokens: number
   cache_creation_input_tokens: number
+  // The cache writes by lifetime: both parts, or neither where no write named one
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
 }
 
+const WRITE_5M = 1.25 // times the input price
+
 const priceOf = (model: string, prompt: number): Price => {
-  const id = model.toLowerCase()
-  if (prompt > HAIKU_LONG_PROMPT && /haiku-5-5/.test(id)) return HAIKU_LONG
-  return PRICES.find(([re]) => re.test(id))?.[1] ?? [4, 20, 0.2, 8]
+  const id = model.toLowerCase().replaceAll('.', '-') // a gateway writes `opus-4.8`
+  const price = PRICES.find(([re]) => re.test(id))?.[1] ?? [4, 20, 0.2, 8]
+  return price === HAIKU && prompt > HAIKU_LONG_PROMPT ? HAIKU_LONG : price
 }
 
 // `isRequest` says the usage is one model request, which is what a prompt-length price
 // is set by; a turn's sum is priced at the model's ordinary prices.
+// The count of all cache writes is the measure, so no token is priced twice. With lifetimes
+// named, the one-hour part is taken out of it and the rest costs the 5-minute rate, as in
+// `/cost` (a few real requests name less than they wrote); with none named, all is one-hour.
 const costOf = (model: string, u: Usage, isRequest: boolean): number => {
   const prompt = isRequest ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : 0
   const [i, o, r, w] = priceOf(model, prompt)
+  const writes = u.cache_creation_input_tokens || 0
+  const hour = u.ephemeral_5m_input_tokens === undefined ? writes : Math.min(u.ephemeral_1h_input_tokens || 0, writes)
   return (
     ((u.input_tokens || 0) * i +
       (u.output_tokens || 0) * o +
       (u.cache_read_input_tokens || 0) * r +
-      (u.cache_creation_input_tokens || 0) * w) /
+      (writes - hour) * i * WRITE_5M +
+      hour * w) /
     1e6
   )
 }
