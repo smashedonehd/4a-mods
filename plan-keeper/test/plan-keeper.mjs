@@ -1649,6 +1649,8 @@ test('the drawn row twinkles on one beat of 8 a second', () => {
     assert.equal(groups.length, 4)
     // Nothing else moves without end
     assert.equal(svg.match(/\binfinite\b/g).length, 4)
+    // The steps below count the half of a loop only while the faint end stands in its middle
+    assert.match(svg, /@keyframes tw\{0%,100%\{opacity:1\}50%\{opacity:\.75\}\}/)
     for (const [css, secs, steps, lag] of groups) {
       assert.equal(secs * 8, steps * 2, `${css}: half of it bright to faint, a step each eighth of a second`)
       assert.ok(Number.isInteger(lag * 8), css)
