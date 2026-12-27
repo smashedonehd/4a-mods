@@ -135,21 +135,30 @@ export const nameIn = <L extends Local>(locals: readonly L[], text: string): L |
 export const namesPr = (text: string): boolean => /^\s*#?\d+\s*$|\bPR[\s#]*\d|\bpull(?:\/| request[\s#]*)\d/i.test(text)
 
 // Claude's own folder may be a repository too, and every brief and note lies in it
-const NOTES = /(?:^|\/)\.claude$/
+const OWN_FOLDER = /(?:^|\/)\.claude$/i
+// What is written to be used there is no note, also where git ignores it
+const NO_NOTE = /^(?:agents|commands|hooks|rules|skills)(?:\/|$)/i
+
+/** The paths of a text that may be notes in Claude's own folder, as they stand there, each with where it is within that folder. */
+export const notesIn = (text: string, top: string): { said: string; path: string }[] => {
+  if (!OWN_FOLDER.test(plain(top))) return []
+  // The same three spellings as in `plain`
+  const spelled = quoted(top).replace(/^([a-z]):/, '(?:$1:|(?<=[\\s"\'`(=:]|^)/$1)').replaceAll('/', '[\\\\/]+')
+  return [...text.matchAll(new RegExp(`${spelled}[\\\\/]+([^\\s"'\`<>|*?]+)`, 'gi'))]
+    .map(m => ({ said: m[0], path: (m[1] ?? '').replace(/[.,;:)\]\\/]+$/, '').replace(/\\+/g, '/') }))
+    .filter(({ path }) => path && !NO_NOTE.test(path))
+}
 
 /**
  * The branch that `text` names, by its name or else by the folder of its checkout. Undefined when it names none;
  * null when it names several and none clearly, one that is only on the remote, or the folder of the base branch.
- * `near` are the repositories the chat works in: Claude's own folder names its branch only there, and beside no other.
  */
-export const namedIn = <L extends Local>(locals: readonly L[], text: string, home?: string, near: readonly string[] = []): L | null | undefined => {
+export const namedIn = <L extends Local>(locals: readonly L[], text: string, home?: string): L | null | undefined => {
   const said = plain(text)
   const only = (some: readonly L[]) => (some.length === 1 && !some[0]?.isRemote ? (some[0] as L) : null)
   const byFolder = locals.filter(l => l.top && namesFolder(said, l.top))
   // A worktree inside another checkout names both folders: the inner one is meant
-  const innermost = byFolder.filter(l => !byFolder.some(o => o !== l && plain(o.top ?? '').startsWith(`${plain(l.top ?? '')}/`)))
-  const others = innermost.filter(l => !NOTES.test(plain(l.top ?? '')))
-  const inner = others.length ? others : innermost.filter(l => near.includes(l.repo))
+  const inner = byFolder.filter(l => !byFolder.some(o => o !== l && plain(o.top ?? '').startsWith(`${plain(l.top ?? '')}/`)))
   const named = byName(locals, said)
   if (named.length) {
     const isOneName = named.every(l => l.branch === named[0]?.branch)

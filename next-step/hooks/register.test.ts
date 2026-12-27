@@ -1971,17 +1971,29 @@ test('a file that git ignores is no work on the branch; another one in the same 
   expect(w.logged).toEqual([])
 })
 
+const BRIEF = 'Read /u/.claude/notes/x/BRIEF.md and do what it says.'
+/** Claude's own folder beside two checkouts, known by its record. */
+const withOwn = (on: On) =>
+  world(on, { '/w/x': repo(), '/w/app': repo({ branch: 'feat/y', head: 'y1' }), '/u/.claude': repo({ branch: 'main', head: 'm1', ignored: ['/notes/x/BRIEF.md', '/skills/x/run.py'] }) }, ours('/u/.claude/.git\nmain'))
+
 test('a review whose brief lies in Claude’s own folder counts for the branch at hand, not for that folder', async ($, on) => {
-  const prompt = 'Read /u/.claude/notes/x/BRIEF.md and do what it says.'
-  const folder = { '/u/.claude': repo({ branch: 'main', head: 'm1' }) }
-  const w = world(on, { '/w/x': repo(), '/w/app': repo({ branch: 'feat/y', head: 'y1' }), ...folder }, ours('/u/.claude/.git\nmain'))
+  withOwn(on)
   await start($)
   await edit($)
-  expect(await report($, await spawn($, 'Review', { prompt }), 'READY')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+  expect(await report($, await spawn($, 'Review', { prompt: BRIEF }), 'READY')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
   await edit($, '/u/.claude/hooks/a.py')
-  expect(await report($, await spawn($, 'Review', { prompt }), 'READY'), 'a chat at work there').toContain(`main (100 code lines against origin/dev): ${DONE}`)
+  expect(await report($, await spawn($, 'Review', { prompt: BRIEF }), 'READY'), 'a chat at work there').toContain(`main (100 code lines against origin/dev): ${DONE}`)
   await edit($, '/w/app/src/a.ts')
-  expect(await report($, await spawn($, 'Review', { prompt: `${prompt} The work is in /w/app.` }), 'READY'), 'with the folder of the work beside it').toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
+  expect(await report($, await spawn($, 'Review', { prompt: `${BRIEF} The work is in /w/app.` }), 'READY'), 'with the folder of the work beside it').toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('a review of what is kept in Claude’s own folder does not count for the branch at hand', async ($, on) => {
+  withOwn(on)
+  await start($)
+  await edit($)
+  for (const about of ['hooks/guard.py', 'skills/x/run.py', 'CLAUDE.md'])
+    for (const from of ['', ' It came from /w/x.']) await report($, await spawn($, 'Review', { prompt: `Review /u/.claude/${about}, all of it.${from}` }), 'READY')
+  expect((await sh($, MERGE)).deny).toContain('no review yet')
 })
 
 test('a branch first worked on in another chat gets its start when a check of it is asked for', async ($, on) => {

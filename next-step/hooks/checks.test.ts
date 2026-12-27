@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf } from './checks'
 
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
@@ -172,17 +172,19 @@ test('the branch a prompt names, by name or folder', () => {
   expect(namedIn([one, twin], 'feat/one', 'S'), 'the repository at hand').toBe(twin)
 })
 
-test('Claude’s own folder names its branch only to a chat that works there, and beside no other checkout', () => {
+test('Claude’s own folder names its branch like any other; what may be a note in it is told apart from what is used there', () => {
   const w = (branch: string, top: string, repo = 'R') => ({ repo, branch, top, isBase: false })
   const home = w('main', 'C:/Users/u/.claude', 'H')
   const inside = w('fix/h', 'C:/Users/u/.claude/worktrees/h', 'H')
   const one = w('feat/one', 'D:/work/one')
   const all = [home, inside, one]
-  const brief = 'Read C:/Users/u/.claude/notes/x/BRIEF.md and do what it says.'
-  expect(namedIn(all, brief)).toBeUndefined()
-  expect(namedIn(all, brief, 'R', ['R']), 'at work elsewhere').toBeUndefined()
-  expect(namedIn(all, brief, 'H', ['H'])).toBe(home)
-  for (const near of [[], ['R'], ['R', 'H']]) expect(namedIn(all, `${brief} The work is in D:/work/one.`, 'R', near), `near ${near}`).toBe(one)
-  expect(namedIn(all, `${brief} Review feat/one.`)).toBe(one)
+  expect(namedIn(all, 'Review C:/Users/u/.claude/hooks/a.py, all of it.')).toBe(home)
+  expect(namedIn(all, 'Review C:/Users/u/.claude/hooks/a.py. It came from D:/work/one.')).toBe(null)
+  expect(namedIn(all, 'Read C:/Users/u/.claude/notes/BRIEF.md. Review feat/one.')).toBe(one)
   expect(namedIn(all, 'Look at C:\\Users\\u\\.claude\\worktrees\\h\\hooks')).toBe(inside)
+  const paths = (text: string, top = home.top) => notesIn(text, top).map(n => n.path)
+  for (const text of ['Read C:/Users/u/.claude/notes/x/BRIEF.md.', 'Read "C:\\Users\\u\\.claude\\notes\\x\\BRIEF.md"', '{"file":"c:\\\\users\\\\u\\\\.claude\\\\notes\\\\x\\\\BRIEF.md"}', 'cat /c/Users/u/.claude/notes/x/BRIEF.md, then']) expect(paths(text), text).toEqual(['notes/x/BRIEF.md'])
+  expect(paths('C:/Users/u/.claude/skills/x/run.py, C:/Users/u/.claude/hooks/a.py and C:/Users/u/.claude/agents')).toEqual([])
+  expect(paths('D:/work/one/notes/a.md', one.top), 'any other folder has none').toEqual([])
+  expect(notesIn('In /home/u/.claude/plans/a.md', '/home/u/.claude')).toEqual([{ said: '/home/u/.claude/plans/a.md', path: 'plans/a.md' }])
 })

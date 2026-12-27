@@ -1,6 +1,6 @@
 import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 
-import { kindOf, nameIn, namedIn, namesPr, sessionKind, skillKind, verdictOf, type Local } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
@@ -333,6 +333,19 @@ const localsNear = async ($: EngineInterface, here?: Branch): Promise<Local[]> =
   return (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
 }
 
+/** A prompt without the briefs and notes in Claude's own folder that git ignores there: where they lie says nothing of what a check is about. */
+const withoutNotes = async ($: EngineInterface, text: string, locals: readonly Local[]): Promise<string> => {
+  let said = text
+  for (const { top } of locals) {
+    const notes = top ? notesIn(text, top) : []
+    if (!notes.length) continue
+    // It prints those it ignores; when it fails they all count as named
+    const ignored = new Set((await git($, top as string, ['check-ignore', '--stdin', '-z'], notes.map(n => `${n.path}\0`).join('')).catch(() => '')).split('\0'))
+    for (const n of notes) if (ignored.has(n.path)) said = said.replaceAll(n.said, ' ')
+  }
+  return said
+}
+
 /**
  * Whether a check of a long-lived branch is about no more than what is new there, as the notes ask for. All of it is meant
  * where the range from the base is named, as a denied merge asks for.
@@ -348,7 +361,10 @@ type Asked = { owner: Branch; isPartial?: true }
 const askedOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Asked | null | undefined> => {
   const here = folder === undefined ? undefined : await placeOf($, folder)
   const locals = await localsNear($, here)
-  const named = namedIn(locals, text, here?.repo, reposNear(here))
+  const said = await withoutNotes($, text, locals)
+  let named = namedIn(locals, said, here?.repo)
+  // With nothing but notes there, a chat that works in that folder means it
+  if (named === undefined && said !== text) named = namedIn(locals.filter(l => reposNear(here).includes(l.repo)), text, here?.repo)
   if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
   if (!owner) return owner
