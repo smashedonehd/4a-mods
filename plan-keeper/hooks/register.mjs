@@ -1231,6 +1231,10 @@ function fitText(s, size, maxW) {
   return out ? out + '…' : ''
 }
 
+// The app presents its whole window anew for each frame in which a picture of it changes, whatever little that is. So the
+// four groups of the bar change in the same frames, on a beat of 8 a second. In eighths of a second: from bright to faint, how far in
+const TWINKLE = [[13, 0], [15, 6], [18, 10], [14, 3]]
+
 export function planRowSvg({ name, done, total, left, next, state }, W) {
   const color = ROW_HUE[state] || ROW_HUE.run
   const title = fitText(name, 13, Math.max(60, W * 0.32))
@@ -1272,8 +1276,7 @@ export function planRowSvg({ name, done, total, left, next, state }, W) {
 <style>
 .t{fill:#1f1f1f}.m{fill:#8a8a8a}.k{fill:#e4e4e2}.tk{fill:#b4b4b0}
 @media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}.k{fill:#2c2c2c}.tk{fill:#5a5a5a}}
-.t0,.t1,.t2,.t3{animation:tw 3.2s ease-in-out infinite}
-.t1{animation-duration:3.8s;animation-delay:-.7s}.t2{animation-duration:4.4s;animation-delay:-1.3s}.t3{animation-duration:3.5s;animation-delay:-.4s}
+${TWINKLE.map(([half, lag], i) => `.t${i}{animation:tw ${half / 4}s steps(${half}) -${lag / 8}s infinite}`).join('')}
 @keyframes tw{0%,100%{opacity:1}50%{opacity:.75}}
 @media (prefers-reduced-motion: reduce){.t0,.t1,.t2,.t3{animation:none}}
 </style>

@@ -1642,6 +1642,20 @@ test('the drawn row says done and open as the text row does', () => {
   assert.equal(ticks(planRowSvg({ name: 'P', done: 1, total: 4, next: 'Fix the parser and the matcher', state: 'run' }, 600)), 1)
 })
 
+test('the drawn row twinkles on one beat of 8 a second', () => {
+  for (const state of ['run', 'stuck', 'done']) {
+    const svg = planRowSvg({ name: 'P', done: 2, total: 3, next: 'Two', state }, 400)
+    const groups = [...svg.matchAll(/\.t\d\{animation:tw ([\d.]+)s steps\((\d+)\) -([\d.]+)s infinite\}/g)]
+    assert.equal(groups.length, 4)
+    // Nothing else moves without end
+    assert.equal(svg.match(/\binfinite\b/g).length, 4)
+    for (const [css, secs, steps, lag] of groups) {
+      assert.equal(secs * 8, steps * 2, `${css}: half of it bright to faint, a step each eighth of a second`)
+      assert.ok(Number.isInteger(lag * 8), css)
+    }
+  }
+})
+
 test('slugs and hashes are stable and plain', () => {
   assert.equal(slugOf('Přidat **ověření** do API: krok 1.'), 'pridat-overeni-do-api-krok-1')
   assert.equal(slugOf('***'), 'plan')
