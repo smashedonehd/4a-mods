@@ -280,8 +280,10 @@ async function takeDue($) {
   if (!due) return
   // A /clear since, or left behind (one with no true time too). The end of a running turn
   // starts an auto handoff by itself
-  if (due.id !== S.id || !(Math.abs(now - due.at) <= DUE_MAX) || (S.working && due.after === 'auto')) {
+  const isLate = !(Math.abs(now - due.at) <= DUE_MAX)
+  if (due.id !== S.id || isLate || (S.working && due.after === 'auto')) {
     claimed = null
+    if (isLate && due.id === S.id) $.ui.toast(`A handoff was due, but Cache Keeper was away for over ${DUE_MAX / MIN} minutes (the computer slept, the mod was off or the clock changed), so it is not written. Type /${names.handoff} for a new one.`, { timeoutMs: 15000 })
     return void (await keepDue($, ''))
   }
   await readUsage($)

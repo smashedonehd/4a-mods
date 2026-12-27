@@ -4462,6 +4462,8 @@ await check('a due handoff left behind long ago, or by the chat before a /clear,
     assert.ok((await s.fire('prompt.submit', { text: 'held', origin: { kind: 'composer' } }))?.drop)
     T += 4 * 60e3
   })
+  const saysLate = (s) => s.log.filter((l) => /^toast:A handoff was due/.test(l)).length
+  assert.equal(saysLate(old.next), 1)
   await flush(old.timers)
   assert.deepEqual([old.forks(), old.clears(), old.sent()], [0, 0, ['held']])
   // Still in the middle of its turn when the app went down, and opened again days later
@@ -4475,6 +4477,7 @@ await check('a due handoff left behind long ago, or by the chat before a /clear,
   states.set('rl000024-0:due', states.get('rl000023-0:due'))
   const timers = []
   const next = await boot('/w/rl23', 'rl000024-0', { timers, status: 'busy' })
+  assert.equal(saysLate(next), 0)
   await next.end()
   await flush(timers)
   assert.equal(next.prompts.length, 0, 'another chat')
