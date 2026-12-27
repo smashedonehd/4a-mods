@@ -1774,6 +1774,20 @@ test('nor is it to a chat that merges without having read a note', async ($, on)
   expect(await mergeAt($, w, B)).toContain('feat/x (6000 code lines against origin/dev): over 400 and no simplify pass over all of it yet')
 })
 
+for (const [why, over, newOn, denied] of [
+  ['all new', {}, 'origin/dev', false],
+  ['a merge in it that nobody saw', { history: ['c1 b0 s1', 's1 b0'] }, 'origin/dev', true],
+  ['all new on another base', {}, 'origin/main', true],
+] as [string, Partial<Repo>, string, boolean][])
+  test(`the merge is the first look a chat takes at a branch with checks of what is new: ${why}`, async ($, on) => {
+    const seen = { model: 'claude-opus-5-6', commit: 'c1', isPartial: true }
+    const w = world(on, { '/w/x': repo({ diff: [['src/a.ts', 450]], ...over }) }, started({ newOn, checks: [{ ...seen, kind: 'simplify' }, { ...seen, kind: 'review', verdict: 'READY' }] }))
+    await start($)
+    const deny = await mergeAt($, w, 'c1')
+    if (denied) expect(deny).toContain('no simplify pass over all of it yet')
+    else expect(deny).toBeUndefined()
+  })
+
 test('a merge denied under a refusal by one that saw only what was new: done as told, all of it is reviewed, and no other merge is denied', async ($, on) => {
   const w = world(on, { '/w/x': longOne() })
   await start($)
