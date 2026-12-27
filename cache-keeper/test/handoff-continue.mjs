@@ -213,10 +213,10 @@ async function boot(cwd, id, opts = {}) {
     await settle()
     return { log: [...log], text: r && r.text, passed: !!(r && r.passed) }
   }
-  // One main-loop response; read: the cache read tokens (the context size)
-  const step = async (turnId = 't0', read = 1000) => {
+  // One main-loop response, or an agent's; read: the cache read tokens (the context size)
+  const step = async (turnId = 't0', read = 1000, agentId) => {
     for (const h of hs.filter((x) => x.name === 'turn.step')) {
-      const it = h.fn($, { turnId }, function* () {
+      const it = h.fn($, { turnId, ...(agentId && { agentId }) }, function* () {
         return { turnId, stopReason: 'end_turn', usage: read === null ? undefined : { input_tokens: 10, cache_read_input_tokens: read } }
       })
       while (!(await it.next()).done);
@@ -4650,6 +4650,7 @@ await check('"stop now" after a reload in the turn names that turn, and is not o
   assert.match(texts(await r.next.render()), /Handoff queued/)
   assert.ok(!r.next.buttons.has('ck-ho-stop'))
   await r.next.step('busy', 500000)
+  await r.next.step('sub', 1000, 'agent-1') // an agent's request is not this turn's
   await r.next.render()
   assert.ok(r.next.buttons.has('ck-ho-stop'))
   await r.next.press('ck-ho-stop')
@@ -4745,6 +4746,50 @@ await check('a Stop hook that sends Claude back does not end the turn: no write 
     await flush(r.timers)
     assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
   }
+})
+
+await check('a reload in the save starts no second handoff', async () => {
+  const id = 'rl000075-0'
+  const oldTimers = []
+  const timers = []
+  let next
+  const old = await boot('/w/' + id, id, { timers: oldTimers })
+  const { write } = old.fs
+  old.fs.write = async (p, t) => {
+    await write(p, t)
+    if (p.endsWith('.md') && !p.endsWith('.draft.md')) next = await boot('/w/' + id, id, { timers })
+  }
+  await old.run('handoff')
+  await flush(oldTimers)
+  await flush(timers)
+  assert.deepEqual([handoffs().filter((k) => k.includes(id.slice(0, 8))).length, next.prompts.length, next.commands.length], [1, 0, 0])
+})
+
+await check('a host that cannot say what the session is doing: the queued handoff waits for the turn\'s end after a reload', async () => {
+  const ticks = []
+  // No status: $.session.info fails here
+  const r = await reloaded('rl000076-0', (s) => s.fire('tool.call', SKILL), {}, { ticks })
+  await ticks[0]()
+  await flush(r.timers)
+  assert.equal(r.forks(), 0)
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
+})
+
+await check('a handoff that takes over 3 minutes to write is kept fresh, and a reload goes on with it', async () => {
+  const g = gated()
+  const ticks = []
+  const r = await reloaded('rl000077-0', async (s, oldTimers) => {
+    await atTurnEnd()(s)
+    await flush(oldTimers)
+    for (let i = 0; i < 2; i++) {
+      T += 2 * 60e3
+      await ticks[0]()
+    }
+  }, { fork: g.fork, ticks }, { ticks: [] })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.clears()], [1, 1])
 })
 
 await check('a start that cannot read the settings leaves no handoff claimed: the next turn past the limit starts one', async () => {
