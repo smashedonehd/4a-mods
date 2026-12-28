@@ -48,7 +48,7 @@ The file is read when the panel is first drawn, so a change shows in a newly sta
 - **Language:** the texts around the pictures follow the mod's. The texts in the pictures are English in every language, as their letters are measured by a table of Latin widths.
 - **Motion** goes in steps, 8 a second, while Claude works, and mostly rests while the chat waits for you; `prefers-reduced-motion` stops it.
 - **Cost of loading:** the skins are 0.4 MB of source, which every chat loads, skin or not, as the hooks engine takes no module later (`import()` is refused). Measured on Windows with Claude Code 2.1.358 in the terminal and no other mod: this mod loads in 0.22 s where it took 0.06 s (medians of 16 starts each).
-- **Not tried in the app:** this build. The drawings and their clicks were used in the Desktop app as a trial mod of their own; as a part of Savvy Progress, with the tab in Toggles, they ran only in the test kit. So nobody has seen yet: the tab with both mods installed from the marketplace, the display with one of the other mods missing or with no row of theirs at all (the engine may then not ask for the band), the Russian and Hebrew texts, and the display after a `/clear` or a restart.
+- **Tried in the Desktop app only as a trial build**, pressed by a test driver and judged by what the app reported back, not by eye: the presses, the tab Skins, Plan Keeper's pane, also during a turn. **Not tried there:** the released mods installed from the marketplace, the display with one of the other mods missing or with no row of theirs at all (the engine may then not ask for the band), the Russian and Hebrew texts, and the display after a `/clear` or a restart.
 
 ## Skill
 
