@@ -6381,13 +6381,186 @@ await check('a reload on the 5-minute cache pings in time for it', async () => {
   assert.equal(s2.prompts.length, 1)
 })
 
+// ======================= the figures for other mods =======================
+
+// What $.state holds for them, and its version: up by one with each write
+const told = (id) => (states.get(`${id}:shared`) || {}).value
+const writes = (id) => (states.get(`${id}:shared`) || { version: 0 }).version
+const QUESTION = { tool: 'AskUserQuestion', questions: [{ question: 'Which colour?' }] }
+// Runs fn with no heartbeat of the chats before
+const alone = async (fn) => {
+  const was = [...store].filter(([k]) => k.startsWith('hb:'))
+  for (const [k] of was) store.delete(k)
+  await fn()
+  for (const [k] of [...store]) if (k.startsWith('hb:')) store.delete(k)
+  for (const [k, v] of was) store.set(k, v)
+}
+// A chat with a question open: open() asks it, answer() ends it, each told by its next heartbeat
+const asking = async (id) => {
+  const ticks = []
+  const s = await boot('/w/' + id, id, { ticks })
+  let answer
+  return {
+    open: async () => {
+      s.fire('tool.call', QUESTION, () => true, () => new Promise((r) => (answer = r)))
+      await settle()
+      T += 6000
+      await ticks[0]()
+    },
+    answer: async () => {
+      answer({ result: {} })
+      await settle()
+      await ticks[0]()
+    },
+  }
+}
+
+await check('shared: the other chats that wait are counted, not this one and none gone silent, and written only when that changes', () => alone(async () => {
+  const [b, c] = [await asking('sh000002-0'), await asking('sh000003-0')]
+  const ticks = []
+  const s = await boot('/w/sh1', 'sh000001-0', { ticks })
+  assert.deepEqual(told('sh000001-0'), { waiting: 0, warmUntil: 0, auto: false })
+  assert.equal(writes('sh000001-0'), 1)
+  await b.open()
+  await c.open()
+  await ticks[0]()
+  assert.deepEqual(told('sh000001-0'), { waiting: 2, warmUntil: 0, auto: false })
+  assert.equal(writes('sh000001-0'), 2)
+  for (let i = 0; i < 3; i++) await ticks[0]()
+  assert.equal(writes('sh000001-0'), 2, 'nothing changed')
+  // A question of this chat is not one of the others'
+  s.fire('tool.call', QUESTION, () => true, () => new Promise(() => {}))
+  await settle()
+  T += 6000
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000001-0').state, 'waiting')
+  assert.equal(writes('sh000001-0'), 2)
+  await b.answer()
+  await ticks[0]()
+  assert.equal(told('sh000001-0').waiting, 1)
+  // The other one is not heard of any more
+  T += 4 * 60e3
+  await ticks[0]()
+  assert.equal(told('sh000001-0').waiting, 0)
+  assert.equal(writes('sh000001-0'), 4)
+}))
+
+await check('shared: a drawing writes nothing, the next tick does', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/sh4', 'sh000004-0', { ticks })
+  await s.step()
+  await (await asking('sh000005-0')).open()
+  for (const surface of ['terminal', 'desktop']) await s.render(surface)
+  await s.fire('ui.render', { component: 'Pane', requestId: 'cache-board', props: {} }, (h) => h.filter && h.filter.component === 'Pane')
+  await s.fire('ui.render', { component: 'SessionMode', props: {} }, (h) => h.filter && h.filter.component === 'SessionMode')
+  assert.equal(writes('sh000004-0'), 1)
+  await ticks[0]()
+  assert.equal(writes('sh000004-0'), 2)
+}))
+
+await check('shared: keep warm shows at once, by the command and by the button, and is over with its time', async () => {
+  const ticks = []
+  const s = await boot('/w/sh6', 'sh000006-0', { ticks, fork: async () => PING })
+  await s.step()
+  await s.run('keepwarm', '4')
+  assert.equal(told('sh000006-0').warmUntil, T + 4 * HOUR)
+  await s.run('keepwarm', 'off')
+  assert.equal(told('sh000006-0').warmUntil, 0)
+  assert.equal(writes('sh000006-0'), 3)
+  await s.render()
+  s.buttons.get('cache').onPress()
+  await s.render()
+  await s.buttons.get('kw-1').onPress()
+  assert.equal(told('sh000006-0').warmUntil, T + HOUR)
+  T += HOUR
+  await ticks[0]()
+  assert.equal(told('sh000006-0').warmUntil, 0)
+  assert.equal(writes('sh000006-0'), 5)
+})
+
+await check('shared: auto shows at once what a turn past the offer does here: the setting, and off while the offer is off', async () => {
+  const s = await boot('/w/sh7', 'sh000007-0', { configDeny: true })
+  const auto = async (args) => (await s.run('cache', args), told('sh000007-0').auto)
+  assert.equal(await auto('handoff auto on'), true)
+  assert.equal(await auto('handoff off'), false)
+  assert.equal(await auto('handoff 300k'), true)
+  assert.equal(await auto('autoclear on'), true)
+  assert.equal(await auto('handoff auto off'), false)
+  assert.equal(writes('sh000007-0'), 5)
+  store.delete('offerAt')
+  store.set('settings', { ...OFF })
+})
+
+await check('shared: a /clear empties the state and starts no session: told again at once, though nothing changed', () => alone(async () => {
+  const other = await asking('sh000009-0')
+  await other.open()
+  const ticks = []
+  const s = await boot('/w/sh8', 'sh000008-0', { ticks })
+  await ticks[0]()
+  const before = told('sh000008-0')
+  assert.deepEqual(before, { waiting: 1, warmUntil: 0, auto: false })
+  await s.clearChat('sh000010-0') // the fake host keeps the state by the chat's id: the new one has none
+  assert.deepEqual(told('sh000010-0'), before)
+  // A host that empties it only after that event: the next tick tells it
+  states.delete('sh000010-0:shared')
+  await ticks[0]()
+  assert.deepEqual(told('sh000010-0'), before)
+  // Keep warm was for the chat before
+  await s.step()
+  await s.run('keepwarm', '4')
+  await s.clearChat('sh000011-0')
+  assert.equal(told('sh000011-0').warmUntil, 0)
+}))
+
+await check('shared: a reload finds the figures as they stand and writes them again only when they are others now', () => alone(async () => {
+  await (await asking('sh000013-0')).open()
+  const ticks = []
+  const s = await boot('/w/sh12', 'sh000012-0', { ticks })
+  await s.step()
+  await s.run('keepwarm', '4')
+  await ticks[0]()
+  const before = told('sh000012-0')
+  assert.deepEqual([before.waiting, before.warmUntil > T, writes('sh000012-0')], [1, true, 3])
+  const next = []
+  await boot('/w/sh12', 'sh000012-0', { ticks: next })
+  await next[0]()
+  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 3])
+  // Changed in another chat: this one goes by it from the reload on
+  store.set('settings', { ...OFF, autoHandoff: true })
+  await boot('/w/sh12', 'sh000012-0')
+  store.set('settings', { ...OFF })
+  assert.deepEqual(told('sh000012-0'), { ...before, auto: true })
+}))
+
+await check('shared: a state that cannot be written breaks nothing, and the next tick tries again', async () => {
+  const ticks = []
+  const s = await boot('/w/sh14', 'sh000014-0', { ticks })
+  await s.step()
+  const { set } = s.state
+  s.state.set = async () => {
+    throw new Error('refused')
+  }
+  await s.run('keepwarm', '4')
+  assert.equal(store.get('hb:sh000014-0').keepWarm, true)
+  assert.match((await s.run('cache', 'handoff auto on')).text, /Auto handoff: on/)
+  assert.equal(store.get('settings').autoHandoff, true)
+  T += 30e3
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000014-0').updatedAt, T)
+  assert.deepEqual(told('sh000014-0'), { waiting: 0, warmUntil: 0, auto: false })
+  s.state.set = set
+  await ticks[0]()
+  assert.deepEqual([told('sh000014-0').warmUntil > T, told('sh000014-0').auto], [true, true])
+  store.set('settings', { ...OFF })
+})
+
 // ======================= the band, live git, pruning =======================
 
 await check('clear and continue sends the handoff and runs no skill used before the clear again', async () => {
   const s = await boot('/w/rev', 'rev00001-0')
   await s.run('caveman:caveman', 'ultra')
   // Nothing about the skill is kept for the fresh chat
-  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && !/:(due|loaded)$/.test(k)), [])
+  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && !/:(due|loaded|shared)$/.test(k)), [])
   await s.run('handoff')
   assert.ok(s.log.includes('run:clear'), s.log.join(' | '))
   assert.ok(!s.log.some((l) => l.startsWith('run:') && l !== 'run:clear'), s.log.join(' | '))

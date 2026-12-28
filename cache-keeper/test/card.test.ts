@@ -11,15 +11,17 @@ const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: f
 // engine's five cells wider
 const laidOut = (columns: number) => ({ ...BAND, props: { ...(BAND.props as object), bodyColumns: columns } as never, viewport: { columns: columns + 5, rows: 40 } })
 
-// What every session's start asks of the engine, answered
-function host(on: On) {
+// What every session's start asks of the engine, answered. hasState: $.state is the engine's own, not an empty one
+function host(on: On, hasState = false) {
   const clock = mock.clock(on, { now: Date.parse('2026-11-10T10:00:00Z') })
   mock.env(on, { HOME: '/home/t' })
   on('session.id', () => ({ value: 'abcdef01-0000' }) as never)
   on('session.cwd', () => ({ value: '/repo' }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
-  on('state.get', () => ({ value: { value: undefined } }) as never)
-  on('state.set', () => ({ value: undefined }) as never)
+  if (!hasState) {
+    on('state.get', () => ({ value: { value: undefined } }) as never)
+    on('state.set', () => ({ value: undefined }) as never)
+  }
   on('agent.list', () => ({ value: [] }) as never)
   on('session.start', async () => ({ cwd: '/repo' }) as never)
   return clock
@@ -682,4 +684,34 @@ for (const [name, tail] of [['cut off', ''], ['ending in NULs', ZEROS]]) test(`a
   const text = '{"settings":{"guard"' + tail
   const { disk } = await tornStart($, on, text)
   expect(disk.text).toBe(text)
+})
+
+test("the figures for other mods: written to the engine's own state only when they change, and none are told once the mod is turned off", async ($: Engine, on: On) => {
+  const clock = host(on, true)
+  mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
+  on('fs.exists', () => ({ value: false }) as never)
+  on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.end', () => ({ sessionId: 'abcdef01-0000' }) as never)
+  // What landed: the engine refuses a write before it is raised here
+  const landed: unknown[] = []
+  on('state.set', (_$, e: never, next: never) => {
+    const { key, value } = e as { key: string; value: unknown }
+    if (key === 'shared') landed.push(value)
+    return (next as (e: unknown) => never)(e)
+  })
+  const idle = { waiting: 0, warmUntil: 0, auto: false }
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
+  await clock.advance(30000)
+  await clock.advance(30000)
+  expect(landed).toEqual([idle])
+  await $.command.run({ command: 'keepwarm', args: '4' } as never)
+  await clock.advance(30000)
+  const warm = { ...idle, warmUntil: Date.parse('2026-11-10T14:01:00Z') }
+  expect(landed).toEqual([idle, warm])
+  // The state goes with a /clear by itself, and other ends take the process with them
+  await $.session.end({ reason: 'clear' } as never)
+  expect(landed).toEqual([idle, warm])
+  await $.session.end({ reason: 'unload' } as never)
+  expect(landed).toEqual([idle, warm, null])
 })
