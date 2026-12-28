@@ -70,7 +70,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
 // the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
-// isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
+// onDraw (called at each $.ui.invalidate), isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   T++ // no two modules load at the same moment
@@ -188,6 +188,7 @@ async function boot(cwd, id, opts = {}) {
     ui: {
       toast: (t) => void log.push('toast:' + t),
       invalidate: () => {
+        if (opts.onDraw) opts.onDraw()
         if (opts.isWorking !== undefined) queueMicrotask(() => fire('ui.render', { component: 'AbovePrompt', surface: 'terminal', props: { isWorking: opts.isWorking } }, (h) => h.filter && h.filter.component === 'AbovePrompt'))
       },
       // opts.ask answers the question about another chat's handoff (its text and options); the first option without it
@@ -3553,6 +3554,16 @@ await check('/resume to a chat with a handoff of its own: that one goes, not the
   await goOnIn(s)
   assert.deepEqual([s.asked, whoSent(s)], [[], ['chat B']])
   assert.ok(latestOf('/w/ruled', 'ruled001').at, 'chat A keeps its own')
+})
+
+await check('/resume draws the footer anew once it knows what the chat gone to has', async () => {
+  const s = await saveAs('/w/rulez', 'rulez001-0', 'chat A')
+  let footer
+  s.opts.onDraw = () => (footer = s.fire('ui.render', { component: 'SessionMode', props: { modes: [] } }, (h) => h.filter && h.filter.component === 'SessionMode', (e) => (e.props.modes || []).join()))
+  await s.clearChat('rulez002-0', 'resume')
+  assert.match(await footer, /^another chat's handoff waits/)
+  await s.clearChat('rulez001-0', 'resume')
+  assert.match(await footer, /^handoff ready/)
 })
 
 await check('/resume to a chat without one: the question first, and what is typed there discards nothing; back in the chat it is of, it goes without a question', async () => {

@@ -2674,7 +2674,10 @@ export function register(on, options) {
     }
     S.label = basename(S.cwd)
     // Its own one, if it has one, not the one of the chat before
-    if (isLeft) await loadLatestHandoff($)
+    if (isLeft) {
+      await loadLatestHandoff($)
+      $.ui.invalidate('ui.render')
+    }
     return next(e)
   })
 
