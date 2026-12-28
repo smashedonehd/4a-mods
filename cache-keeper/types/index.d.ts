@@ -6,7 +6,7 @@
 // handoff offer writes the handoff and clears the chat by itself. undefined or null: nobody tells.
 export type CacheKeeperHeld = { text: string; asUser?: true }[]
 export type CacheKeeperDue = { by: number; id: string; after: string; inTurn: boolean; at: number }
-export type CacheKeeperShared = { waiting: number; warmUntil: number; auto?: boolean }
+export type CacheKeeperShared = { waiting: number; warmUntil: number; auto: boolean }
 
 declare module 'claude-code' {
   interface PluginState {

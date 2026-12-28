@@ -48,6 +48,7 @@ const S = {
   turnId: '', // the main loop's running (or last) turn
   waitingSince: 0,
   waitingFor: '',
+  isAsked: false, // the host says that a prompt waits for the person (session.state)
   tool: '',
   lastTurnEnd: 0,
   keepWarm: false,
@@ -1569,8 +1570,8 @@ async function startAutoHandoff($) {
 async function setAutoSetting($, key, on) {
   settings[key] = !!on
   if (!countsDown(P.after)) cancelAutoClear()
-  await share($)
   await $.store.set('settings', settings)
+  await share($)
   await releaseIfFree($)
   $.ui.invalidate('ui.render')
 }
@@ -1661,7 +1662,6 @@ async function setOfferAt($, choice) {
   offerChoice = choice
   snoozeTo = 0
   $.ui.invalidate('ui.render')
-  await share($)
   let key = ''
   try {
     const row = (await $.config.list()).find((r) => (r.key.startsWith('cache-keeper.') || r.key.startsWith('cache-keeper@')) && r.key.endsWith('.handoffOfferAt'))
@@ -1681,6 +1681,7 @@ async function setOfferAt($, choice) {
     }
   }
   await $.store.set('offerAt', choice)
+  await share($) // after a config write the reloaded module does
   return true
 }
 
@@ -1861,8 +1862,8 @@ const keepWarmPress = ($, fn) => async () => {
   now = await $.clock.now()
   fn()
   cacheMenu = false
-  await share($)
   await heartbeat($, true)
+  await share($)
   $.ui.invalidate('ui.render')
 }
 
@@ -2365,7 +2366,8 @@ function cacheState(hb) {
 function myHeartbeat() {
   const coldUsd = S.coldRestarts.reduce((a, c) => a + c.usd, 0)
   let state = 'idle'
-  if (S.waitingSince && now - S.waitingSince > 5000) state = 'waiting'
+  // A permission counts while its prompt is open: auto mode settles an `ask` by itself, and one allowed runs on
+  if (S.waitingSince && now - S.waitingSince > 5000 && (S.isAsked || S.waitingFor === 'a question')) state = 'waiting'
   else if (S.working) state = 'working'
   return {
     id: S.id,
@@ -2480,22 +2482,19 @@ async function readFleet($) {
 
 // Three figures of this chat for other mods to draw; undefined or null: nobody tells. Written only when
 // they differ from what stands there, as a reader draws again at each write: a /clear empties it, a reload
-// leaves what the module before told. Never throws.
+// leaves what the module before told. Never throws and holds nothing up: the next tick tries again.
 const SHARED_REF = { plugin: 'cache-keeper', key: 'shared' }
-async function share($) {
-  try {
-    const { value: was } = await $.state.get(SHARED_REF)
-    const figures = {
-      // Other chats that wait for the person. A module that has not read the fleet yet keeps the last count
-      waiting: fleet.length ? fleet.filter((hb) => !hb.self && !hb.stale && hb.state === 'waiting').length : (was && was.waiting) || 0,
-      warmUntil: S.keepWarm ? S.keepWarmUntil : 0,
-      // What autoHandoffDue goes by, whatever the context's size: with the offer off, no turn's end starts one
-      auto: !!settings.autoHandoff && offerAt() > 0,
-    }
-    if (!was || Object.keys(figures).some((k) => figures[k] !== was[k])) await $.state.set(SHARED_REF, figures)
-  } catch {
-    // no state: the next tick tries again
+const share = ($) => soon($, writeShared($))
+async function writeShared($) {
+  if (!fleet.length) return // not read yet: readFleet comes here again
+  const { value: was } = await $.state.get(SHARED_REF)
+  const figures = {
+    waiting: fleet.filter((hb) => !hb.self && !hb.stale && hb.state === 'waiting').length,
+    warmUntil: S.keepWarm ? S.keepWarmUntil : 0,
+    // What autoHandoffDue goes by, whatever the context's size: with the offer off, no turn's end starts one
+    auto: !!settings.autoHandoff && offerAt() > 0,
   }
+  if (!was || Object.keys(figures).some((k) => figures[k] !== was[k])) await $.state.set(SHARED_REF, figures)
 }
 
 // Commands another session's board sent this one, through the shared store
@@ -2718,7 +2717,8 @@ export function register(on, options) {
     names.handoff = (await registerCommand($, 'handoff', 'Write a session handoff, then clear this chat and continue with it (/handoff keep: keep the chat, /handoff continue)', '[continue|keep]')) || names.handoff
     $.clock.every(HEARTBEAT_EVERY, () => tick($).catch(() => {}))
     restoreKeepWarm(was)
-    await share($)
+    // The first figures for other mods, off the start: it does not wait for the other chats' heartbeats
+    $.clock.after(0, () => void readFleet($).catch(() => {}))
     await heartbeat($, true)
     // Old handoffs go once the session is up, off its start
     $.clock.after(15000, () => void pruneHandoffs($))
@@ -2781,9 +2781,9 @@ export function register(on, options) {
   })
 
   on('session.end', async ($, e, next) => {
-    // Turned off: nobody tells any more. The engine takes no undefined
-    if (e.reason === 'unload') await $.state.set(SHARED_REF, null).catch(() => {})
     if (S.id) await $.store.delete('hb:' + S.id)
+    // Turned off: nobody tells any more. The engine takes no undefined. Last: a slow hook on it uses up the end's short time
+    if (e.reason === 'unload') await $.state.set(SHARED_REF, null).catch(() => {})
     return next(e)
   })
 
@@ -3000,6 +3000,11 @@ export function register(on, options) {
     return d
   })
 
+  on('session.state', ($, e, next) => {
+    S.isAsked = e.status === 'waiting'
+    return next(e)
+  })
+
   on('tool.call', async ($, e, next) => {
     if (!e.agentId) S.tool = e.tool
     if (!e.agentId && e.tool === 'Skill') {
@@ -3099,8 +3104,8 @@ export function register(on, options) {
       const hours = Number(arg) > 0 ? Math.min(24, Number(arg)) : settings.keepWarmHours
       startKeepWarm($, hours)
     }
-    await share($)
     await heartbeat($, true)
+    await share($)
     $.ui.invalidate('ui.render')
     return {}
   })

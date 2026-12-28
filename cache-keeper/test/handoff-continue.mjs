@@ -71,6 +71,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
 // the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
 // onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
+// isEmptied (a /resume and a /branch have emptied $.state as SessionStart is raised, as seen live; else it is the old chat's there),
 // isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
@@ -96,6 +97,7 @@ async function boot(cwd, id, opts = {}) {
   const inQueue = async () => {
     while (resume) await resume
   }
+  let stateOf = '' // the chat whose $.state this is, when it is not the one $.session.id() gives
   const buttons = new Map()
   const selects = new Map()
   const forkFn = opts.fork || (async () => ({ isAnswered: true, text: GOOD, usage: {} }))
@@ -148,9 +150,9 @@ async function boot(cwd, id, opts = {}) {
     },
     model: { fork: async (r) => (prompts.push(r.prompt), forkFn(r.prompt)), ...(opts.complete ? { complete: async (r) => (completes.push(r), opts.complete(r)) } : {}) },
     state: {
-      get: async (ref) => states.get(`${id}:${ref.key}`) || { value: undefined, version: 0 },
+      get: async (ref) => states.get(`${stateOf || id}:${ref.key}`) || { value: undefined, version: 0 },
       set: async (ref, v, o) => {
-        const k = `${id}:${ref.key}`
+        const k = `${stateOf || id}:${ref.key}`
         const cur = states.get(k) || { version: 0 }
         if (o && o.ifVersion !== undefined && o.ifVersion !== cur.version) return { isSet: false, version: cur.version }
         states.set(k, { value: v, version: cur.version + 1 })
@@ -265,6 +267,7 @@ async function boot(cwd, id, opts = {}) {
   // The person types /clear (or /resume, /branch): the event names the new session. $.session.id() gives it
   // at once after /clear alone; after the others it is still the old one while the hooks run (seen live)
   const clearChat = async (newId, source = 'clear') => {
+    if (opts.isEmptied) stateOf = newId
     if (source === 'clear') id = newId
     await fire('classic.SessionStart', { source, session_id: newId })
     id = newId
@@ -6395,6 +6398,8 @@ const alone = async (fn) => {
   for (const [k] of [...store]) if (k.startsWith('hb:')) store.delete(k)
   for (const [k, v] of was) store.set(k, v)
 }
+// Fails when p takes a second
+const inTime = async (what, p) => assert.notEqual(await Promise.race([p, new Promise((r) => setTimeout(r, 1000, 'late'))]), 'late', what)
 // A chat with a question open: open() asks it, answer() ends it, each told by its next heartbeat
 const asking = async (id) => {
   const ticks = []
@@ -6417,11 +6422,11 @@ const asking = async (id) => {
 
 await check('shared: the other chats that wait are counted, not this one and none gone silent, and written only when that changes', () => alone(async () => {
   const [b, c] = [await asking('sh000002-0'), await asking('sh000003-0')]
+  await b.open()
   const ticks = []
   const s = await boot('/w/sh1', 'sh000001-0', { ticks })
-  assert.deepEqual(told('sh000001-0'), { waiting: 0, warmUntil: 0, auto: false })
+  assert.deepEqual(told('sh000001-0'), { waiting: 1, warmUntil: 0, auto: false }, 'the first count is the real one')
   assert.equal(writes('sh000001-0'), 1)
-  await b.open()
   await c.open()
   await ticks[0]()
   assert.deepEqual(told('sh000001-0'), { waiting: 2, warmUntil: 0, auto: false })
@@ -6443,6 +6448,60 @@ await check('shared: the other chats that wait are counted, not this one and non
   await ticks[0]()
   assert.equal(told('sh000001-0').waiting, 0)
   assert.equal(writes('sh000001-0'), 4)
+}))
+
+// One Bash call as a terminal raised it, `s` seconds into the turn: in auto mode nobody is asked; in the default mode
+// the prompt opens, the person says yes, and the command goes on
+const IN_AUTO = [
+  { s: 0, what: 'session.state', status: 'busy' },
+  { s: 4, what: 'tool.call begins', tool: 'Bash' },
+  { s: 4.6, what: 'tool.check', tool: 'Bash', decision: 'ask' },
+  { s: 24.9, what: 'tool.call ends', tool: 'Bash' },
+  { s: 26.4, what: 'session.state', status: 'idle' },
+]
+const IN_DEFAULT = [
+  { s: 0, what: 'session.state', status: 'busy' },
+  { s: 3.9, what: 'tool.call begins', tool: 'Bash' },
+  { s: 4.3, what: 'tool.check', tool: 'Bash', decision: 'ask' },
+  { s: 4.4, what: 'session.state', status: 'waiting', waitingFor: 'permission prompt' },
+  { s: 19.7, what: 'session.state', status: 'busy' },
+  { s: 40.2, what: 'tool.call ends', tool: 'Bash' },
+  { s: 41.8, what: 'session.state', status: 'idle' },
+]
+for (const [mode, record, looks] of [
+  ['auto mode', IN_AUTO, { 2: 0, 12: 0, 22: 0, 30: 0 }],
+  ['the default mode', IN_DEFAULT, { 2: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
+]) await check(`a chat waits for a permission only while its prompt is open, on the board, in the toast and in shared (${mode})`, () => alone(async () => {
+  const [theirs, mine] = [[], []]
+  const b = await boot('/w/perm', 'sh000015-0', { ticks: theirs, working: true })
+  const s = await boot('/w/perm2', 'sh000016-0', { ticks: mine })
+  const start = T
+  let done
+  let toasts = 0
+  for (const { s: at, what, decision, ...e } of [...record, ...Object.keys(looks).map((k) => ({ s: Number(k) }))].sort((x, y) => x.s - y.s)) {
+    T = start + at * 1000
+    if (what === 'tool.call begins') b.fire('tool.call', e, () => true, () => new Promise((r) => (done = r)))
+    else if (what === 'tool.call ends') done({ result: {} })
+    else if (what) await b.fire(what, e, () => true, decision ? { decision } : {})
+    else {
+      await theirs[0]()
+      await mine[0]()
+      await settle()
+      const isWaiting = looks[at]
+      if (isWaiting) toasts++
+      assert.equal(told('sh000016-0').waiting, isWaiting, `after ${at} s`)
+      const board = texts(await s.fire('ui.render', { component: 'Pane', requestId: 'cache-board', props: {} }, (h) => h.filter && h.filter.component === 'Pane'))
+      assert.equal(/⏳ waiting/.test(board) && /needs you: permission for Bash/.test(board), !!isWaiting, `${at} s: ${board}`)
+      assert.equal(s.log.filter((l) => l.includes('is waiting on you: permission for Bash')).length, toasts, `after ${at} s`)
+    }
+    await settle()
+  }
+}))
+
+await check('shared: a start does not wait for the heartbeats of the other chats', () => alone(async () => {
+  store.set('hb:sh000017-0', new Promise(() => {}))
+  await inTime('the start', boot('/w/sh18', 'sh000018-0'))
+  assert.equal(store.get('hb:sh000018-0').state, 'idle')
 }))
 
 await check('shared: a drawing writes nothing, the next tick does', () => alone(async () => {
@@ -6495,7 +6554,7 @@ await check('shared: a /clear empties the state and starts no session: told agai
   const other = await asking('sh000009-0')
   await other.open()
   const ticks = []
-  const s = await boot('/w/sh8', 'sh000008-0', { ticks })
+  const s = await boot('/w/sh8', 'sh000008-0', { ticks, isEmptied: true })
   await ticks[0]()
   const before = told('sh000008-0')
   assert.deepEqual(before, { waiting: 1, warmUntil: 0, auto: false })
@@ -6505,11 +6564,13 @@ await check('shared: a /clear empties the state and starts no session: told agai
   states.delete('sh000010-0:shared')
   await ticks[0]()
   assert.deepEqual(told('sh000010-0'), before)
-  // Keep warm was for the chat before
-  await s.step()
-  await s.run('keepwarm', '4')
-  await s.clearChat('sh000011-0')
-  assert.equal(told('sh000011-0').warmUntil, 0)
+  // /resume and /branch too. Keep warm was for the chat before
+  for (const [i, source] of ['clear', 'resume', 'fork'].entries()) {
+    await s.step()
+    await s.run('keepwarm', '4')
+    await s.clearChat(`sh00001${i + 1}-1`, source)
+    assert.deepEqual(told(`sh00001${i + 1}-1`), before, source)
+  }
 }))
 
 await check('shared: a reload finds the figures as they stand and writes them again only when they are others now', () => alone(async () => {
@@ -6520,11 +6581,15 @@ await check('shared: a reload finds the figures as they stand and writes them ag
   await s.run('keepwarm', '4')
   await ticks[0]()
   const before = told('sh000012-0')
-  assert.deepEqual([before.waiting, before.warmUntil > T, writes('sh000012-0')], [1, true, 3])
+  assert.deepEqual([before.waiting, before.warmUntil > T, writes('sh000012-0')], [1, true, 2])
   const next = []
+  // What an older version may have left is not handed on
+  states.set('sh000012-0:shared', { value: { ...before, waiting: '3' }, version: 1 })
+  await boot('/w/sh12', 'sh000012-0', { ticks: next })
+  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 2])
   await boot('/w/sh12', 'sh000012-0', { ticks: next })
   await next[0]()
-  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 3])
+  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 2])
   // Changed in another chat: this one goes by it from the reload on
   store.set('settings', { ...OFF, autoHandoff: true })
   await boot('/w/sh12', 'sh000012-0')
@@ -6551,6 +6616,27 @@ await check('shared: a state that cannot be written breaks nothing, and the next
   s.state.set = set
   await ticks[0]()
   assert.deepEqual([told('sh000014-0').warmUntil > T, told('sh000014-0').auto], [true, true])
+  store.set('settings', { ...OFF })
+})
+
+await check('shared: a state that never answers holds nothing up, and a setting is stored before it is told', async () => {
+  const ticks = []
+  const s = await boot('/w/sh19', 'sh000019-0', { ticks, idAfterClear: 'sh000020-0', configDeny: true })
+  await s.step()
+  const { get } = s.state
+  const hangs = []
+  s.state.get = (ref) => (ref.key === 'shared' ? (hangs.push([store.get('settings').autoHandoff, store.get('offerAt'), store.get('hb:sh000019-0')?.keepWarm]), new Promise(() => {})) : get(ref))
+  await inTime('/cache handoff auto', s.run('cache', 'handoff auto on'))
+  await inTime('/cache handoff', s.run('cache', 'handoff 400k'))
+  await inTime('/keepwarm', s.run('keepwarm', '4'))
+  assert.deepEqual(hangs, [[true, undefined, false], [true, '400k', false], [true, '400k', true]])
+  s.log.length = 0
+  await inTime('a tick', ticks[0]())
+  await inTime('/handoff', s.run('handoff'))
+  await settle()
+  assert.equal(s.sent.length, 1, 'cleared and sent')
+  assert.equal(hangs.length, 5, 'the tick and the /clear')
+  store.delete('offerAt')
   store.set('settings', { ...OFF })
 })
 

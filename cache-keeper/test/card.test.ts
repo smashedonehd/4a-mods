@@ -688,7 +688,12 @@ for (const [name, tail] of [['cut off', ''], ['ending in NULs', ZEROS]]) test(`a
 
 test("the figures for other mods: written to the engine's own state only when they change, and none are told once the mod is turned off", async ($: Engine, on: On) => {
   const clock = host(on, true)
-  mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
+  const kept = new Map<string, unknown>([['settings', { autoClear: false, autoHandoff: false, autoV: 1 }]])
+  const ended: string[] = []
+  on('store.get', (_$, e: never) => ({ value: kept.get((e as { key: string }).key) }) as never)
+  on('store.set', (_$, e: never) => (kept.set((e as { key: string }).key, (e as { value: unknown }).value), { value: undefined }) as never)
+  on('store.keys', () => ({ value: [...kept.keys()] }) as never)
+  on('store.delete', (_$, e: never) => (ended.push((e as { key: string }).key), { value: undefined }) as never)
   on('fs.exists', () => ({ value: false }) as never)
   on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -698,6 +703,7 @@ test("the figures for other mods: written to the engine's own state only when th
   on('state.set', (_$, e: never, next: never) => {
     const { key, value } = e as { key: string; value: unknown }
     if (key === 'shared') landed.push(value)
+    if (value === null) ended.push('null')
     return (next as (e: unknown) => never)(e)
   })
   const idle = { waiting: 0, warmUntil: 0, auto: false }
@@ -712,6 +718,9 @@ test("the figures for other mods: written to the engine's own state only when th
   // The state goes with a /clear by itself, and other ends take the process with them
   await $.session.end({ reason: 'clear' } as never)
   expect(landed).toEqual([idle, warm])
+  ended.length = 0
   await $.session.end({ reason: 'unload' } as never)
   expect(landed).toEqual([idle, warm, null])
+  // The heartbeat first: a slow hook on the state would cost it, as the end has a short time
+  expect(ended).toEqual(['hb:abcdef01-0000', 'null'])
 })
