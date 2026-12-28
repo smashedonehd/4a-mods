@@ -1,12 +1,17 @@
+import { atom, read, update } from 'claude-code'
 import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
+import type { Tests } from '../types'
 
 import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, projectOf, redLine, redText, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
+/** The checkout a folder is in; `prefix` is the folder from its top, with a slash behind it. */
+type Place = Watched & { head: string; prefix: string }
 /** What `$.store` keeps of one branch. */
 type Held = {
   checks: Check[]
@@ -44,8 +49,8 @@ const QUESTION = /\?[\s"'*_`)\]”“»]*$/
 
 // The branches this session worked on, by keyOf
 const watched = new Map<string, Watched>()
-// Folders of edited files already looked at, and the branch each led to; emptied when git may have switched one
-const folders = new Map<string, string | undefined>()
+// Folders of edited files already looked at, and the checkout and the branch each led to; emptied when git may have switched one
+const folders = new Map<string, { place?: Place; key?: string }>()
 // The branch each subagent worked on last, and the subagents that are checks themselves
 const worked = new Map<string, string>()
 const checkers = new Map<string, Checker>()
@@ -80,14 +85,15 @@ const run = async ($: EngineInterface, argv: string[], cwd?: string, stdin?: str
 }
 const git = ($: EngineInterface, cwd: string, args: string[], stdin?: string, timeoutMs?: number) => run($, ['git', '--no-optional-locks', ...args], cwd, stdin, timeoutMs)
 
+const isWindows = (folder: string) => /^[A-Za-z]:/.test(folder)
+
 /** The checkout a folder is in; undefined outside a repository and on a detached head. */
-const placeOf = async ($: EngineInterface, cwd: string, dirs: Dirs = []): Promise<(Watched & { head: string }) | undefined> => {
-  const isWindows = /^[A-Za-z]:/.test(cwd)
-  const into = dirs.flatMap(d => ['-C', isWindows ? d.replace(/^\/([a-z])(?:\/|$)/i, '$1:/') : d])
-  const out = await git($, cwd, [...into, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).catch(() => '')
-  const [head, branch, top, repo] = out.trim().split(/\r?\n/)
+const placeOf = async ($: EngineInterface, cwd: string, dirs: Dirs = []): Promise<Place | undefined> => {
+  const into = dirs.flatMap(d => ['-C', isWindows(cwd) ? d.replace(/^\/([a-z])(?:\/|$)/i, '$1:/') : d])
+  const out = await git($, cwd, [...into, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--show-prefix']).catch(() => '')
+  const [head, branch, top, repo, prefix = ''] = out.trim().split(/\r?\n/)
   if (!head || !branch || !top || !repo || branch === 'HEAD') return undefined
-  return { head, branch, top, repo: repo.replace(/^[a-z]:/, d => d.toUpperCase()) }
+  return { head, branch, top, prefix, repo: repo.replace(/^[a-z]:/, d => d.toUpperCase()) }
 }
 
 /** Whether the two have a commit in common. A git that fails or is too slow does not say, and must not be read as a no. */
@@ -136,6 +142,14 @@ const keep = async ($: EngineInterface, key: string, change: (held: Held) => voi
   $.ui.log(`next-step: lost a record of ${key.slice(key.indexOf('\n') + 1)}, others kept writing it`, { to: 'debug' })
   return false
 }
+
+const TESTS = 'tests '
+/** The command of a repository, in one store with the branches (keyOf) */
+const testsKey = (repo: string) => TESTS + repo
+/** Taken while a chat runs tests, for all chats of this computer; nobody else's key, as a repository goes by its whole path */
+const LOCK = `${TESTS}running`
+/** The keys of the branches that have a record. */
+const branchKeys = async ($: EngineInterface) => (await $.store.keys()).filter(k => !k.startsWith(TESTS))
 
 const DIFF = ['-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
 const NUMSTAT = [...DIFF, '--numstat', '-z']
@@ -355,7 +369,7 @@ const reposNear = (place?: Branch) => [...(place ? [place.repo] : []), ...[...wa
 
 /** Every branch the mod knows: of the repository at hand, of the watched ones and of those with a record. */
 const localsNear = async ($: EngineInterface, here?: Branch): Promise<Local[]> => {
-  const stored = (await $.store.keys()).map(k => k.slice(0, k.indexOf('\n')))
+  const stored = (await branchKeys($)).map(k => k.slice(0, k.indexOf('\n')))
   const repos = new Set([...reposNear(here), ...stored])
   return (await Promise.all([...repos].map(r => localsOf($, r).catch(() => [])))).flat()
 }
@@ -468,7 +482,7 @@ const mergingOf = async ($: EngineInterface, merge: Merge, cwd: string): Promise
   const pr = await viewPr($, merge.target, merge.repo, place?.top)
   const branch = pr.headRefName
   // The records of every chat: the one that merges may never have worked there. Only those of this branch, as there are many
-  const stored = new Set((await $.store.keys()).filter(k => k.endsWith(`\n${branch}`)).map(k => k.slice(0, k.indexOf('\n'))))
+  const stored = new Set((await branchKeys($)).filter(k => k.endsWith(`\n${branch}`)).map(k => k.slice(0, k.indexOf('\n'))))
   for (const repo of new Set([...reposNear(place).filter(r => stored.has(r)), ...stored])) {
     const owner = { repo, branch }
     // The commit tells two repositories with a branch of the same name apart
@@ -503,7 +517,7 @@ const isPerson = async ($: EngineInterface, origin: CommandRunInput['origin'] | 
 /** `/next-step skip [branch]`: lets the branch be merged as it is, at the commit it is at. The engine puts the mod's name before the answer. */
 const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 'args' | 'origin'>): Promise<string> => {
   const [isSkip, name] = /^\s*skip(?:\s+(\S+))?\s*$/.exec(args) ?? []
-  if (!isSkip) return '`/next-step skip [branch]` lets a branch be merged although a check is missing.'
+  if (!isSkip) return '`/next-step skip [branch]` lets a branch be merged although a check is missing. `/next-step tests <command>` has the tests of this repository run when Claude is about to stop; `tests` alone shows the command, `tests off` ends it.'
   if (!(await isPerson($, origin))) return `Nothing was let through. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
   let one = lastDenied.get(await $.session.id())
   // Committed on since: what is let through is what there is now
@@ -511,7 +525,7 @@ const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 
   if (one && now && now !== one.local) one = { owner: one.owner, head: now }
   if (!one || (name && one.owner.branch !== name)) {
     const here = await placeOf($, await $.session.cwd())
-    const known = new Set(await $.store.keys())
+    const known = new Set(await branchKeys($))
     const all = (await localsNear($, here)).filter(l => !l.isBase && !l.isRemote && l.branch === (name ?? here?.branch) && known.has(keyOf(l)))
     const atHand = all.filter(l => l.repo === here?.repo)
     const [owner, another] = atHand.length || !name ? atHand : all
@@ -539,6 +553,150 @@ const blindNote = async ($: EngineInterface, { repo, branch }: Branch): Promise<
   const refs = await refsOf($, repo)
   if ((await baseOf($, repo, refs, `refs/heads/${branch}`, branch)) || !refs.some(r => r.name.startsWith(REMOTE)) || !(await isNews($, `blind ${repo}`))) return undefined
   return `next-step: ${branch}: this checkout cannot be compared: it has no origin/dev, no default branch of origin (origin/HEAD) and no upstream that shares history with the branch. No check is asked for here and no merge is held back: decide yourself which checks the change needs.`
+}
+
+const testsRun = atom({ plugin: 'next-step', key: 'tests' } as const, { changed: {}, reds: 0 } as Tests, { shape: 'tests-1' })
+
+/** Notes what has to be tested before the turn ends, whether the repository has a command or not: the person may set one later. */
+const changed = async ($: EngineInterface, { repo, top }: Pick<Place, 'repo' | 'top'>, paths: readonly string[]): Promise<void> => {
+  const code = paths.filter(p => isCode(p, new Set()))
+  if (code.length) await update($, testsRun, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])] } } }))
+}
+
+/** The files of the commits that a command made, which began at `began`: a script may have written them. */
+const committed = async ($: EngineInterface, place: Place, began = 0): Promise<void> => {
+  if (!(await $.store.get(testsKey(place.repo)))) return
+  const names = await git($, place.top, ['log', `--since=@${Math.floor(began / 1000)}`, '--format=', '--name-only', '--no-renames', '-z', place.head, '--'])
+  await changed($, place, names.split('\0').filter(Boolean))
+}
+
+/** What a checkout is like: its commit, and what is not committed in it. */
+const lookOf = async ($: EngineInterface, top: string): Promise<string> => {
+  const [status, diff] = await Promise.all([git($, top, ['status', '--porcelain=v2', '--branch']), git($, top, ['diff', ...DIFF, 'HEAD', '--'])])
+  return (await git($, top, ['hash-object', '--stdin'], status + diff)).trim()
+}
+
+const LOCK_TRIES = 4
+/** The waits come out of the 10 seconds that a hook has for itself, the runs do not */
+const LOCK_WAIT_MS = 1000
+
+/** Keeps every other chat of this computer from running tests; the version to give back, undefined when another one has them. One whose chat died runs out. */
+const lock = async ($: EngineInterface): Promise<number | undefined> => {
+  for (let n = 0; n < LOCK_TRIES; n++) {
+    if (n) await $.clock.sleep(LOCK_WAIT_MS)
+    const { value, version } = await $.store.get(LOCK, { isVersioned: true })
+    const now = await $.clock.now()
+    if (((value as { until: number } | undefined)?.until ?? 0) > now) continue
+    const taken = await $.store.set(LOCK, { until: now + LIMIT_MS + RUN_MS }, { ifVersion: version })
+    if (taken.isSet) return taken.version
+  }
+  return undefined
+}
+
+type TestRun = { top: string; command: string; files: readonly string[] }
+
+/** The runs that a checkout needs: one, or with `{dir}` one for each project folder with a changed file. A file in none starts no run. */
+const runsIn = async ($: EngineInterface, top: string, files: readonly string[], command: string): Promise<TestRun[]> => {
+  if (!isByFolder(command)) return [{ top, command, files }]
+  const known = new Map<string, Promise<boolean>>()
+  const exists = (path: string) => {
+    const found = known.get(path) ?? $.fs.exists(`${top}/${path}`)
+    known.set(path, found)
+    return found
+  }
+  const byDir = new Map<string, string[]>()
+  for (const file of files) {
+    const dir = await projectOf(file, exists)
+    if (dir) byDir.set(dir, [...(byDir.get(dir) ?? []), file])
+  }
+  return [...byDir].map(([dir, of]) => ({ top, command: commandFor(command, dir, isWindows(top)), files: of }))
+}
+
+/**
+ * Runs the project's tests over the code that changed since they were green. Undefined when that says nothing, else what
+ * holds the stop: no text when they are red once too often for that.
+ */
+const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text?: string } | undefined> => {
+  const before = await read($, testsRun)
+  const runs: TestRun[] = []
+  /** The files that wait no longer, by checkout; nothing runs for those in no project folder */
+  const done = new Map<string, Set<string>>()
+  for (const [top, { repo, files, seen }] of Object.entries(before.changed)) {
+    const command = (await $.store.get(testsKey(repo))) as string | undefined
+    if (!command) continue
+    // After a run that was not green there is nothing new to say of the same files
+    if (seen && seen === (await attempt($, () => lookOf($, top)))) continue
+    // A worktree may be gone by now
+    const found = (await placeOf($, top)) ? await runsIn($, top, files, command) : []
+    runs.push(...found)
+    done.set(top, new Set(files.filter(f => !found.some(r => r.files.includes(f)))))
+  }
+  const version = runs.length ? await lock($) : undefined
+  if (runs.length && version === undefined) return undefined
+  const reds: Red[] = []
+  let greens = 0
+  try {
+    const end = (await $.clock.now()) + LIMIT_MS
+    for (const { top, command, files } of runs) {
+      const left = end - (await $.clock.now())
+      if (left <= 0) break
+      $.ui.status(`running ${command}`)
+      const { argv, env } = shellFor(command, isWindows(top))
+      const r = await $.process.run(argv, { cwd: top, env, timeoutMs: left }).catch((err: unknown) => String(err))
+      // The person pressed Escape: as if nothing had run
+      if (signal.aborted) return undefined
+      const what = `\`${command}\` in ${top}`
+      if (typeof r === 'string') await sayOnce($, `${what} ${(await $.clock.now()) >= end ? `was stopped, as the tests of one turn get ${LIMIT_MS / 60_000} minutes` : 'could not be started'}`)
+      else if (r.exitCode === 0) {
+        greens++
+        for (const f of files) done.get(top)?.add(f)
+      } else if (isBroken(r.exitCode, `${r.stdout}\n${r.stderr}`)) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${lastLine(r)}`)
+      else reds.push({ command, top, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr })
+    }
+  } finally {
+    if (version !== undefined) {
+      $.ui.status(undefined)
+      await $.store.delete(LOCK, { ifVersion: version })
+    }
+  }
+  const looks = new Map<string, string | undefined>()
+  for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await attempt($, () => lookOf($, top)))
+  const failure = reds.length ? failureKey(reds) : undefined
+  const { reds: count } = await update($, testsRun, t => ({
+    changed: Object.fromEntries(
+      Object.entries(t.changed).flatMap(([top, c]) => {
+        const files = c.files.filter(f => !done.get(top)?.has(f))
+        return files.length ? [[top, done.has(top) ? { repo: c.repo, files, seen: looks.get(top) } : c]] : []
+      }),
+    ),
+    reds: reds.length ? t.reds + 1 : greens && greens === runs.length ? 0 : t.reds,
+    failure: failure ?? t.failure,
+  }))
+  if (!reds.length) return undefined
+  if (count <= HOLDS) return { text: redText(reds, failure === before.failure, count === HOLDS) }
+  $.ui.log(`next-step: the tests are still red, and the turn ends all the same: ${reds.map(redLine).join('; ')}`)
+  return {}
+}
+
+/** Tells the person why there is no result, once in a conversation: it holds nothing up. */
+const sayOnce = async ($: EngineInterface, text: string, detail = ''): Promise<void> => {
+  if (await isNews($, `tests ${text}`)) $.ui.log(`next-step: ${text}${detail}. That counts as no result, and holds nothing up.`)
+}
+
+/** `/next-step tests [<command> | off]`: what runs in this repository, in every worktree of it. */
+const setTests = async ($: EngineInterface, command: string | undefined, origin: CommandRunInput['origin'] | undefined): Promise<string> => {
+  const place = await placeOf($, await $.session.cwd())
+  if (!place) return 'No branch of a git repository is checked out in the folder of this chat.'
+  const key = testsKey(place.repo)
+  const says = (set: string) => `When Claude is about to stop after a change of code, \`${set}\` runs ${isByFolder(set) ? 'for each project folder with a change, from' : 'in'} the root of the checkout.`
+  if (!command) {
+    const set = (await $.store.get(key)) as string | undefined
+    return set ? says(set) : 'No tests are set for this repository. `/next-step tests <command>` sets them.'
+  }
+  if (!(await isPerson($, origin))) return `Nothing was changed. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
+  if (command === 'off') await $.store.delete(key)
+  else await $.store.set(key, command)
+  return command === 'off' ? 'No tests run in this repository any more when Claude is about to stop.' : says(command)
 }
 
 type StopNote = { text: string; isPressing: boolean }
@@ -573,10 +731,10 @@ export const register: Register = on => {
   })
 
   on('session.start', async ($, e, next) => {
-    await attempt($, () => $.command.register({ name: 'next-step', description: 'Let a branch be merged although a check is missing: skip [branch]', argumentHint: 'skip [branch]' }))
+    await attempt($, () => $.command.register({ name: 'next-step', description: 'Let a branch be merged although a check is missing: skip [branch]. Run the tests at the end of a turn: tests <command>', argumentHint: 'skip [branch] | tests [<command> | off]' }))
     await attempt($, async () => {
       const oldest = (await $.clock.now()) - KEEP_MS
-      for (const key of await $.store.keys()) {
+      for (const key of await branchKeys($)) {
         const held = (await $.store.get(key)) as Held | undefined
         if (held && held.at < oldest) await $.store.delete(key)
       }
@@ -593,6 +751,8 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    // Only a new prompt of the person gives red tests their say again
+    if (/^(?:composer|bridge)$/.test(e.origin.kind)) await attempt($, () => update($, testsRun, t => ({ ...t, reds: 0 })))
     // A helper's report comes as a prompt too: it asks for nothing, and the look at what the branch was then goes on
     if (own && e.origin.kind !== 'task-notification') {
       own.asked += `\n${e.text}`
@@ -619,9 +779,10 @@ export const register: Register = on => {
         // A note or a log that git ignores is no work on the branch; other files beside it may be
         if (await git($, folder, ['check-ignore', '--quiet', '--', path]).then(() => true, () => false)) return
         const place = await placeOf($, folder)
-        folders.set(folder, place && (await watch($, place)))
+        folders.set(folder, { place, key: place && (await watch($, place)) })
       }
-      const key = folders.get(folder)
+      const { place, key } = folders.get(folder) ?? {}
+      if (place) await changed($, place, [place.prefix + path.slice(folder.length + 1)])
       if (key && e.agentId) worked.set(e.agentId, key)
     })
     return r
@@ -630,7 +791,10 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Skill' }, ($, e, next) =>
     bySkill($, e.skill, e.args ?? '', e.agentId, () => next(e), r => r.deny === undefined && !r.isError),
   )
-  on('command.run', { command: 'next-step' }, async ($, e) => ({ text: (await attempt($, () => skip($, e))) ?? 'That failed, and nothing was let through.' }))
+  on('command.run', { command: 'next-step' }, async ($, e) => {
+    const tests = testsArgs(e.args)
+    return { text: (await attempt($, () => (tests ? setTests($, tests.command, e.origin) : skip($, e)))) ?? `That failed, and nothing was ${tests ? 'changed' : 'let through'}.` }
+  })
   on('command.run', ($, e, next) => bySkill($, e.command, e.args, undefined, () => next(e), () => true))
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
@@ -667,6 +831,7 @@ export const register: Register = on => {
         // The head tells whether the commit worked: a wrapper may have shortened the output
         const after = await placeOf($, cwd, dirs)
         if (!after || after.head === before[i]?.head) continue
+        await attempt($, () => committed($, after, began))
         const key = await watch($, after, began)
         if (!key) {
           const note = own || e.agentId ? undefined : await blindNote($, after)
@@ -745,11 +910,12 @@ export const register: Register = on => {
     }
     if (e.permission_mode === 'plan') return r
     if (QUESTION.test(e.last_assistant_message ?? '')) return r
-    const notes = await attempt($, async () => {
-      // Nobody attends a worker started with `claude -p`. Not told by `surfaces()`, empty in the desktop app too, nor by `$.env`, which a worker inherits from the app
-      if (!watched.size || (await $.process.hookEnv()).CLAUDE_CODE_SESSION_ATTENDED !== '1') return []
-      return Promise.all([...watched.values()].map(w => attempt($, () => stopNote($, w, e.stop_hook_active))))
-    })
+    // Nobody attends a worker started with `claude -p`. Not told by `surfaces()`, empty in the desktop app too, nor by `$.env`, which a worker inherits from the app
+    if ((await attempt($, () => $.process.hookEnv()))?.CLAUDE_CODE_SESSION_ATTENDED !== '1') return r
+    const red = await attempt($, () => testNote($, next.signal))
+    // While the tests are red the next check can wait
+    if (red) return red.text ? { ...r, block: red.text } : r
+    const notes = await attempt($, () => Promise.all([...watched.values()].map(w => attempt($, () => stopNote($, w, e.stop_hook_active)))))
     const told = notes?.filter(t => t !== undefined) ?? []
     if (!told.length) return r
     return {

@@ -44,7 +44,19 @@ type Repo = {
   patch?: string | null
   /** Older commits, as far as they differ */
   commits?: Record<string, Partial<Repo>>
+  /** Files in the commits made since the command began */
+  wrote?: string[]
+  /** What is not committed */
+  loose?: string
 }
+type Ran = { exitCode: number; stdout: string; stderr: string }
+const GREEN: Ran = { exitCode: 0, stdout: '1 pass\n', stderr: '' }
+/** What `claude plugin test` really wrote, with other names in it */
+const red = (name = 'adds two numbers', ms = '1.11'): Ran => ({
+  exitCode: 1,
+  stdout: `Testing the mod in /w/x\n\nhooks/a.test.ts:\n(fail) ${name} [${ms}ms]\n  AssertionError: expect(received).toBe()\n  \n  Expected: 3\n  Received: 2\n(pass) fine [0.21ms]\n\n 1 pass\n 1 fail\nRan 2 tests across 1 file. [0.14s]\n`,
+  stderr: '',
+})
 const DAY = 24 * 3_600_000
 const T0 = Date.parse('2026-12-20T10:00:00Z')
 const repo = (over: Partial<Repo> = {}): Repo => ({ branch: 'feat/x', head: 'c1', subject: 'feat: x', diff: [['src/a.ts', 100]], since: {}, base: 'origin/dev', ahead: 1, ...over })
@@ -89,6 +101,14 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     /** Set in a session that Claude started */
     isChild: false,
     commands: [] as string[],
+    /** What the project's own tests answer, by their command */
+    suite: (() => GREEN) as (command: string) => Ran | Error | Promise<Ran>,
+    /** Where they ran, and the command */
+    suites: [] as string[],
+    /** Files that are there */
+    files: new Set<string>(),
+    /** What stands under the prompt */
+    status: [] as (string | undefined)[],
   }
   mock.store(on, stored)
   const slashes = (p: string) => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
@@ -102,6 +122,14 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (w.isBroken || fault instanceof Error) throw new Error('spawn failed')
     if (fault) return answer('', fault)
     if (argv[0] === 'gh') return answer(JSON.stringify(w.prs[argv[3] ?? ''] ?? w.pr))
+    if (argv[0] === 'sh') {
+      const command = argv[2] ?? ''
+      w.suites.push(`${slashes(e.init?.cwd ?? w.cwd)}: ${command}`)
+      return Promise.resolve(w.suite(command)).then(r => {
+        if (r instanceof Error) throw r
+        return { value: { isStdoutTruncated: false, isStderrTruncated: false, ...r } } as never
+      })
+    }
     let at = slashes(e.init?.cwd ?? w.cwd)
     const args = argv.slice(2)
     while (args[0] === '-C' || args[0] === '-c') {
@@ -128,7 +156,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     const all = [top, ...family].map(t => w.repos[t] as Repo)
     const old = all.flatMap(x => Object.entries(x.commits ?? {}).map(([head, over]) => ({ ...x, ...over, head }))).find(x => asked(x.head))
     const r = old ?? all.find(x => asked(`refs/heads/${x.branch}`) || asked(x.head)) ?? (all[0] as Repo)
-    if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${gitOf(top)}\n`)
+    if (said.startsWith('rev-parse HEAD')) return answer(`${r.head}\n${r.branch}\n${top}\n${gitOf(top)}\n${at.startsWith(`${top}/`) ? `${at.slice(top.length + 1)}/` : ''}\n`)
     if (args[0] === 'check-ignore') {
       const ignored = (args.includes('--stdin') ? (e.init?.stdin ?? '').split('\0') : [slashes(args.at(-1) ?? '')]).filter(p => p && r.ignored?.some(i => `/${p}`.endsWith(i)))
       return answer(ignored.map(p => `${p}\0`).join(''), ignored.length ? 0 : 1)
@@ -143,6 +171,10 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
       return answer(was ?? '', was ? 0 : 1)
     }
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
+    if (args[0] === 'hash-object') return answer(`${e.init?.stdin}`)
+    if (said.startsWith('status --porcelain=v2')) return answer(`# branch.oid ${r.head}\n`)
+    if (args[0] === 'diff' && args.at(-2) === 'HEAD') return answer(r.loose ?? '')
+    if (args[0] === 'log' && said.includes('--since')) return answer((r.wrote ?? []).map(p => `${p}\0`).join(''))
     if (args[0] === 'log') return answer(`${r.head}\n${r.subject}\n`)
     if (args[0] === 'rev-list') {
       if (all.some(x => x.gone?.some(asked))) return answer('', 128)
@@ -174,6 +206,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     if (args.includes('--full-index')) return r.patch === null ? answer('', 128) : answer(r.patch ?? '')
     throw new Error(`no answer for ${said}`)
   })
+  on('fs.exists', (_$, e) => ({ value: w.files.has(slashes(e.path)) }) as never)
+  on('ui.status', (_$, e) => (w.status.push(e.text), { value: undefined }) as never)
   on('session.start', () => ({ cwd: '.' }) as never)
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
   on('session.cwd', () => ({ value: w.cwd }) as never)
@@ -806,6 +840,9 @@ for (const [who, isLet, origin, over] of [
     const said = ((await $.command.run({ command: 'next-step', args: 'skip', origin } as never)) as { text: string }).text
     expect(said).toContain(isLet ? 'The person lets feat/x be merged' : 'Nothing was let through')
     if (origin && !isLet) expect(said).toContain(`"${origin.kind}"`)
+    const set = ((await $.command.run({ command: 'next-step', args: 'tests npm test', origin } as never)) as { text: string }).text
+    expect(set).toContain(isLet ? '`npm test` runs in the root' : 'Nothing was changed')
+    expect(await type($, 'tests')).toContain(isLet ? '`npm test` runs in the root' : 'No tests are set')
     expect((await sh($, MERGE)).deny === undefined).toBe(isLet)
   })
 }
@@ -2442,4 +2479,313 @@ test('a second opinion on the commit that was refused does not open the lock, a 
   ;(w.repos['/w/x'] as Repo).head = 'c2'
   await report($, await spawn($, 'Review feat/x again'), 'READY')
   expect((await sh($, MERGE)).deny).toBeUndefined()
+})
+
+/** A repository without a remote, where no check is ever due, with a command for its tests */
+const solo = (over: Partial<Repo> = {}) => repo({ branch: 'master', base: undefined, ...over })
+const SET = { 'tests /w/x/.git': 'npm test' }
+const RAN = '/w/x: npm test'
+const said = (w: World) => w.logged.filter(l => !l.includes('"debug"'))
+
+test('tests: a green run says nothing, and nothing runs again before code changes', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites, 'nothing changed').toEqual([])
+  await edit($)
+  await edit($, undefined, 'a1')
+  expect(await stop($)).toBeUndefined()
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites).toEqual([RAN])
+  expect(w.status, 'the person sees what the turn waits for').toEqual(['running npm test', undefined])
+  await edit($, '/w/x/README.md')
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites, 'text is no code').toEqual([RAN])
+  await edit($)
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites).toEqual([RAN, RAN])
+  expect(said(w)).toEqual([])
+})
+
+test('tests: a red run holds the stop once, with what failed and the end of the output', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  await edit($)
+  w.suite = () => red()
+  const text = await stop($)
+  expect(text).toContain('the project\'s tests are red: `npm test` in /w/x (exit code 1), failed: "adds two numbers". The end of its output:')
+  expect(text).toContain('Received: 2')
+  expect(text).toContain('Fix the cause, not the test. If it fails without this change too, say so to the person and go on.')
+  expect(await stop($), 'nothing changed since: Claude said that it is no fault of the change').toBeUndefined()
+  expect(w.suites).toEqual([RAN])
+  ;(w.repos['/w/x'] as Repo).loose = 'a fix that a script wrote'
+  w.suite = () => GREEN
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites, 'what is not known from an edit is seen in the checkout').toEqual([RAN, RAN])
+  ;(w.repos['/w/x'] as Repo).loose = 'more'
+  await stop($)
+  expect(w.suites.length, 'green ends it').toBe(2)
+})
+
+test('tests: two red runs hold the stop, the third lets go and the person reads it; a new prompt starts over', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  const turn = async (name: string) => (await edit($), (w.suite = () => red(name)), stop($))
+  expect(await turn('one')).not.toContain('not held for this again')
+  expect(await turn('two')).toContain('"two". The end of its output')
+  expect(await turn('three')).toBeUndefined()
+  expect(said(w).length).toBe(1)
+  expect(said(w)[0]).toContain('still red, and the turn ends all the same')
+  expect(said(w)[0]).toContain('three')
+  await ask($, 'An agent is done.', 'task-notification')
+  expect(await turn('four'), 'no prompt of the person').toBeUndefined()
+  await ask($, 'Go on.')
+  expect(await turn('five')).toContain('"five"')
+  expect(await turn('six')).toContain('The stop is not held for this again: if the tests are still red after your next fix, tell the person which ones are')
+})
+
+test('tests: a green run in between counts the red ones anew', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  for (const r of [red('one'), GREEN, red('two'), GREEN, red('three')]) {
+    await edit($)
+    w.suite = () => r
+    expect((await stop($)) === undefined).toBe(r === GREEN)
+  }
+})
+
+test('tests: the same failure as last time is told in a few words, whatever the times in its output', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  await edit($)
+  w.suite = () => red()
+  const first = await stop($)
+  await edit($)
+  w.suite = () => red(undefined, '7.03')
+  const second = await stop($)
+  expect(second).toContain('still red, with the same failure: `npm test` in /w/x (exit code 1), failed: "adds two numbers"')
+  expect(second).not.toContain('Received')
+  expect(second?.split('\n').length).toBe(2)
+  await ask($, 'Go on.')
+  await edit($)
+  w.suite = () => red('keeps the sign')
+  expect(await stop($), 'another one').toContain('Received')
+  expect(first).toContain('Received')
+})
+
+for (const [why, ran, words] of [
+  ['takes too long', 'late', 'was stopped, as the tests of one turn get 3 minutes'],
+  ['cannot be started', new Error('spawn failed'), 'could not be started'],
+  ['needs a command that is missing', { exitCode: 127, stdout: '', stderr: 'sh: 1: vitest: not found\n' }, 'did not get to the tests (exit code 127): sh: 1: vitest: not found'],
+  ['crashes', { exitCode: 134, stdout: '', stderr: '----- Native stack trace -----\n' }, 'did not get to the tests (exit code 134)'],
+] as const) {
+  test(`tests: a run that ${why} holds nothing up, is told once, and waits for the next change`, async ($, on) => {
+    const w = world(on, { '/w/x': solo() }, SET)
+    await start($)
+    // The engine kills it when its time is over, with all that it started
+    w.suite = async () => {
+      if (ran !== 'late') return ran as Ran
+      await w.clock.advance(180_000)
+      throw new Error('aborted: still running after 180000ms')
+    }
+    await edit($)
+    expect(await stop($)).toBeUndefined()
+    expect(await stop($)).toBeUndefined()
+    expect(w.suites.length).toBe(1)
+    await edit($)
+    expect(await stop($)).toBeUndefined()
+    expect(w.suites.length).toBe(2)
+    expect(said(w).length).toBe(1)
+    expect(said(w)[0]).toContain(words)
+    w.suite = () => red()
+    await edit($)
+    expect(await stop($), 'the lock was given back').toContain('are red')
+  })
+}
+
+test('tests: without a command nothing runs, and what changed is not forgotten when one is set', async ($, on) => {
+  const w = world(on, { '/w/x': solo() })
+  await start($)
+  await edit($)
+  expect(await stop($)).toBeUndefined()
+  expect([...w.suites, ...said(w)]).toEqual([])
+  expect(await type($, 'tests')).toContain('No tests are set for this repository')
+  expect(await type($, 'tests npm test -- --run "a b"')).toContain('`npm test -- --run "a b"` runs in the root of the checkout')
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites).toEqual(['/w/x: npm test -- --run "a b"'])
+  expect(await type($, 'tests off')).toContain('No tests run in this repository any more')
+  await edit($)
+  await stop($)
+  expect(w.suites.length).toBe(1)
+  expect(await type($, 'nonsense')).toContain('/next-step tests <command>')
+  w.cwd = '/elsewhere'
+  expect(await type($, 'tests npm test')).toContain('No branch of a git repository')
+})
+
+test('tests: with {dir} one run for each touched project folder, and only the red one again', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, { 'tests /w/x/.git': 'claude plugin test {dir}' })
+  for (const f of ['one/.claude-plugin/plugin.json', 'it\'s two/package.json', 'three/pyproject.toml']) w.files.add(`/w/x/${f}`)
+  await start($)
+  for (const f of ['one/hooks/a.ts', 'one/b.ts', 'it\'s two/src/deep/c.ts', 'scripts/d.ts']) await edit($, `/w/x/${f}`)
+  w.suite = c => (c.includes('one') ? red() : GREEN)
+  const text = await stop($)
+  expect(w.suites).toEqual(["/w/x: claude plugin test 'one'", "/w/x: claude plugin test 'it'\\''s two'"])
+  expect(text).toContain("`claude plugin test 'one'`")
+  expect(text).not.toContain('two`')
+  await edit($, '/w/x/one/b.ts')
+  await stop($)
+  expect(w.suites.slice(2)).toEqual(["/w/x: claude plugin test 'one'"])
+})
+
+test('tests: with {dir} a changed file in no project folder starts no run', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, { 'tests /w/x/.git': 'npm test --prefix {dir}' })
+  w.files.add('/w/package.json')
+  await start($)
+  await edit($, '/w/x/scripts/d.ts')
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites, 'nor does a folder above the checkout').toEqual([])
+  w.files.add('/w/x/package.json')
+  await edit($, '/w/x/scripts/d.ts')
+  await stop($)
+  expect(w.suites).toEqual(["/w/x: npm test --prefix '.'"])
+})
+
+test('tests: all runs of a stop share one limit', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, { 'tests /w/x/.git': 'npm test --prefix {dir}' })
+  for (const d of ['a', 'b', 'c']) w.files.add(`/w/x/${d}/package.json`)
+  await start($)
+  for (const d of ['a', 'b', 'c']) await edit($, `/w/x/${d}/x.ts`)
+  w.suite = async c => (await w.clock.advance(c.includes("'a'") ? 100_000 : 80_000), GREEN)
+  expect(await stop($)).toBeUndefined()
+  expect(w.limits.filter(([c]) => c.startsWith('sh ')).map(([, ms]) => ms)).toEqual([180_000, 80_000])
+})
+
+test('tests: what waits runs at the next stop', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  await edit($)
+  for (const over of [
+    { last_assistant_message: 'Shall I go on?' },
+    { permission_mode: 'plan' },
+    ...['subagent', 'teammate', 'workflow'].map(type => ({ background_tasks: [{ id: '1', type, status: 'running', description: '' }] })),
+  ])
+    expect(await stop($, over)).toBeUndefined()
+  w.beneath = { block: 'Commit first.' }
+  expect(await stop($)).toBe('Commit first.')
+  w.beneath = {}
+  expect(w.suites).toEqual([])
+  await stop($, { background_tasks: [{ id: '1', type: 'shell', status: 'running', description: '' }] })
+  expect(w.suites).toEqual([RAN])
+})
+
+test('tests: never in a headless session, nor in one that is a check itself', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  await edit($)
+  for (const attended of ['0', undefined, new Error('no data folder')] as const) {
+    w.attended = attended
+    expect(await stop($)).toBeUndefined()
+  }
+  w.attended = '1'
+  await begin($, 'Simplify feat/x')
+  await edit($)
+  expect(await stop($)).toBeUndefined()
+  expect(w.suites).toEqual([])
+})
+
+test('tests: while another chat runs some, a stop waits three seconds and leaves them for the next', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, { ...SET, 'tests running': { until: T0 + 60_000 } })
+  await start($)
+  await edit($)
+  w.suite = () => red()
+  let isOver = false
+  const waiting = stop($).finally(() => (isOver = true))
+  await w.clock.advance(2_900)
+  expect(isOver).toBe(false)
+  await w.clock.advance(100)
+  expect(await waiting).toBeUndefined()
+  expect(w.suites).toEqual([])
+  await w.clock.advance(60_000)
+  expect(await stop($), 'the other chat died: its time is over').toContain('are red')
+})
+
+test('tests: the other chat is done while a stop waits', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, { ...SET, 'tests running': { until: T0 + 1_500 } })
+  await start($)
+  await edit($)
+  const waiting = stop($)
+  await w.clock.advance(2_000)
+  await waiting
+  expect(w.suites).toEqual([RAN])
+})
+
+test('tests: no other chat gets in while they run', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  let other: Promise<string | undefined> | undefined
+  w.suite = async () => {
+    other ??= stop($)
+    await w.clock.advance(170_000)
+    return red()
+  }
+  await start($)
+  await edit($)
+  expect(await stop($)).toContain('are red')
+  expect(await other).toBeUndefined()
+  expect(w.suites, 'also when they take almost three minutes').toEqual([RAN])
+  await edit($)
+  await stop($)
+  expect(w.suites.length, 'given back').toBe(2)
+})
+
+test('tests: files that came with a commit count, in the worktree where it was made; one setting for all worktrees', async ($, on) => {
+  const w = world(on, { '/w/x': solo(), '/w/t': solo({ branch: 'fix', git: '/w/x/.git', head: 't1' }) }, SET)
+  await start($)
+  ;(w.repos['/w/t'] as Repo).wrote = ['src/by-script.ts']
+  await commit($, w, 't2', { top: '/w/t', command: 'cd /w/t && git commit -m x', over: { agentId: 'a1' } })
+  await stop($)
+  expect(w.suites).toEqual(['/w/t: npm test'])
+  expect(w.calls.find(c => c.includes('--since')), 'only what this command committed').toContain(`log --since=@${T0 / 1000} --format= --name-only --no-renames -z t2 --`)
+  ;(w.repos['/w/t'] as Repo).wrote = ['README.md']
+  await commit($, w, 't3', { top: '/w/t', command: 'cd /w/t && git commit -m x' })
+  await stop($)
+  expect(w.suites.length).toBe(1)
+})
+
+test('tests: red ones go before the next check, green ones let it be told', async ($, on) => {
+  const w = world(on, undefined, SET)
+  await start($)
+  await edit($)
+  w.suite = () => red()
+  const text = await stop($)
+  expect(text).toContain('are red')
+  expect(text).not.toContain('no review yet')
+  w.suite = () => GREEN
+  await edit($)
+  expect(await stop($)).toContain('no review yet')
+})
+
+test('tests: a worktree that is gone, or a git that fails, holds nothing up', async ($, on) => {
+  const w = world(on, { '/w/x': solo(), '/w/t': solo({ git: '/w/x/.git' }) }, SET)
+  await start($)
+  await edit($, '/w/t/a.ts')
+  delete w.repos['/w/t']
+  expect(await stop($)).toBeUndefined()
+  await edit($)
+  w.isBroken = true
+  expect(await stop($)).toBeUndefined()
+  w.isBroken = false
+  expect(w.suites).toEqual([])
+})
+
+test('the command of a repository and the lock are no records of branches: they outlive the sweep, and a review is recorded beside them', async ($, on) => {
+  const w = world(on, undefined, { ...SET, 'tests running': { until: 0, at: 0 } })
+  w.fault = c => (c.includes('tests') ? new Error('asked git about a key of the tests') : undefined)
+  await start($)
+  await w.clock.advance(40 * DAY)
+  await start($)
+  expect(await type($, 'tests')).toContain('`npm test`')
+  await edit($)
+  expect(await report($, await spawn($, 'Review', { prompt: 'Review feat/x.' }), 'READY')).toContain(DONE)
+  await sh($, MERGE)
+  expect(w.logged.join('')).not.toContain('asked git')
 })
