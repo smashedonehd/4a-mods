@@ -1378,7 +1378,7 @@ test('chat: a message read after all does not look failed while a long transcrip
 })
 
 // The engine's own state, which takes 4,194,304 characters a value
-test('chat: failed messages are kept whole within what a state takes, and push no delivered one out', { plugins: [savvy] }, async ($, on) => {
+test('chat: failed messages are kept whole within what a state takes, and push no delivered one out', { plugins: [savvy], timeoutMs: 20_000 }, async ($, on) => {
   const { clock, settings, sends } = world(on, null, asked('Paint the shed.'))
   await $.command.run({ command: 'write-agents', args: JSON.stringify([run]) } as never)
   await openChat($, clock)

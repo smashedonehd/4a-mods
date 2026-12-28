@@ -109,8 +109,9 @@ jobs:
           sys.exit(1 if bad else 0)
           PY
 
-  # The Claude Code CLI loads every mod's modules (`plugin validate`) and runs its *.test.ts and
-  # *.test.tsx files (`plugin test`). Neither needs a login. On Windows, because many tests act out
+  # The Claude Code CLI checks each mod's manifest and that its modules parse and their imports are
+  # found (`plugin validate`), then runs its *.test.ts and *.test.tsx files (`plugin test`, which
+  # fails for a mod without any). Neither needs a login. On Windows, because many tests act out
   # a Windows home (C:/Users/...), which the CLI on Linux takes for a relative path.
   plugins:
     name: plugins
@@ -118,23 +119,21 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+      # Raise the version by hand, in a pull request of its own: connector-trim's time limits were
+      # measured on it, and a new CLI must not turn an unrelated change red.
       - name: Install the Claude Code CLI
         run: npm install -g @anthropic-ai/claude-code@2.1.358
-      - name: Every mod in the marketplace loads and passes its tests
+      - name: Every mod is valid and passes its tests
         shell: bash
         env:
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: |
           failed=''
-          mods=$(node -p "require('./.claude-plugin/marketplace.json').plugins.map(p => p.source).join(' ')")
-          for mod in $mods; do
+          for dir in */.claude-plugin; do
+            mod="./${dir%/*}"
             echo "::group::$mod"
             claude plugin validate "$mod" || failed+=" $mod (validate)"
-            if [ -n "$(git ls-files "$mod/*.test.ts" "$mod/*.test.tsx")" ]; then
-              claude plugin test "$mod" || failed+=" $mod (tests)"
-            else
-              echo "no tests"
-            fi
+            claude plugin test "$mod" || failed+=" $mod (tests)"
             echo "::endgroup::"
           done
           if [ -n "$failed" ]; then echo "::error::failed:$failed"; exit 1; fi

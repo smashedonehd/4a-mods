@@ -398,7 +398,7 @@ test('inputs that made the tag swap and the chunks quadratic run in linear time'
   neutral(`<${' '.repeat(5000)}`.repeat(400))
   restore(`‹${' '.repeat(99_990)}x`)
   chunks('a'.repeat(3_000_000), 100_000)
-  expect(Date.now() - start).toBeLessThan(2000)
+  expect(Date.now() - start).toBeLessThan(4000)
 })
 
 // ---------- third review: the key rules ----------

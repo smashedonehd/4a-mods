@@ -4,7 +4,8 @@
 // longer there than the mod's 1,500 ms budget: that it then gives up is tested
 // in register.test.tsx. A case gets three tries and passes on its fastest: a
 // busy machine slows some runs, while an input that is slow by nature is slow
-// every time.
+// every time. On a fast machine a steady slowdown of up to about seven times
+// passes.
 import { expect, test } from 'claude-code/testing'
 import { Run, matches, readBlocks, taskOf, trimBlocks } from './trim.ts'
 
