@@ -99,7 +99,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     agent: {
       list: async () => {
         if (agents.fail) throw new Error('no agents')
-        if (agents.hang) return new Promise(() => {})
+        if (agents.hang) return new Promise((done) => (agents.answer = () => done(agents)))
         return agents
       },
     },
@@ -3064,6 +3064,92 @@ test('a wrap-up that stops on a question keeps the last step open over its turn 
   assert.equal(disk.text(path), '- [x] A\n- [ ] B\n')
   await s.turnEnd()
   assert.equal(disk.text(path), BOTH)
+})
+
+// The order of calls of a real chat: a background agent does the running step, and every turn meanwhile ends in a wrap-up
+const WRAP = 'mcp__ccd_turn__wrap_up'
+const IMPORT = (status = 'in_progress') => [{ content: 'Import the old orders', status }, { content: 'Send the receipts', status: 'pending' }]
+async function delegated() {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { items: [{ content: 'Pick a parser', status: 'completed' }, ...IMPORT()], scope: 'first_task' })
+  const path = genPath(disk)
+  s.agents.push({ id: 'a1', status: 'running' })
+  const wrap = async () => {
+    await s.call(WRAP, { recap: 'The import is running.' })
+    await s.turnEnd()
+  }
+  await wrap()
+  return { disk, s, path, wrap, box: () => disk.text(path).match(/- \[(.)\] Import/)?.[1] }
+}
+
+test('a wrap-up leaves the running step open while an agent works, also over a new list and a /clear, and checks it off once none does', async () => {
+  const { disk, s, path, wrap, box } = await delegated()
+  assert.equal(box(), ' ', 'the agent is still at it')
+  assert.match(disk.text(path), /- \[x\] Pick a parser/, 'a step the list calls done is ticked')
+  assert.equal(await denied(s), undefined, 'a step is in progress: no reminder')
+  await s.call(UP, { items: IMPORT(), scope: 'continuation' })
+  await wrap()
+  assert.equal(box(), ' ', 'listed again, wrapped up again')
+  assert.match(await s.start('clear'), /- \[ \] Import the old orders/)
+  await s.call(UP, { items: IMPORT(), scope: 'continuation' })
+  await wrap()
+  assert.equal(box(), ' ', 'the agent outlives the /clear')
+  s.agents[0].status = 'completed'
+  s.agents.fail = true
+  await wrap()
+  assert.equal(box(), ' ', 'no word on the agents')
+  s.agents.fail = false
+  await wrap()
+  assert.equal(box(), 'x')
+})
+
+test('a step a wrap-up left open for an agent ticks once the list says it is done; a list without it marks it left out and Claude is told', async () => {
+  for (const call of [{ advance: true }, { items: IMPORT('completed'), scope: 'continuation' }]) {
+    const { s, box } = await delegated()
+    assert.equal(box(), ' ', 'not before the list says so')
+    await s.call(UP, call)
+    await s.turnEnd()
+    assert.equal(box(), 'x')
+  }
+  const { disk, s, path } = await delegated()
+  await s.call(UP, { items: IMPORT().slice(1), scope: 'continuation' })
+  assert.match(disk.text(path), /- \[ \] \(left out of a newer task list\) Import/)
+  assert.match(await s.batch(), /left these open items out.*\n.*Import the old orders/)
+})
+
+// A wrap-up at Alpha running, Beta and a third step pending, with no agent at work;
+// `meanwhile` runs while the list of agents is not answered yet
+async function overtaken(meanwhile) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { intro: 'Fix it', items: THREE(), scope: 'first_task' })
+  s.agents.hang = true
+  const wrapping = s.call(WRAP, { recap: 'r' })
+  for (let i = 0; i < 100 && !s.agents.answer; i++) await null
+  assert.ok(s.agents.answer, 'the wrap-up waits for the agents')
+  await meanwhile(s)
+  s.agents.answer()
+  await wrapping
+  return { disk, statuses: s.state.get('tasks').map((x) => x.status), intro: s.state.get('prefs').intro }
+}
+const NEXT = { intro: 'Next one', items: items('Delta', 'Epsilon', 'Zeta'), scope: 'new_task' }
+
+test('a new list that comes while a wrap-up waits for the agents keeps its first step running', async () => {
+  const { disk, statuses } = await overtaken((s) => s.call(UP, NEXT))
+  assert.deepEqual(statuses, ['in_progress', 'pending', 'pending'])
+  assert.match(disk.text(disk.writes.at(-1)), /- \[ \] Delta\n- \[ \] Epsilon\n- \[ \] Zeta\n$/)
+})
+
+test('a new list or a /clear while a wrap-up waits for the agents does not get the old intro back', async () => {
+  assert.equal((await overtaken((s) => s.call(UP, NEXT))).intro, 'Next one')
+  assert.equal((await overtaken((s) => s.start('clear'))).intro, '')
+})
+
+test('a step started by an advance while a wrap-up waits for the agents stays in progress', async () => {
+  const { disk, statuses } = await overtaken((s) => s.call(UP, { advance: true }))
+  assert.deepEqual(statuses, ['completed', 'in_progress', 'pending'])
+  assert.match(disk.text(genPath(disk)), /- \[x\] Alpha\n- \[ \] Beta\n/)
 })
 
 test('a new list completes the old list\'s running last step instead of removing it, unless it carries it on', async () => {
