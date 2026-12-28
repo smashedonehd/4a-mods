@@ -360,7 +360,7 @@ async function releaseIfFree($) {
 // A report of a subagent or of another session. Sent again, only its text is left
 // of it: that must say who sent it, for Claude to answer and not to take it for the
 // user's
-const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="[^"]+"/
+const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="([^"]+)"/
 // Plan Keeper takes the plan such a line names from any prompt this mod sends (its
 // HANDOFF_PLAN): a report with one is not sent again
 const PLAN_LINE = /^Plan: .+\.md\s*$/m
@@ -1091,6 +1091,13 @@ export function withLate(head, n) {
   return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
 }
 
+// The head, its first line naming the senders of the held reports that follow it, or Claude would
+// start again the work they are about
+export function withReports(head, from) {
+  const what = from.length > 1 ? `${from.length} reports that came while this chat was cleared follow` : 'A report that came while this chat was cleared follows'
+  return from.length ? head.replace(/(?=\n|$)/, () => ` ${what} right after this turn, from ${[...new Set(from)].join(', ')}: do not do that work again.`) : head
+}
+
 // The goal (/goal) active in this chat, or '': /clear takes it off, so clear and
 // continue reads it first and sets it again in the fresh chat. Claude Code gives
 // a mod no call for it; the transcript file records it (goalInTranscript). The
@@ -1346,8 +1353,9 @@ async function clearAndSend($, chat) {
   // What the user typed meanwhile goes with it: sent on its own it would wait for the
   // whole first turn. Reports go after it: nothing but the user's words may stand there
   const mine = ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
+  const reports = held.map((p) => (REPORT.exec(p.text) || [])[1]).filter(Boolean)
   try {
-    await submitPrompt($, { text: under(withLate(head, mine.length), addWords(body, mine.map((p) => p.text))), asUser: true })
+    await submitPrompt($, { text: under(withReports(withLate(head, mine.length), reports), addWords(body, mine.map((p) => p.text))), asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
     await dropLatestHandoff($, fid, latest)
     // H.file stays until now: a failed send keeps this file the chat's own pick

@@ -7,7 +7,7 @@ import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
-import { firstReply, planFacts, withLate } from '../hooks/register.mjs'
+import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -1862,6 +1862,7 @@ await check('the line about the first reply is never read: words, open items, a 
   const forms = [
     (t) => typed(t, byKeeper),
     (t) => typed(withLate(t, 2), byKeeper),
+    (t) => typed(withReports(withLate(t, 1), ['tester', 'aa65143aff5b53bf3']), byKeeper),
     (t) => typed(t + '\n\nstart with the tests'),
     (t) => joined('make it green', t),
     (t) => typed(`what is open?${pasted(t)}`),
@@ -2981,6 +2982,30 @@ await check('held messages go with the handoff: named in its first line, each a 
   assert.match(first, /The last 4 messages under "The user's own words" .* newest/)
   assert.equal(/^Plan: (.+\.md)\s*$/m.test(s.sent[0].text), false, 'no Plan line of its own')
   assert.deepEqual(nextWords(...s.sent), [...OWN_WORDS, ...words])
+})
+
+await check('reports held for the clear are named in the first line of the handoff, how many and from whom, and follow it one by one', async () => {
+  const lines = []
+  for (const from of [[], ['tester'], ['tester', 'aa65143aff5b53bf3', 'tester']]) {
+    let release
+    const gate = new Promise((r) => (release = r))
+    const s = await boot('/w/withr', `withr00${from.length}-0`, { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+    await s.run('handoff')
+    const reports = from.map((name, i) => wrapped('report ' + i).replace('tester', name))
+    reports.push('a prompt of a schedule') // held too, but it reports nothing
+    for (const text of reports) assert.ok((await s.fire('prompt.submit', { text, ...(text.startsWith('<') && { isMeta: true }), wait: false, origin: { kind: text.startsWith('<') ? 'peer' : 'scheduled-trigger' } }))?.drop)
+    release()
+    await settle()
+    await settle()
+    assert.deepEqual(s.sent.slice(1).map((p) => p.text), reports)
+    lines.push((/ (A report|\d+ reports) that came .*/.exec(s.sent[0].text.split('\n')[0]) || [''])[0].trim())
+    assert.deepEqual(nextWords(...s.sent), OWN_WORDS)
+  }
+  assert.deepEqual(lines, [
+    '',
+    'A report that came while this chat was cleared follows right after this turn, from tester: do not do that work again.',
+    '3 reports that came while this chat was cleared follow right after this turn, from tester, aa65143aff5b53bf3: do not do that work again.',
+  ])
 })
 
 await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
