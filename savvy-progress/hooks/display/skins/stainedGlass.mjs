@@ -51,10 +51,11 @@ const treeOf = ({ c, mode, n, done, now, url, move }, { cx, foot, k, v, t = 1, c
     return {
       d: `M${at(-long / 2, 0)}Q${at(-long * 0.12, q * 1.9)} ${at(long / 2, 0)}Q${at(-long * 0.12, -q * 1.9)} ${at(-long / 2, 0)}Z`, rib: `M${at(-long / 2, 0)}L${at(long * 0.2, 0)}`,
       twig: `<path d="M${f1(cx)} ${f1(cy + (8 - far * 0.12) * t)}Q${f1(cx + Math.cos(a) * far * 0.35 * k)} ${f1(cy - far * 0.36 * v)} ${at(-long / 2, 0)}" stroke-width="${f1((far > 80 ? 2 : far > 50 ? 2.8 : 3.4) * k + 0.4)}"/>`,
-      // The last leaf is the last step's, also where a leaf stands for several: else the tree is full before that is done
-      tone: i % 3, step: n ? (i < count - 1 ? Math.floor((i * n) / count) : n - 1) : -1,
+      tone: i % 3, step: n ? Math.floor((i * n) / count) : -1,
     }
   })
+  // The last leaf waits for all the steps it stands for: else the tree is full before the last one is done
+  if (n) leaves.at(-1).step = Math.max(leaves.at(-1).step, Math.min(done, n - 1))
   const isFull = l => mode === 'done' || (n > 0 && l.step < done)
   const [full, bare] = [leaves.filter(isFull), leaves.filter(l => !isFull(l))], fresh = bare.filter(l => now >= 0 && l.step === now)
   const all = list => list.map(l => l.d).join('')
