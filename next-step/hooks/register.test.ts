@@ -210,7 +210,11 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     }
     if (said.startsWith('rev-parse refs/heads/')) return answer(`${r.head}\n`)
     if (args[0] === 'hash-object') return answer(`${e.init?.stdin}`)
-    if (said.startsWith('status --porcelain=v2')) return answer([`# branch.oid ${r.head}`, ...Object.keys(r.untracked ?? {}).map(p => `? ${p}`)].map(l => `${l}\0`).join(''))
+    if (said.startsWith('status --porcelain=v2')) {
+      // Unless it is asked for all of them, git names a folder of such files once
+      const loose = new Set(Object.keys(r.untracked ?? {}).map(p => (args.includes('--untracked-files=all') ? p : p.replace(/\/.*/, '/'))))
+      return answer([`# branch.oid ${r.head}`, ...[...loose].map(p => `? ${p}`)].map(l => `${l}\0`).join(''))
+    }
     if (args[0] === 'diff' && args.at(-2) === 'HEAD') return answer(r.loose ?? '')
     if (args[0] === 'log' && said.includes('--since')) return answer((r.wrote ?? []).map(p => `${p}\0`).join(''))
     if (args[0] === 'log') return answer(`${r.head}\n${r.subject}\n`)
@@ -2613,6 +2617,19 @@ test('tests: after /clear what waits is still tested, and a failure is told in f
   expect(w.suites.length, 'Claude was told of it, and nothing changed since').toBe(3)
 })
 
+test('tests: what waited at a /clear goes to the next conversation only, never into another chat', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  await edit($)
+  await clear($, w, 's2')
+  await stop($)
+  for (const source of ['resume', 'startup', 'compact']) {
+    await $.classic.SessionStart({ source } as never)
+    await stop($)
+    expect(w.suites, source).toEqual([RAN])
+  }
+})
+
 test('tests: what waits is still tested when the chat is closed and resumed, whatever was noted last', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, SET)
   const resume = () => (w.close(), $.classic.SessionStart({ source: 'resume' } as never))
@@ -2858,8 +2875,9 @@ test('tests: no other chat gets in while they run', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, SET)
   let other: Promise<string | undefined> | undefined
   w.suite = async () => {
-    other ??= stop($)
     await w.clock.advance(170_000)
+    other ??= stop($)
+    await w.clock.advance(3_000)
     return red()
   }
   await start($)
@@ -2905,6 +2923,9 @@ test('tests: a worktree that is gone, or a git that fails, holds nothing up', as
   await edit($, '/w/t/a.ts')
   delete w.repos['/w/t']
   expect(await stop($)).toBeUndefined()
+  w.calls.length = 0
+  await stop($)
+  expect(w.calls, 'nobody asks for the worktree again').toEqual([])
   w.files.add('/w/x')
   await edit($)
   w.isBroken = true
@@ -2944,6 +2965,12 @@ test('tests: a fix in a file that git does not know is seen after a red run, one
   files['new/b.ts'] = 3
   await stop($)
   expect(w.suites.length, 'another one beside it').toBe(3)
+  files['new/b.ts'] = 4
+  await stop($)
+  expect(w.suites.length, 'not only the first is looked at').toBe(4)
+  ;(w.repos['/w/x'] as Repo).head = 'c9'
+  await stop($)
+  expect(w.suites.length, 'a pull that leaves nothing uncommitted').toBe(5)
 })
 
 test('tests: where git cannot say what a checkout is like, a red run is not repeated until the next edit', async ($, on) => {
@@ -3056,6 +3083,18 @@ test('tests: every checkout that was worked on is tested', async ($, on) => {
   await edit($, '/w/t/a.ts')
   await stop($)
   expect(w.suites).toEqual([RAN, '/w/t: npm test'])
+})
+
+test('tests: a run in one repository forgets nothing of another that has no command yet', async ($, on) => {
+  const w = world(on, { '/w/x': solo(), '/w/y': solo() }, SET)
+  await start($)
+  await edit($)
+  await edit($, '/w/y/a.ts')
+  await stop($)
+  w.cwd = '/w/y'
+  await type($, 'tests npm test')
+  await stop($)
+  expect(w.suites).toEqual([RAN, '/w/y: npm test'])
 })
 
 test('tests: the third red run does not ask for the next check either', async ($, on) => {
