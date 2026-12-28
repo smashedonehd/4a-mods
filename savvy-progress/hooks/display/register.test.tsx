@@ -541,6 +541,12 @@ test('while a turn runs a command says so and is not queued twice; the threshold
 
 // What was written as a press, as it came past the hooks of the mods: the last one stands
 const pressesOf = (w: ReturnType<typeof world>) => w.wrote.filter(([key]) => key === 'press').map(([, value]) => value)
+const pressAll = async (w: ReturnType<typeof world>, ui: Ui, keys: string[]) => {
+  for (const key of keys) {
+    await click(ui, key)
+    await w.clock.settle()
+  }
+}
 // The mods that take a press: every one but that for CLI Agents, which hears none
 const OWNERS = { name: 'cache-keeper', register(on: any) {
   on('state.set', { plugin: 'savvy-progress', key: 'press' }, (_$: any, e: any, next: any) => next(e.value === 'cliAgents:' ? e : { ...e, value: '' }))
@@ -550,16 +556,12 @@ for (const [when, isWorking] of [['in a running turn', true], ['in a chat at res
     const w = world(on)
     const ui = await band($, { isWorking })
     await lay(ui)
-    for (const key of ['plan', 'auto:on', 'handoff', 'keep:4', 'cache']) {
-      await click(ui, key)
-      await w.clock.settle()
-    }
+    await pressAll(w, ui, ['plan', 'auto:on', 'handoff', 'keep:4', 'cache'])
     // Only the end of a press draws this
     w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + 2 * 60 * MIN, auto: true }
     const looks: string[] = []
     for (const key of ['warm:2', 'warm:8']) {
-      await click(ui, key)
-      await w.clock.settle()
+      await pressAll(w, ui, [key])
       looks.push(await sourceOf(ui))
     }
     // The chosen hours are lit
@@ -601,16 +603,10 @@ test('a press is written in the words its mod knows, and a second click while th
   const ui = await band($)
   await lay(ui)
   const words = () => pressesOf(w).filter(value => value !== '')
-  const pressAll = async (keys: string[]) => {
-    for (const key of keys) {
-      await click(ui, key)
-      await w.clock.settle()
-    }
-  }
-  await pressAll(['plan', 'keep:4', 'auto:on', 'handoff', 'cliAgents', 'cache', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'back'])
+  await pressAll(w, ui, ['plan', 'keep:4', 'auto:on', 'handoff', 'cliAgents', 'cache', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'back'])
   w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + 4 * 60 * MIN, auto: true }
   await ui.redraw()
-  await pressAll(['keep:off', 'auto:off', 'cache', 'warm:off', 'back'])
+  await pressAll(w, ui, ['keep:off', 'auto:off', 'cache', 'warm:off', 'back'])
   expect(words()).toEqual(['plan:', 'warm:4', 'auto:on', 'handoff:', 'cliAgents:', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'warm:off', 'auto:off', 'warm:off'])
   w.wrote.length = 0
   let go = () => {}
