@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRun, Flow, Panel, PlannedTask } from '../types'
+import type { AgentRun, AgentStatus, Flow, Panel, PlannedTask } from '../types'
+import { endDisplay, registerDisplay, startDisplay, turnDisplay } from './display/register'
 
 const flow = atom({ plugin: 'savvy-progress', key: 'flow' } as const, null)
 const agents = atom({ plugin: 'savvy-progress', key: 'agents' } as const, [])
@@ -176,7 +177,7 @@ const STRINGS = {
 } as const
 
 // Module scope is fine here: session.start sets it again on every (re)load.
-let lang: Lang = 'en'
+export let lang: Lang = 'en'
 const tr = () => STRINGS[lang]
 
 // Hebrew draws every row mirrored: crab and title on the right, numbers on the left.
@@ -638,7 +639,7 @@ This is not a request to start them: the handoff says what to do next. When you 
 // wave and pull every run since into it.
 const resumedLast = (list: AgentRun[], id: string): AgentRun[] => {
   const i = list.findIndex(a => a.id === id && a.status !== 'running')
-  return i < 0 ? list : [...list.slice(0, i), ...list.slice(i + 1), list[i]]
+  return i < 0 ? list : [...list.slice(0, i), ...list.slice(i + 1), list[i]!]
 }
 
 // Which run of its task a new one is: one more than the runs that share its description.
@@ -1695,14 +1696,19 @@ async function togglePane($: EngineInterface): Promise<boolean> {
     await $.ui.close({ id: PANE })
     return false
   }
-  const at = await $.clock.now()
-  await update($, now, () => at)
-  await $.ui.open({ id: PANE, title: tr().pane })
+  await openPane($)
   return true
 }
 
+// Opens the agents pane, or brings it forward from behind another tab
+export async function openPane($: EngineInterface): Promise<void> {
+  const at = await $.clock.now()
+  await update($, now, () => at)
+  await $.ui.open({ id: PANE, title: tr().pane })
+}
+
 // Flips CLI workers mode for the footer and pane buttons and /cli-workers; true when it ends up on.
-async function flipCli($: EngineInterface, selfId: string): Promise<boolean> {
+export async function flipCli($: EngineInterface, selfId: string): Promise<boolean> {
   const isOn = await update($, cliMode, v => !v)
   await keepCli($, selfId, isOn)
   return isOn
@@ -1737,10 +1743,18 @@ async function autoOpen($: EngineInterface, key: string): Promise<void> {
   void $.ui.open({ id: PANE, title: tr().pane })
 }
 
+// What the Agents row counts now, null when it is not drawn, and the runs: for the display
+export async function agentsNow($: EngineInterface): Promise<{ row: Row | null; runs: AgentRun[] }> {
+  const [runs, reported, hidden] = await Promise.all([read($, agents), read($, flow), read($, dismissed)])
+  return { row: rowOf(reported, runs, hidden), runs }
+}
+
+// This session's id
+export let selfId = ''
+
 export const register: Register = (on, options) => {
-  // This session's id; for a CLI worker, its key in the store ('' when it is none)
-  // and whether it shows a row yet (it has a task title, or has reported a step).
-  let selfId = ''
+  // For a CLI worker, its key in the store ('' when it is none) and whether it shows
+  // a row yet (it has a task title, or has reported a step).
   // The store's key of this chat's `root/` record; '' before its first /clear
   let rootKey = ''
   let cliTask = ''
@@ -1832,6 +1846,7 @@ export const register: Register = (on, options) => {
     })
 
     await healStore($)
+    await startDisplay($)
     try {
       isInteractive = e.isInteractive
       selfId = await $.session.id()
@@ -1898,11 +1913,9 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'agents-info' }, async ($, e) => {
-    // `/agents-info open` opens the panel, or brings it forward from behind another tab, without toggling it.
+    // `/agents-info open` opens the panel without toggling it.
     if ((e.args ?? '').trim() === 'open') {
-      const at = await $.clock.now()
-      await update($, now, () => at)
-      await $.ui.open({ id: PANE, title: tr().pane })
+      await openPane($)
       return { text: tr().opened }
     }
     const isOpen = await togglePane($)
@@ -2032,6 +2045,7 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       // A fresh chat that starts with no handoff is on another topic
       keptList = null
+      await turnDisplay($)
       await setPose($, 'think')
       if (isChat(w) || isInteractive) {
         const at = await $.clock.now()
@@ -2048,6 +2062,7 @@ export const register: Register = (on, options) => {
   // A reported list is not carried over a /clear: the row is then the runs still at work.
   // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
+    await endDisplay($, e.reason)
     // A linked session goes on under a new id after a clear; between turns its end, or that of a worker in a terminal, is told already
     if (w.isOn && (w.rec.isLinked || isInteractive ? w.rec.status === 'running' : e.reason !== 'clear')) {
       try {
@@ -2563,4 +2578,6 @@ export const register: Register = (on, options) => {
       </Box>
     )
   })
+
+  registerDisplay(on)
 }
