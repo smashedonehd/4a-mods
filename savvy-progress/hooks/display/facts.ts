@@ -30,7 +30,7 @@ const part = (a: number, b: number) => (b > 0 ? Math.max(0, Math.min(1, a / b)) 
 export const tokensOf = (choice: unknown): number => {
   if (choice === 'off' || choice === undefined) return 0
   const m = /^(\d+(?:\.\d+)?)\s*([km])$/i.exec(String(choice).trim())
-  return m ? Number(m[1]) * (m[2]!.toLowerCase() === 'm' ? 1e6 : 1e3) : 250_000
+  return m ? Number(m[1]) * (m[2]!.toLowerCase() === 'm' ? 1e6 : 1e3) : 300_000
 }
 
 const limit = (l: { percentUsed: number } | undefined): Figure | undefined =>

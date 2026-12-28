@@ -29,7 +29,7 @@ test('the figures: handoff, cache, week, tasks', () => {
   expect([s.context.value, s.cache.value, s.week.value, s.plan.value, s.plan.steps]).toEqual(['110k', '47m', '72%', '2/5', 5])
   expect([s.ask, s.fable, s.done, s.agents, s.chats]).toEqual([undefined, undefined, undefined, undefined, 0])
   expect(stateOf(raw({ offerAt: 0 })).context).toMatchObject({ value: 'off', p: 1 })
-  expect([tokensOf('250k'), tokensOf('1M'), tokensOf('off'), tokensOf('?'), tokensOf(undefined)]).toEqual([250_000, 1_000_000, 0, 250_000, 0])
+  expect([tokensOf('250k'), tokensOf('1M'), tokensOf('off'), tokensOf('?'), tokensOf(''), tokensOf(undefined)]).toEqual([250_000, 1_000_000, 0, 300_000, 300_000, 0])
 })
 
 test('a chat at rest is the person\'s turn, with the question when there is one', () => {
@@ -743,7 +743,7 @@ for (const [when, isWorking] of [['in a running turn', true], ['in a chat at res
       await pressAll(w, ui, [`warm:${hours}`])
       looks.push(await sourceOf(ui))
     }
-    expect([looks[0]!.includes('Warm until'), looks[0] === looks[1]]).toEqual([true, false])
+    expect(looks.map(look => /Warm until ([\d:]+)/.exec(look)?.[1])).toEqual([2, 8].map(hours => new Date(T0 + hours * 60 * MIN).toTimeString().slice(0, 5)))
     expect([w.ran, w.toasts, pressesOf(w).at(-1)]).toEqual([[], [], ''])
     await click(ui, 'cliAgents')
     await w.clock.settle()
