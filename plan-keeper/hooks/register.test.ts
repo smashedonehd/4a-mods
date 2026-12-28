@@ -76,13 +76,13 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     band = await $.ui.mount({ ...BAND, surface })
     expect(JSON.stringify(await band.drawn())).not.toContain('"engine"')
     if (surface === 'terminal') {
-      expect((await band.find({ type: 'Text', text: /1\/3/ }))?.text).toBe('1/3')
+      expect((await band.find({ type: 'Text', text: /1\/3/ }))?.text).toBe('1/3 tasks')
       expect((await band.find({ type: 'Text', text: /next:/ }))?.text).toBe('· next: Write the parser')
     } else {
       // Elsewhere the row is one picture: the figures are its texts
       const row = await band.find({ type: 'Svg' })
       const texts = String(row?.props.source).match(/[^<>]+(?=<\/text>)/g)
-      expect(texts).toEqual(['P', '1/3', 'Write the parser', '33%'])
+      expect(texts).toEqual(['P', '1/3 tasks', 'Write the parser', '33%'])
     }
     await band.press({ key: 'pane' })
     expect([...h.panes]).toEqual(['plan-keeper'])

@@ -1,5 +1,5 @@
 // The reviews' slow inputs, at the reviews' sizes. Each bound is three times
-// the slowest of three runs when written (at least 100 ms, so a pause for
+// the slowest run when written (at least 100 ms, so a pause for
 // garbage collection cannot fail a 4 ms case), and never over the 1,500 ms
 // budget. A case gets three tries and passes on its fastest: a busy machine
 // slows some runs, while an input that is slow by nature is slow every time.
@@ -23,8 +23,10 @@ const hook = (text: string) => () => {
   const data = readBlocks([text], run)
   if (typeof data !== 'string') trimBlocks(data, none, { run, maxChars: text.length })
 }
-// Measured with node 24 on the author's machine: 97, 155, 153, 97, 653, 90 ms at most.
-const BOUND = { chain28: 300, chain80: 470, obj190: 460, idmap: 300, keys200k: 1500, dense: 270 }
+// Measured in the runtime of `claude plugin test` (Claude Code 2.1.357) on the
+// author's machine, about 2 to 6 times slower here than node 24: 292, 834, 775,
+// 421, 1195, 294 ms at most over five runs of the suite, three tries in each.
+const BOUND = { chain28: 880, chain80: 1500, obj190: 1500, idmap: 1270, keys200k: 1500, dense: 890 }
 const records = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i, name: `n${i}`, v: i * 1.5, w: `x${i}` })))
 
 test('perf: a key of 40,000 capitals, and 2,000 keys of 2,000', () => {

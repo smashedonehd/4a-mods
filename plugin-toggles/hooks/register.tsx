@@ -1282,6 +1282,22 @@ function pendingBanner($: any, e: any, count: number, canReload: boolean) {
   )
 }
 
+// The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
+// what has no such key (the engine's mode labels) first. Same rule in plugin-toggles, prompt-translate and savvy-progress: change all three.
+const FOOTER = ['cli', 'open', 'translate']
+const footerRow = (drawn: any, mine: any): any[] => {
+  const at = (c: any) => FOOTER.indexOf(c?.props?.key)
+  const row = drawn?.props?.key === 'footer' ? (drawn.children ?? []) : [drawn]
+  return [...row, mine].sort((a, b) => at(a) - at(b))
+}
+
+// Only with `focus` does it come forward from behind another mod's pane; shown, it leaves the keys where they are.
+// Behind the desktop app's own tabs it still counts as shown, and neither a plain open nor `focus` brings it out.
+const openPane = async ($: any) => {
+  const isBehind = (await $.ui.panes()).some((p: any) => p.id === PANE && p.isPlaced && !p.isShown)
+  return $.ui.open({ id: PANE, title: 'Toggles', ...(isBehind && { focus: true }) })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1292,22 +1308,39 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'toggles' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'Toggles' })
+    await openPane($)
     return { text: 'Toggles pane opened.' }
+  })
+
+  // Another mod asks for a tab by writing its name to a `togglesTab` value of
+  // its own state. /toggles would wait for the end of a running turn.
+  on('state.set', { key: 'togglesTab' as 'tab' }, async ($, e: any, next) => {
+    const r = await next(e)
+    // Written through an atom with a shape, the value lies one level deeper
+    const to = e.value?.value ?? e.value
+    if (r.value?.isSet && TABS.includes(to)) {
+      await update($, tab, () => to)
+      // The engine leaves a pane nobody asked for by hand undrawn in a narrow terminal
+      const opened = await openPane($)
+      if (!opened.isPlaced) $.ui.toast('No room for the Toggles pane here: /toggles opens it')
+    }
+    return r
   })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button } = $.ui.resolve(e)
-    const hint = await next(e)
+    const drawn = await next(e)
     const pending = await read($, dirty)
     return (
-      <Box>
-        {hint}
-        <Button
-          key="open"
-          label={pending > 0 ? `⚙ Toggles · ${pending} pending` : '⚙ Toggles'}
-          onPress={() => $.ui.open({ id: PANE, title: 'Toggles' })}
-        />
+      <Box key="footer" gap={1}>
+        {footerRow(
+          drawn,
+          <Button
+            key="open"
+            label={pending > 0 ? `⚙ Toggles · ${pending} pending` : '⚙ Toggles'}
+            onPress={() => openPane($)}
+          />,
+        )}
       </Box>
     )
   })

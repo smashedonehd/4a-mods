@@ -18,6 +18,7 @@ import {
   trimJsonWhy,
   clip,
   clipEnd,
+  cutLong,
   isFiller,
   isNamed,
   keyClass,
@@ -904,4 +905,43 @@ test('the note is its header lines, a blank line, then the body', () => {
     '',
     'BODY',
   ])
+})
+
+// ---------- long shell output ----------
+
+const FILE = 'C:/r/out.txt'
+
+test('a long output keeps whole lines at both ends, CRLF and a last line without its end included', () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `row ${i + 1} `.padEnd(70, '.'))
+  const text = lines.join('\r\n')
+  const [head = '', tail = ''] = cutLong(text, FILE).split(/\[Connector Trim\].*\n/)
+  expect(text.startsWith(head) && head.endsWith('\r\n')).toBe(true)
+  expect(text.endsWith(tail) && tail.startsWith('row ')).toBe(true)
+  for (const end of [head, tail]) expect(end.length > 5_900 && end.length <= 6_000).toBe(true)
+  const left = text.length - head.length - tail.length
+  const [from, to] = [head.split('\n').length, 400 - tail.split('\n').length]
+  expect(cutLong(text, FILE)).toContain(
+    `[Connector Trim] ${to - from + 1} lines (${String(left).replace(/(\d{3})$/, ',$1')} characters) left out here, lines ${from}-${to}. This output in full: ${FILE}\n`,
+  )
+})
+
+test('left-out error lines carry their own line numbers, at most 20 lines and 2,000 characters', () => {
+  const pad = 'fine\n'.repeat(2000)
+  const listed = (middle: string) => cutLong(pad + middle + pad, FILE).split('\n').filter(l => /^\d+: /.test(l))
+  expect(listed('0 errors, no failures\nTypeError: x\nnpm FAIL\nfailover ready\n')).toEqual(['2002: TypeError: x', '2003: npm FAIL'])
+  expect(listed('error\n'.repeat(50))).toHaveLength(20)
+  expect(cutLong(pad + 'error\n'.repeat(50) + pad, FILE)).toContain('20 of 50')
+  const long = listed(`${'e'.repeat(500)} error ${'f'.repeat(500)}\n`.repeat(20))
+  expect(long.join('\n').length).toBeLessThanOrEqual(2000)
+  expect(long[0]).toMatch(/^2001: e{99} error f+$/)
+})
+
+test('a short line beside a very long one does not stand for a whole end', () => {
+  const text = `head\n${'a'.repeat(20_000)}\ntail`
+  const [head = '', tail = ''] = cutLong(text, FILE).split(/\n\[Connector Trim\].*\n/)
+  expect([head.length, tail.length]).toEqual([6000, 6000])
+})
+
+test('a line cut inside never splits a surrogate pair', () => {
+  for (const lead of ['', 'x']) expect(cutLong(`${lead}${'😀'.repeat(20_000)}y`, FILE)).not.toMatch(/\p{Cs}/u)
 })

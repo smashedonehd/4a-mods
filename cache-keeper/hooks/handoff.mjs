@@ -55,12 +55,15 @@ const RULES = `Rules:
 2. Review the whole conversation, not the last few turns.
 3. Never invent state. A section with nothing to report says "none"; never drop a section.
 4. Absolute paths always. If a plan file drove the session, name it first under "Key files". When the facts list an active plan from Plan Keeper, that is the plan file: write its path exactly as listed.
-5. Every open item says who wants it: "User asked" (the user's own request), "My own idea (confirm with the user before acting)" (anything you proposed or noticed), "Deferred by rule (the user does this)" (a rule, hook or permission kept you from it; name the rule), "Open (needs the user's answer)".
+5. Every open item says who wants it: "User asked" (the user's own request; one that was put off stays here, marked "put off"), "My own idea (confirm with the user before acting)" (anything you proposed or noticed), "Deferred by rule (the user does this)" (a rule, hook or permission kept you from it; name the rule), "Open (needs the user's answer)".
 6. Background shell IDs go under "Running state" with how to stop them. So does every subagent the facts list as still running: its ID (SendMessage reaches it by that ID), its task, and what the next agent does with its report, which arrives in the fresh chat.
 7. No git state from memory (branch, dirty files, last commits): Cache Keeper reads git live when the handoff is sent. Say what you changed, not what git would say.
 8. Never write an API key, token or password; say where it lives instead.
 9. "Pick up here" comes from "User asked" or "Open", never from "My own idea".
-10. Terse and concrete, no emojis, no retrospective. Under 1,500 words.`
+10. Terse and concrete, no emojis, no retrospective. Under 1,500 words.
+11. Cache Keeper adds the user's own messages after your reply, word for word, under "## The user's own words": do not write that section. Write what the messages alone cannot show: what a short answer ("yes", "2") decided, which wish was changed or withdrawn, what is done. If this chat started from a handoff, keep each decision and constraint of it that still holds.
+12. The facts may list the open items of an earlier handoff. Every one of them, and every part of an item that lists several, goes to one of two places: it stays in "Deferred + open questions", reworded or updated as needed, or "Decisions locked + what shipped" names it once as closed, with the reason in a few words. A closed one is not in "Deferred + open questions" too: the next handoff would read it as open. "User asked" and "Deferred by rule" close only when done or withdrawn by the user; "Open (needs the user's answer)" only when answered or when it no longer matters; "My own idea" also when the user was told of it and passed over it. The word limit is no reason to leave one out.
+13. A pull request the facts show as MERGED or CLOSED is not open work, whatever the chat said of it last.`
 
 // ---- paths ----------------------------------------------------------------
 
@@ -217,6 +220,23 @@ export function gatherFacts(messages) {
   }
 }
 
+// The command that asks GitHub for a pull request's state; null for a reference
+// that is no owner/repo#n
+export function prCommand(ref) {
+  const m = /^([A-Za-z0-9][\w-]*\/(?!\.{1,2}#)[\w.-]+)#(\d+)$/.exec(ref)
+  return m && ['gh', 'pr', 'view', m[2], '--repo', m[1], '--json', 'state,mergedAt,closedAt']
+}
+
+// Its answer as "OPEN", "MERGED 2026-01-02" or "CLOSED 2026-01-02", '' for any
+// other (throws when it is no JSON object): what else a pull request holds is
+// other people's text, not for the prompt
+export function prState(stdout) {
+  const pr = JSON.parse(stdout)
+  if (pr.state === 'OPEN') return 'OPEN'
+  const at = { MERGED: pr.mergedAt, CLOSED: pr.closedAt }[pr.state]
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at) ? `${pr.state} ${at.slice(0, 10)}` : ''
+}
+
 // The subagents still at work whose reports come to the main chat: the live
 // agent list (AgentInfo rows) minus finished ones, nested ones (they report to
 // their parent agent) and a plugin's (its hook gets the answer), with the
@@ -241,6 +261,8 @@ const SECRETS = [
   /\bAIza[0-9A-Za-z_-]{35}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g,
+  // Other services' keys of the same make (abc_live_...)
+  /\b[a-z]{2,10}_(?:live|test)_(?=[A-Za-z]*\d)[A-Za-z0-9]{16,}/g,
   /\bglpat-[A-Za-z0-9_-]{20,}/g,
   /\bnpm_[A-Za-z0-9]{30,}/g,
 ]
@@ -250,9 +272,12 @@ const USERINFO = /(\/\/[^\s:/@]+:)[^\s@/]+@/g
 const ENV_PASS = /\b([A-Z][A-Z0-9_]*PASS(?:WORD)?=["']?)([^\s"',;<>]{6,})/g
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi
 const BASIC = /\b(Authorization:\s*Basic\s+)[A-Za-z0-9+/]{12,}=*/gi
+// SetEnvironmentVariable('MY_API_KEY', '...'), a pair in a list; two names in a
+// list ("API_KEY", "AUTH_TOKEN") are no pair
+const ENV_PAIR = /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?)["']\s*,\s*["'])(?![A-Z]+(?:_[A-Z]+)+["'])([^"'\s]{8,})(?=["'])/g
 // After a letter or digit it is part of a longer word (tokens:); after _ it is
 // the end of a name (MY_API_TOKEN=)
-const ASSIGNED = /(?<![A-Za-z0-9])((?:api[_-]?key|secret|token|password|passwd|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;<>]{8,})/gi
+const ASSIGNED = /(?<![A-Za-z0-9])((?:api[_-]?key|secret|token|password|passwd|heslo|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;<>]{8,})/gi
 
 // Where a secret lives, not the secret: a path of two or more parts (no + or
 // =, which base64 has), an upper-case env name, process.env.X, or a dotted
@@ -269,6 +294,55 @@ function isReference(value) {
   return REFERENCES.some((re) => re.test(v))
 }
 
+// ---- the chat's task list ----------------------------------------------------
+
+const LIST_TOOL = 'mcp__ccd_turn__update_plan' // the desktop app's task list
+const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
+
+// The chat's task list as its calls left it: { open, done }, the texts of its
+// steps, one in progress marked, and last, the app's last step when only it runs:
+// the app checks that one off at a turn's normal end, which no call tells. Reads the
+// calls as Plan Keeper does (applyPlanUpdate, record and lastRunning in
+// plan-keeper/hooks/register.mjs), since the chat may run without it.
+export function openTasks(messages) {
+  let list = []
+  const move = (from, to) => {
+    const x = list.find((t) => t.status === from)
+    if (x) x.status = to
+    return x
+  }
+  for (const u of (messages || []).flatMap((m) => (m && m.toolUses) || [])) {
+    if (!u || u.isError) continue
+    const e = u.input || {}
+    const whole = u.tool === 'TodoWrite' ? e.todos : u.tool === LIST_TOOL ? e.items : null
+    if (Array.isArray(whole)) list = whole.map((x) => ({ text: String((x && x.content) || ''), status: String((x && x.status) || 'pending'), app: u.tool === LIST_TOOL }))
+    if (u.tool === LIST_TOOL) {
+      for (const n of [].concat(e.done || [])) if (list[n - 1]) list[n - 1].status = 'completed'
+      if (e.advance) {
+        const at = list.indexOf(move('in_progress', 'completed'))
+        const next = list.find((t, i) => i > at && t.status === 'pending')
+        if (next) next.status = 'in_progress'
+      }
+      if (list[e.start - 1]) list[e.start - 1].status = 'in_progress'
+    } else if (u.tool === WRAP_TOOL) {
+      // The app checks the running step off, unless the turn stops on a question
+      if (!e.blocked && !e.ask) while (move('in_progress', 'completed'));
+    } else if (u.tool === 'TaskCreate') {
+      const id = (u.result && u.result.task && u.result.task.id) || (/#(\w+)/.exec(u.text || '') || [])[1]
+      list.push({ id: String(id || ''), text: String(e.subject || ''), status: 'pending' })
+    } else if (u.tool === 'TaskUpdate') {
+      const x = list.find((t) => t.id && t.id === String(e.taskId))
+      if (!x) continue
+      if (e.subject) x.text = String(e.subject)
+      if (e.status) x.status = e.status
+    }
+  }
+  const running = list.filter((t) => t.status === 'in_progress')
+  const last = running.length === 1 && running[0].app && !list.slice(list.indexOf(running[0])).some((t) => t.status === 'pending') ? running[0] : null
+  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(last.text, 300) : '' }
+}
+
 // Anything shaped like a secret, cut out: { text, count }
 export function redact(input) {
   let count = 0
@@ -277,7 +351,7 @@ export function redact(input) {
   text = text.replace(USERINFO, (_, lead) => (count++, lead + SECRET + '@'))
   text = text.replace(BEARER, (_, lead) => (count++, lead + SECRET))
   text = text.replace(BASIC, (_, lead) => (count++, lead + SECRET))
-  text = text.replace(ENV_PASS, (all, lead, value) => (value.startsWith(SECRET) || isReference(value) ? all : (count++, lead + SECRET)))
+  for (const re of [ENV_PASS, ENV_PAIR]) text = text.replace(re, (all, lead, value) => (value.startsWith(SECRET) || isReference(value) ? all : (count++, lead + SECRET)))
   text = text.replace(ASSIGNED, (all, lead, value) => (value === SECRET || isReference(value) ? all : (count++, lead + SECRET)))
   return { text, count }
 }
@@ -296,21 +370,427 @@ function shellLine(s) {
   return `${s.id}: ${s.what || 'background shell'}${s.killed ? ' (stopped)' : ''}`
 }
 
-// What the user typed, newest last; wrappers (<command-name>, notices) left out
-function userRequests(messages, max = 20) {
-  return (messages || [])
-    .filter((m) => m && m.role === 'user' && String(m.text || '').trim() && !String(m.text).trim().startsWith('<'))
-    .map((m) => clip(String(m.text).trim().replace(/\s+/g, ' '), 300))
-    .slice(-max)
+// ---- the user's own words --------------------------------------------------
+
+// Code copies these into every handoff and the next one takes them over: a model
+// that rewrites a handoff from a handoff loses a third of the user's wishes by
+// the second clear.
+
+// The first words of a handoff sent to a fresh chat (continuationHead)
+export const HANDOFF_LEAD = 'Handoff from my previous session'
+// Those of its line about the first reply (firstReply): Cache Keeper's own text, no part of the handoff
+export const FIRST_REPLY = 'Start your reply to this message, before any tool call,'
+const WORDS_HEADING = "## The user's own words"
+const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
+const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
+const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
+// Behind the note, in its line: hasWords() takes no other shape. Every later handoff says it
+// again, so it names no chat
+const GAP_NOTE = " Messages of the user's may be missing here: a transcript that holds them could not be found or read. Where a wish or a rule may be among them, ask the user."
+const SAYS_GAP = new RegExp(`\\n${WORDS_HEADING}\\n[^\\n]*${GAP_NOTE}(?:\\n|$)`)
+// About 8k tokens of Czech, the section's limit in characters
+const WORDS_MAX = 25000
+const WORDS_CUT = ' [... cut ...] '
+// The section's first row once messages were dropped; the next handoffs add to it
+const WORDS_GONE = /^\[Oldest messages left out for length: (\d+)\]$/
+
+// Put around a message by Claude Code or by an artifact's page, not typed
+const ADDED = /<(system-reminder|artifact-view-context|launch-selected-element)\b[^>]*>[\s\S]*?<\/\1>/g
+const ADDED_BEFORE = new RegExp(`^(?:\\s*${ADDED.source})+\\s*`)
+// At a line's start: one row may join several messages said in a row
+const CALL_LEAD = /^Spoken on a voice call[^:\n]*:\s*/gm
+const COMMAND = /^<command-(?:name|message)>/
+const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/
+// A skill's row starts with its message, a built-in or a mod's command's with its name
+const SKILL = /^<command-message>[\s\S]*?<command-name>\/?([^<]+)<\/command-name>/
+const HANDOFF_SKILL = /^(?:cache-keeper:)?session-handoff$/
+// A word that says nothing of what a chat is about: a skill's name alone
+export const isSkillName = (word) => /^\/[^\s/]+$/.test(word)
+// In the user's place in a transcript, but not typed by the user (someone else
+// may have written an artifact's comment)
+const NOT_TYPED = /^(?:<(?:local-command|bash-|task-notification|agent-message|cross-session|side-sessions-event|ci-monitor-event|scheduled-task|wake\b|create-pr-command)|\[Request interrupted|\[SYSTEM NOTIFICATION|\[Artifact comment|\[From the app, not the user|(?:Background|Task) \(from the session that started this one\)|The app was quit while you were working|Another Claude session sent|The cache-keeper plugin sent a message:|This session is being continued|Stop hook feedback|Base directory for this skill)/
+// In the place of an answer to a question, written by the app
+const NO_ANSWER = /^\[User (?:did not answer this question|dismissed) /
+// What the user wrote when refusing a tool call or a plan: its result ends with it
+const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S]+)$/
+// A key pasted with nothing that names it: long, unbroken, both cases and digits
+const BARE_KEY = /(?<![\w/\\-])(?=[A-Z\d]*[a-z])(?=[a-z\d]*[A-Z])(?=(?:[A-Za-z]*\d){3})[A-Za-z\d]{32,}/g
+// Half an emoji does not survive a write to disk
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+// What the user typed or said in one message, '' for none: what Claude Code puts
+// around it comes off, a skill gives its name and text, another slash command (and
+// the skill that writes the handoff, which would pile up) its text when it is a
+// sentence. The terminal names a picture in the text ([Image #1]), the app does not.
+function ownText(raw, hasPicture = false) {
+  let text = raw.replace(ADDED, '').trim().replace(CALL_LEAD, '')
+  if (COMMAND.test(text)) {
+    const [, skill = ''] = SKILL.exec(text) || []
+    text = ((COMMAND_ARGS.exec(text) || [])[1] || '').trim()
+    if (skill && !HANDOFF_SKILL.test(skill)) text = `/${skill} ${text}`.trim()
+    else if (text.split(/\s+/).length < 3) return ''
+  }
+  if (NOT_TYPED.test(text)) return ''
+  const picture = !hasPicture || /\[Image #\d/.test(text) ? '' : text ? ' (with a picture)' : '(only a picture)'
+  return text.replace(BARE_KEY, SECRET) + picture
+}
+
+// A paste as Claude Code marks it in a message. Its own tags in one get a backslash.
+const PASTED = /(?<!\n)\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">$/gm
+const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
+// The first line of a handoff as it is sent, not of a text about one
+const SENT_LEAD = `${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )`
+// From the lead of a sent one to its title stands no section heading and no other lead:
+// without the first a quoted lead swallows the handoff behind it, without the second a
+// paste of many lead lines takes quadratic time
+const HANDOFF_START = new RegExp(`^(?:${SENT_LEAD}(?:(?!\\n(?:## |${SENT_LEAD}))[\\s\\S])*?\\n)?${HEADINGS[0]}:`, 'gm')
+
+// The handoffs a paste consists of, as sent or as saved, one cut short too; [] for any
+// other paste, also a text of the user's under the same title. A handoff quoted in one of
+// the user's messages is indented there, so it starts none.
+function handoffsIn(pasted) {
+  const starts = [...pasted.matchAll(HANDOFF_START)].map((m) => m.index)
+  const parts = starts.map((at, i) => pasted.slice(at, starts[i + 1]))
+  return starts[0] === 0 && parts.every((p) => p.includes('\n' + HEADINGS[1])) ? parts : []
+}
+
+// A row of userRows(), behind each handoff the user pasted into it as a row of its own, as
+// if it had been sent. The row keeps what was typed around it, and as a paste what the
+// paste holds behind a handoff.
+function splitPastes(row) {
+  const message = String(row.text || '').replace(/\r\n?/g, '\n')
+  if (NOT_TYPED.test(bareText(message).trim())) return [row]
+  const handoffs = []
+  const text = message.replace(PASTED, (paste, id, content) => {
+    const parts = handoffsIn(unescaped(content).trimStart())
+    const rests = parts.map((part) => {
+      const handoff = part.startsWith(HANDOFF_LEAD) ? part : `${HANDOFF_LEAD}\n\n${part}`
+      const { rest } = wordsIn(handoff)
+      handoffs.push({ at: row.at, text: handoff.slice(0, handoff.length - rest.length) })
+      // A lone dash is a row cut short
+      return /[^\s-]/.test(rest) ? `\n\n<pasted_content id="${id}">\n${rest.trim()}\n</pasted_content id="${id}">` : ''
+    })
+    return parts.length ? rests.join('') : paste
+  })
+  return handoffs.length ? [...handoffs, { ...row, text }] : [row]
+}
+
+const contentText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n') : '')
+
+// The user's messages in a transcript JSONL, in order: { at, text, hasPicture }. A message
+// sent while Claude worked is an attachment row and never reaches
+// $.session.messages(); an answer in a question dialog and the reason for refusing
+// a tool call are a tool's result. A handoff in a paste is a row of its own.
+export function userRows(jsonl) {
+  const out = []
+  for (const line of String(jsonl || '').split(/\r?\n/)) {
+    if (!line.includes('"user"') && !line.includes('queued_command')) continue
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!row || row.isSidechain || row.isMeta || row.isCompactSummary) continue
+    const at = typeof row.timestamp === 'string' ? row.timestamp : ''
+    const queued = row.type === 'attachment' && row.attachment && row.attachment.type === 'queued_command' ? row.attachment : null
+    if (!queued && row.type !== 'user') continue
+    const answers = !queued && row.toolUseResult && row.toolUseResult.answers
+    if (answers && typeof answers === 'object') {
+      for (const [q, a] of Object.entries(answers)) if (!NO_ANSWER.test(a)) out.push({ at, text: `(asked: ${clip(q, 200)}) ${a}` })
+      continue
+    }
+    if (queued && queued.commandMode !== 'prompt') continue
+    const { kind, name, asUser } = (queued || row).origin || {}
+    const content = queued ? queued.prompt : row.message && row.message.content
+    const text = contentText(content)
+    const blocks = Array.isArray(content) ? content.filter(Boolean) : []
+    // Beside a tool's result a picture is the tool's
+    const hasPicture = blocks.some((b) => b.type === 'image') && !blocks.some((b) => b.type === 'tool_result')
+    // Another session's message, a notification and a plugin's prompt are not the
+    // user's. Cache Keeper sends two that are: a message it held while a handoff was
+    // written, and the handoff, which holds the words of the chats before. Claude Code's
+    // plan pane sends the user's comments
+    if (!kind || kind === 'human' || (kind === 'plugin' && (name === 'cache-keeper' ? asUser || text.startsWith(HANDOFF_LEAD) : name === 'cc-plugin-plan' && asUser))) out.push({ at, text, hasPicture })
+    // Typed while accepting the plan this prompt carries
+    if (row.planFeedback) out.push({ at, text: row.planFeedback })
+    for (const b of blocks) {
+      // Older versions write no field; in newer ones a paragraph of Claude Code's own follows in the text
+      const said = b.type === 'tool_result' && b.is_error && (row.userFeedback || (REFUSED.exec(contentText(b.content)) || [])[1])
+      if (said && !NOT_TYPED.test(said)) out.push({ at, text: `(refusing a tool call) ${said}` })
+    }
+  }
+  return out.flatMap(splitPastes)
+}
+
+// A transcript as readInto() fills it: the rows of userRows(), `marks` how many of them stand
+// before each compaction in it (by the uuid of its boundary row), `ids` the sessions it may
+// have come from, `isRead` that reading it did not fail, `isTaken` that its rows are in use, and
+// `cut` where it goes on from another one, when it does:
+// - { uuid, at } at a compaction: Claude Code copied only the rows from the boundary on, and
+//   the transcript that has the same boundary holds what the user said before it;
+// - { id, at } with a plan the user accepted with "clear context": its prompt names the
+//   transcript of session `id`, which holds what the user said up to then.
+export const newTranscript = (file = '') => ({ file, rows: [], marks: new Map(), cut: null, ids: [], hasBegun: false, isRead: false, isTaken: false })
+
+// The session whose accepted plan a prompt carries, undefined for any other prompt. The plan
+// stands before the path and may quote another one, and so may what the user typed, at the end
+const PLAN_FROM = /read the full transcript at: [^\n]*[\\/]([\w-]+)\.jsonl$/gm
+function planFrom(row) {
+  if (!row.origin || row.origin.kind !== 'auto-continuation') return undefined
+  const text = contentText(row.message && row.message.content)
+  const typed = row.planFeedback && text.endsWith(row.planFeedback) ? row.planFeedback.length : 0
+  return [...text.slice(0, text.length - typed).matchAll(PLAN_FROM)].at(-1)?.[1]
+}
+
+// Whole lines of a transcript, the next ones each time
+export function readInto(t, jsonl) {
+  const lines = jsonl.split('\n')
+  let from = 0
+  const takeRows = (to) => {
+    t.rows.push(...userRows(lines.slice(from, to).join('\n')))
+    from = to
+  }
+  lines.forEach((line, i) => {
+    if (t.hasBegun && !line.includes('"compact_boundary"') && !line.includes('"derived-from"')) return
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!row) return
+    if (row.type === 'derived-from' && Array.isArray(row.sessions)) {
+      t.ids.push(...row.sessions.filter((s) => s && s.id && (s.via === 'fork' || s.via === 'compact')).map((s) => s.id))
+    } else if (row.type === 'system' && row.subtype === 'compact_boundary') {
+      if (!t.hasBegun) t.cut = { uuid: row.uuid, at: row.timestamp }
+      // Claude Code may repeat a boundary further down, also the one a transcript begins at
+      else if (row.uuid && !t.marks.has(row.uuid) && !(t.cut && t.cut.uuid === row.uuid)) {
+        takeRows(i)
+        t.marks.set(row.uuid, t.rows.length)
+      }
+      t.hasBegun = true
+    } else if (!t.hasBegun && (row.type === 'user' || row.type === 'assistant') && !row.isCompactSummary && !row.isMeta && !row.isSidechain) {
+      const id = planFrom(row)
+      if (id) t.cut = { id, at: row.timestamp }
+      t.hasBegun = true
+    }
+  })
+  takeRows(lines.length)
+}
+
+// The rows of `t` from before a cut, null when `t` is not the transcript that holds them. For a
+// plan `t` is a file of the session it names, which may be cut short: one with nothing in it is
+// none, unless it goes on from another one itself
+export function rowsBefore(cut, t) {
+  if (cut.uuid) return t.marks.has(cut.uuid) ? t.rows.slice(0, t.marks.get(cut.uuid)) : null
+  const rows = t.isRead ? t.rows.filter((r) => !(r.at > cut.at)) : []
+  return rows.length || (t.isRead && t.cut) ? rows : null
+}
+
+// The messages a handoff's own section holds, as they were, and what follows the
+// section: text typed after a handoff in the prompt box, a message sent with it
+export function wordsIn(handoff) {
+  const at = handoff.lastIndexOf('\n' + WORDS_HEADING + '\n')
+  const lines = at < 0 ? [] : handoff.slice(at + WORDS_HEADING.length + 2).split('\n')
+  const words = []
+  // Below the note, which may stand alone (GAP_NOTE): what follows it then was typed there
+  let i = lines.findIndex((l, n) => n > 0 && l)
+  while (i >= 0 && i < lines.length) {
+    // An empty line of a message holds two spaces, which may be trimmed on the way. No
+    // empty line stands between two messages: a dash behind one is other text
+    let next = i
+    while (lines[next] === '') next++
+    const line = lines[next] || ''
+    if (next === i && line.startsWith('- ')) words.push(line.slice(2))
+    else if (words.length && line.startsWith('  ')) words[words.length - 1] += '\n'.repeat(next - i + 1) + line.slice(2)
+    else break
+    i = next + 1
+  }
+  // Before 1.19.2 a joined handoff was stored whole as one message. The chat it
+  // started read no other words, so it is always the first
+  const { said, handoff: stored } = handoffIn(words[0], true)
+  if (hasWords(stored)) {
+    const inner = wordsIn(stored)
+    words.splice(0, 1, ...[...inner.words, said.trim(), inner.rest.trim()].filter(Boolean))
+  }
+  return { words, rest: i < 0 ? '' : lines.slice(i).join('\n') }
+}
+
+// Whether a handoff behind other text can come apart with no word lost. A cut in the
+// note may have swallowed the start of a message; a heading typed later hides the real one
+function hasWords(handoff) {
+  const [, section, more] = handoff.split(`\n${WORDS_HEADING}\n`)
+  return more === undefined && HAS_WORDS.test(section)
+}
+const HAS_WORDS = new RegExp(`^(?:(?!\\[\\.\\.\\. cut).)*(?:\\n\\n- |${GAP_NOTE}(?:\\n|$))`)
+
+// A message without what was put around it, its line ends as \n
+const bareText = (text) => String(text || '').replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(ADDED_BEFORE, '')
+const isHandoff = (bare) => bare.startsWith(HANDOFF_LEAD) && /^[^\n]{0,3}\(saved at |\n# Session Handoff/.test(bare.slice(HANDOFF_LEAD.length))
+// The same behind other text, where someone may only talk about a handoff
+const HANDOFF_BEHIND = new RegExp(`^${SENT_LEAD}`, 'gm')
+
+// A message's handoff and what the user said before it, '' for none. The app joins
+// the lines of a voice call and the handoff sent after them into one row. A handoff
+// behind typed text is a paste and stays part of the message (splitPastes took a marked
+// one out); a stored message lost its call lead, so there the two look alike, but for a
+// marked paste. Of two the last counts: the user's text may stand between them.
+export function handoffIn(text, isStored = false) {
+  const bare = bareText(text)
+  if (!isStored && isHandoff(bare)) return { said: '', handoff: bare }
+  const at = isStored || bare.startsWith('Spoken on a voice call') ? [...bare.replace(PASTED, (paste) => 'x'.repeat(paste.length)).matchAll(HANDOFF_BEHIND)].at(-1)?.index : undefined
+  return { said: bare.slice(0, at), handoff: at === undefined ? '' : bare.slice(at) }
+}
+
+// "Open (needs the user's answer): none.", "User asked: none open.", not "Open: none of
+// them fits" nor "none open; the merge waits": what says more may be an item
+const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
+
+// Whether a row is a handoff that says messages are missing
+export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
+
+// A section of a handoff, from its first line on, '' for none
+const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
+
+// The minute a handoff was saved, from its file's name in the first line, '' for none
+const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) || [])[1] || ''
+
+// Whether a handoff is a later one of the same chain: it begins with every message the
+// earlier one has, so that one's open items went into its own, reworded. Where the length
+// limit took or cut a message the two do not match, and the items of both stand.
+function isLater(handoff, earlier) {
+  if (!savedAt(earlier) || savedAt(handoff) <= savedAt(earlier)) return false
+  const words = wordsIn(handoff).words.map(unescaped)
+  const before = wordsIn(earlier).words.map(unescaped)
+  return before.length > 0 && before.every((w, i) => words[i] === w)
+}
+
+// The open items of the handoff a chat started from, each with its continuation
+// lines, from userRows(): the file on disk may be gone or pruned. One sent again
+// (a rewind) brings its items once, an older one the user pasted beside it none.
+export function openItems(rows) {
+  const items = []
+  const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
+  for (const handoff of handoffs) {
+    if (handoffs.some((other) => isLater(other, handoff))) continue
+    for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
+      if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
+      else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
+    }
+  }
+  return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
+}
+
+// What the user typed or said in a row, '' for none
+const wordOf = ({ text, hasPicture }) => ownText(bareText(text), hasPicture)
+const userMessages = (messages) => (messages || []).filter((m) => m && m.role === 'user')
+
+// The first row of a chat that says something: a handoff, another session's brief or a
+// message of the user's that is more than a skill's name
+const firstRow = (rows) => rows.find((row) => {
+  const word = wordOf(row)
+  return handoffIn(row.text).handoff || (word ? !isSkillName(word) : BRIEF.test(bareText(row.text).trim()))
+})
+
+// Whether openItems() all come from the handoff the chat started from. One that came
+// later may be another chat's, pasted by the user
+function areItemsFromStart(rows = []) {
+  const start = firstRow(rows)
+  return rows.every((r) => !handoffIn(r.text).handoff || r.text === start.text)
+}
+
+// Where a chat started, from userRows() and the messages: { handoff } the section
+// of the handoff it started from, { brief } its first prompt when another session or
+// a schedule sent it, { said } the user's first message, which may be empty. Past
+// MESSAGES_MAX the first message given is not the chat's first
+const MESSAGES_MAX = 4096 // the most $.session.messages() gives
+const CLEARED = /^<(?:local-command|command-(?:name|message)>\/?clear<)/
+const BRIEF = /^(?:(?:Background|Task) \(from the session that started this one\)|Another Claude session sent|<(?:cross-session|scheduled-task)\b)/
+function chatStart(rows, messages) {
+  const start = firstRow(rows)
+  const { handoff } = handoffIn(start && start.text)
+  if (handoff) return { handoff: sectionOf(handoff, 'Where it started').trim() }
+  const said = start ? wordOf(start) : ''
+  if ((messages || []).length >= MESSAGES_MAX) return { said }
+  const first = (userMessages(messages).map((m) => bareText(m.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
+  if (!BRIEF.test(first)) return { said }
+  return { brief: first.length > WORDS_MAX ? first.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
+}
+
+// Every message of the user, oldest first: those the chat's handoff brought, then
+// the chat's own. A row seen twice (a compaction repeats rows) counts once.
+export function ownWords(rows) {
+  const seen = new Set()
+  const carried = []
+  const own = []
+  for (const { at, text, hasPicture } of rows) {
+    const key = at + ' ' + text
+    if (at && seen.has(key)) continue
+    seen.add(key)
+    // A handoff is not cleaned as a whole: a tag one of its messages names would
+    // take the messages after it along
+    const { said, handoff } = handoffIn(text)
+    const isWhole = said && !hasWords(handoff)
+    const { words, rest } = wordsIn(isWhole ? '' : handoff)
+    // Of a second handoff, pasted by the user, only what the first does not hold
+    const had = carried.map(unescaped)
+    // The last ones may have come with it as they were typed (addWords)
+    for (const word of words.map((w) => ownText(w)).filter(Boolean)) {
+      const i = had.indexOf(unescaped(word))
+      if (i < 0) carried.push(word)
+      else had.splice(i, 1)
+    }
+    own.push(...[ownText(isWhole ? said + handoff : said, hasPicture), ownText(rest)].filter(Boolean))
+  }
+  return [...carried, ...own]
+}
+
+// userRows() from $.session.messages() rows, for a chat without a transcript file.
+// They name no origin, so another plugin's prompt counts here. A skill's bare name does
+// not: most are run by the model or a plugin
+export const messageRows = (messages) => userMessages(messages).flatMap((m) => splitPastes({ at: '', text: m.text })).filter((row) => !COMMAND.test(bareText(row.text).trim()) || !isSkillName(wordOf(row)))
+
+// A message as a row of the section, which wordsIn() reads back
+const wordsRow = (t) => '- ' + t.replace(/\n/g, '\n  ')
+
+// A handoff with messages the user sent after it was written: whole, as the section's
+// last rows, so that the next handoff takes each over as it does the rest
+export function addWords(handoff, words) {
+  // A section without words has its note alone (GAP_NOTE)
+  const lead = wordsIn(handoff).words.length ? '\n' : handoff.includes(`\n${WORDS_HEADING}\n`) ? '\n\n' : `\n\n${WORDS_HEADING}\n${WORDS_NOTE}\n\n`
+  return handoff + (words.length ? lead + words.map(wordsRow).join('\n') : '')
+}
+
+// The handoff's last section, '' without words. Over the limit the longest
+// messages lose their middle first; the oldest go only when that is not enough.
+// hasGap: messages may be missing, which its note says.
+export function wordsSection(all, hasGap = false, note = WORDS_NOTE) {
+  if (!all.length && !hasGap) return ''
+  const words = all.filter((w) => !WORDS_GONE.test(w))
+  const row = (cap) => (t) => wordsRow(t.length > cap + WORDS_CUT.length ? (t.slice(0, Math.ceil(cap * 0.7)) + WORDS_CUT + t.slice(-Math.floor(cap * 0.3))).replace(LONE_SURROGATE, '') : t)
+  const size = (rows) => rows.reduce((n, r) => n + r.length + 1, 0)
+  let rows
+  for (const cap of [WORDS_MAX, 8000, 4000, 2000, 1000, 500, 300]) {
+    rows = words.map(row(cap))
+    if (size(rows) <= WORDS_MAX) break
+  }
+  let left = size(rows)
+  let from = 0
+  while (left > WORDS_MAX) left -= rows[from++].length + 1
+  const gone = all.reduce((n, w) => n + Number((WORDS_GONE.exec(w) || [])[1] || 0), from)
+  return [WORDS_HEADING, note + (hasGap ? GAP_NOTE : ''), '', ...(gone ? [`- [Oldest messages left out for length: ${gone}]`] : []), ...rows.slice(from)].join('\n')
 }
 
 // Plan Keeper's active plan as facts lines: its path and counts, then its open
-// items; [] with none
+// items and a word on its ticks; [] with none
 const planCount = (plan) => `${plan.open} of ${plan.total} items open`
+
+const PLAN_TICKS = 'Plan Keeper ticks the last step by itself when a turn ends, so a ticked last step is not proof that it was done: if it was not, say so.'
 
 export function planLines(plan) {
   if (!plan) return []
-  return [`Active plan (Plan Keeper): ${plan.path}, ${planCount(plan)}`, ...plan.rows.map((r) => '  ' + r)]
+  return [`Active plan (Plan Keeper): ${plan.path}, ${planCount(plan)}`, ...plan.rows.map((r) => '  ' + r), PLAN_TICKS]
 }
 
 // The facts block the fork reads and the draft is built from
@@ -329,10 +809,11 @@ function factsBlock(g) {
     list(g.facts.shells.map(shellLine)),
     'Subagents still running (live agent list; their reports arrive in the fresh chat):',
     list((g.facts.agents || []).map(agentLine)),
-    'Pull requests:',
+    'Pull requests (the state GitHub gave just now, dates in UTC; none given: not known):',
     list(g.facts.prs),
     'Links:',
     list(g.facts.links),
+    ...(g.openItems && g.openItems.length ? [`Open items of ${areItemsFromStart(g.rows) ? 'the handoff this chat started from' : 'a handoff sent or pasted into this chat'} (rule 12 says where each goes):`, ...g.openItems.map((t, i) => `${i + 1}. ${t}`)] : []),
   ].join('\n')
 }
 
@@ -389,17 +870,48 @@ ${transcriptText(g.rawMessages)}
 ${forkPrompt(g)}`
 }
 
+// The draft's open list: what code can know, each part under where it comes from.
+// The lead lines are no list items, so openItems() does not read them as open work.
+const TASKS_MAX = 40
+function draftOpen(g, hasWords) {
+  const plan = g.facts.plan
+  const tasks = openTasks(g.rawMessages)
+  // A step as planFacts() writes it
+  const rowOf = (t) => '- [ ] ' + clip(t.replace(/ \(in progress\)$/, ''), 120)
+  const done = tasks.done.map(rowOf)
+  const isPlanned = (t) => !!plan && plan.rows.includes(rowOf(t))
+  const fresh = tasks.open.filter((t) => !isPlanned(t))
+  const more = fresh.splice(TASKS_MAX).length
+  const parts = [
+    plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r) => r + (done.includes(r) ? " (done in this chat's task list)" : ''))],
+    fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t), ...(more ? [`- and ${more} more`] : [])],
+    tasks.last && !isPlanned(tasks.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, unless on a question, so it may be done:", '- ' + tasks.last],
+    g.openItems && g.openItems.length && [`${areItemsFromStart(g.rows) ? 'Open when this chat started, says the handoff before it' : 'Open in a handoff sent or pasted into this chat'}. Not checked since, some may be done:`, ...g.openItems.map((t) => '- ' + t)],
+  ].filter(Boolean)
+  return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')
+}
+
 // The model-free draft, saved before the fork: the facts and the user's own
-// requests in the handoff's sections, so a failed fork still leaves a start
+// messages in the handoff's sections, so a failed fork still leaves a start
 export function draftText(g) {
-  const asks = userRequests(g.rawMessages)
-  const first = asks[0] || 'unknown'
+  const rows = g.rows || messageRows(g.rawMessages)
+  const words = g.words || ownWords(rows)
+  const asks = words.filter((t) => !WORDS_GONE.test(t))
+  const { handoff, brief, said } = chatStart(rows, g.rawMessages)
+  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : clip(said || asks.find((t) => !isSkillName(t)) || asks[0], 300) || 'unknown'
+  const next = asks.length
+    ? `Confirm with the user where the last request under "The user's own words" stands before acting on it.`
+    : brief
+      ? 'Compare the brief under "Where it started" with the files and git, then ask the user what is next.'
+      : g.openItems && g.openItems.length
+        ? 'Compare the open items above with the files and git, then ask the user what is next.'
+        : 'Ask the user what is next.'
   return `# Session Handoff: draft without the model step (${g.cwd})
 
-This draft was saved by Cache Keeper before the model wrote the handoff, from the transcript alone. It holds no decisions. Read the user's requests and the files, then ask the user what is next.
+This is a draft: Cache Keeper built it from the transcript by code alone, before the model step that writes the handoff. It holds no decisions and cannot tell what was finished. Check it against the files before relying on it.
 
 ## Where it started
-${first}
+${start}
 
 ## Decisions locked + what shipped
 - unknown: the model step did not finish
@@ -411,22 +923,24 @@ ${list([...(g.facts.plan ? [`Plan file: \`${g.facts.plan.path}\` (${planCount(g.
 - Background processes: ${g.facts.shells.length ? g.facts.shells.map(shellLine).join('; ') : 'none'}
 - Subagents still running: ${(g.facts.agents || []).length ? g.facts.agents.map(agentLine).join('; ') + ': their reports arrive in this chat' : 'none'}
 - Dev servers / ports: unknown
-- Open worktrees / branches: see the live git state above
+- Open worktrees / branches: unknown, ask git
 - Pull requests and links: ${[...g.facts.prs, ...g.facts.links.slice(-5)].join(', ') || 'none'}
+- Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
 
 ## Verification: how to confirm things still work
 - none recorded
 
 ## Deferred + open questions
-${list(asks.slice(-10).map((a) => `User asked: ${a}: status unknown`))}
-- Skills used: ${g.facts.skills.join(', ') || 'none'}; MCP servers: ${g.facts.servers.join(', ') || 'none'}
+${draftOpen(g, asks.length > 0)}
 
 ## Pick up here
-Confirm with the user where the last request above stands before acting on it.
-`
+${next}
+
+${wordsSection(words, g.hasGap, DRAFT_WORDS_NOTE)}`.trimEnd() + '\n'
 }
 
-// The fork's reply as the handoff: fences and any preamble before the heading off
+// The fork's reply as the handoff: fences and any preamble before the heading off,
+// and a section of the user's words it wrote after the handoff it started from
 export function cleanReply(text) {
   let t = String(text || '').trim()
   const fenced = /^```[\w-]*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(t)
@@ -435,7 +949,7 @@ export function cleanReply(text) {
   if (m) t = t.slice(m.index)
   // A preamble before a fenced reply leaves the closing fence unpaired
   if ((t.match(/^```/gm) || []).length % 2) t = t.replace(/\r?\n```\s*$/, '').trim()
-  return t
+  return t.replace(/^## The user['\u2019]s own words[^\n]*\n[\s\S]*?(?=^## |(?![\s\S]))/m, '').trim()
 }
 
 // The headings a handoff lacks: [] when every section is there
@@ -487,6 +1001,7 @@ export function parseTranscript(jsonl) {
         toolUses.push(u)
       } else if (b.type === 'tool_result' && byId.has(b.tool_use_id)) {
         const c = b.content
+        if (b.is_error) byId.get(b.tool_use_id).isError = true
         byId.get(b.tool_use_id).text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && x.text) || '').join('\n') : ''
       }
     }
@@ -533,14 +1048,33 @@ export function goalInTranscript(jsonl) {
 
 export const PRUNE_DAYS = 30
 
+// How long a saved latest handoff stays eligible for "continue", also after a restart
+export const LATEST_HOURS = 12
+export const LATEST_MAX_AGE = LATEST_HOURS * 3600e3
+
+// The latest-handoff files: latest-<folder hash>-<session id>.json per chat, and the
+// folder's single slot latest-<folder hash>.json an older version wrote (id: '')
+export function latestName(name) {
+  const m = /^latest-([0-9a-f]+)(?:-([A-Za-z0-9-]+))?\.json$/.exec(String(name))
+  return m ? { key: m[1], id: m[2] || '' } : null
+}
+
 // Only names the mod writes: <date>-...-<id8>[-<n>][.draft].md (-<n>: a second
 // handoff of one chat in the same minute)
 const HANDOFF_NAME = /^\d{4}-\d{2}-\d{2}-[A-Za-z0-9-]+-[0-9a-f]{8}(?:-\d+)?(?:\.draft)?\.md$/
 
-// The dated handoffs to delete: handoff files older than PRUNE_DAYS, except the
-// newest of each chat still open (liveIds: session ids, or their first 8 chars)
-export function pruneNames(entries, nowMs, liveIds) {
+// The handoff files to delete. Dated handoffs: older than PRUNE_DAYS, except the
+// newest of each chat still open (liveIds: session ids, or their first 8 chars).
+// Latest files: used (usedNames) or older than LATEST_HOURS, except a chat still
+// open's own; the old folder slot has no chat to spare.
+export function pruneNames(entries, nowMs, liveIds, usedNames = []) {
   const live = new Set([...liveIds].map((x) => String(x).slice(0, 8)))
+  const used = new Set(usedNames)
+  const latestCutoff = nowMs - LATEST_MAX_AGE
+  const stale = (entries || [])
+    .filter((e) => e && e.kind === 'file' && latestName(e.name))
+    .filter((e) => (used.has(e.name) || e.mtimeMs < latestCutoff) && !live.has(latestName(e.name).id.slice(0, 8)))
+    .map((e) => e.name)
   const files = (entries || []).filter((e) => e && e.kind === 'file' && HANDOFF_NAME.test(e.name))
   const newest = new Map() // id8 -> name of its newest file
   for (const f of files) {
@@ -551,7 +1085,7 @@ export function pruneNames(entries, nowMs, liveIds) {
   }
   const keep = new Set([...newest.values()].map((f) => f.name))
   const cutoff = nowMs - PRUNE_DAYS * 24 * 3600e3
-  return files.filter((f) => f.mtimeMs < cutoff && !keep.has(f.name)).map((f) => f.name)
+  return [...files.filter((f) => f.mtimeMs < cutoff && !keep.has(f.name)).map((f) => f.name), ...stale]
 }
 
 // ---- the offer threshold ----------------------------------------------------

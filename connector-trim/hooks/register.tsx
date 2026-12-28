@@ -7,6 +7,7 @@ import {
   MARK,
   NL,
   chunks,
+  cutLong,
   fmt,
   head,
   leftOut,
@@ -19,6 +20,7 @@ import {
   restore,
   Run,
   safe,
+  SHELL_MAX,
   stamp,
   taskOf,
   textsOf,
@@ -31,6 +33,7 @@ import {
   wordsOf,
 } from './trim.ts'
 import type { Row } from './trim.ts'
+import { isObject } from './json.ts'
 
 const NAME = 'connector-trim'
 const ZERO: Totals = { results: 0, before: 0, after: 0, helperCalls: 0, helperIn: 0, helperOut: 0 }
@@ -52,6 +55,11 @@ const LEDGER_ROTATE = 3_000_000
 // Retention runs at session start and again after this many saves.
 const PRUNE_EVERY = 25
 const DAY_MS = 86_400_000
+// The tools whose long output cut_shell_output cuts, and the field that holds it.
+const SHELL = /^(Bash|PowerShell|Grep)$/
+const outputOf = (tool: string, result: unknown) => (isObject(result) ? result[tool === 'Grep' ? 'content' : 'stdout'] : undefined)
+// Claude Code's own marker where it cut an output and kept no full copy.
+const CUT_BY_ENGINE = /\n\.\.\. \[\d+ (?:characters|lines) truncated\] \.\.\.\n/
 // Keys of a tool call's input that are the engine's, not the tool's arguments.
 const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
 
@@ -60,6 +68,7 @@ type Config = {
   targetChars: number
   condenseText: boolean
   helper: boolean
+  cutShell: boolean
   budgetMs: number
   skip: readonly string[]
   only: readonly string[]
@@ -86,6 +95,7 @@ function configOf(o: PluginOptions): Config {
     targetChars: num(o.trim_target_chars, 500),
     condenseText: o.condense_text === true,
     helper: o.use_helper === true,
+    cutShell: o.cut_shell_output === true,
     budgetMs: num(o.time_budget_ms, 0),
     skip: strs(o.skip),
     only: strs(o.only),
@@ -338,7 +348,7 @@ async function takeFull($: EngineInterface) {
 async function freePath($: EngineInterface, e: Call, tool: string, ext: 'json' | 'txt') {
   const [{ results }, now] = await Promise.all([dirsOf($), $.clock.now()])
   const { server, name } = partsOf(tool)
-  const base = `${results}/${stamp(now)}-${safe(server)}-${safe(name)}-${safe(String(e.tool_use_id ?? '').slice(-8))}`
+  const base = `${results}/${stamp(now)}-${safe(server || 'shell')}-${safe(name || tool)}-${safe(String(e.tool_use_id ?? '').slice(-8))}`
   let path = `${base}.${ext}`
   for (let n = 2; await $.fs.exists(path); n++) {
     if (n > 1000) throw new Error('a thousand results in one second share this name')
@@ -463,6 +473,51 @@ async function shorten(
   }
 }
 
+// ---------- long shell and search output ----------
+
+// The record of a Bash, PowerShell or Grep call with its long output cut, or
+// undefined to send it as it came. Past about 30,000 characters the record
+// holds only the first part of a shell's output and names Claude Code's file
+// with all of it; that file is read, so a part is never saved as the whole.
+async function cutShell($: EngineInterface, cfg: Config, e: Call, tool: string, ran: { result?: unknown; text?: string }) {
+  const started = Date.now()
+  const whole = async (why: string) => {
+    await log($, `${tool}: passed whole, ${why}`)
+    return undefined
+  }
+  if (!isObject(ran.result)) return undefined
+  const { persistedOutputPath: path, persistedOutputSize: size, ...rest } = ran.result
+  let text = outputOf(tool, rest)
+  if (typeof text !== 'string' || rest.isImage || rest.structuredContent || rest.interrupted || rest.backgroundTaskId) return undefined
+  if (path === undefined && text.length <= SHELL_MAX) return undefined
+  if ((await $.store.get('off')) === true) return undefined
+  if (path !== undefined) {
+    const st = await $.fs.stat(String(path))
+    if (st.size > SAVE_MAX_BYTES) return await whole(`${fmt(st.size)} bytes is more than one saved file holds`)
+    const full = String(await $.fs.read(String(path)))
+    // Output that is not UTF-8 reads back at another size: a copy of it would be
+    // damaged. The part ends at a byte count, maybe inside a character.
+    if (new TextEncoder().encode(full).length !== size || !full.includes(text.replace(/\u{fffd}+$/u, ''))) return await whole("Claude Code's file is not the whole of this output")
+    text = full
+  } else if (CUT_BY_ENGINE.test(text)) return await whole('Claude Code cut it and kept no full copy')
+  if (text.length <= SHELL_MAX) return undefined
+  if (bytes(text) > SAVE_MAX_BYTES) return await whole(`${fmt(bytes(text))} bytes is more than one saved file holds`)
+
+  const file = await freePath($, e, tool, 'txt')
+  const cut = cutLong(text, file)
+  if (Date.now() - started >= cfg.budgetMs) return await whole(`took too long (over ${fmt(cfg.budgetMs)} ms)`)
+  try {
+    await $.fs.write(file, text)
+  } catch (err) {
+    return await whole(`the full output could not be saved: ${message(err)}`)
+  }
+  // What Claude would have read: for an output in Claude Code's file, only its short preview.
+  const before = ran.text?.length ?? text.length
+  await ledger($, e, tool, 'cut', before, cut.length, null)
+  await update($, totals, t => ({ ...t, results: t.results + 1, before: t.before + tokens(before), after: t.after + tokens(cut.length) }))
+  return { ...rest, [tool === 'Grep' ? 'content' : 'stdout']: cut }
+}
+
 // ---------- the command ----------
 
 async function status($: EngineInterface, cfg: Config) {
@@ -476,6 +531,7 @@ async function status($: EngineInterface, cfg: Config) {
     cfg.helper
       ? `use_helper is on: a result still over ${fmt(cfg.targetChars)} characters after trimming is sent as it is, with your request, to ${cfg.model}. Other text ${cfg.condenseText ? 'is sent too' : 'reaches Claude whole'} (condense_text).`
       : 'use_helper is off: no model is ever called, and text that is not JSON reaches Claude whole.',
+    ...(cfg.cutShell ? [`cut_shell_output is on: Bash, PowerShell and Grep output over ${fmt(SHELL_MAX)} characters keeps its start and end.`] : []),
     `This chat: ${t.results} result${t.results === 1 ? '' : 's'} shortened, about ${fmt(t.before)} → ${fmt(t.after)} tokens${
       t.helperCalls > 0 ? `; ${t.helperCalls} helper calls, ${fmt(t.helperIn)} tokens in, ${fmt(t.helperOut)} out` : ''
     }.`,
@@ -540,6 +596,47 @@ export const register: Register = (on, options) => {
       if (reply === undefined) return ran
       if (++saves % PRUNE_EVERY === 0) await prune($, cfg).catch(() => 0)
       return { result: reply }
+    } catch (err) {
+      await log($, `${tool}: failed, the plain result was sent: ${message(err)}`)
+      return ran
+    }
+  }).catch((_$, e, next) => next(e))
+
+  if (!cfg.cutShell) return
+  // What the tool itself put out, undefined when another plugin's hook replaced
+  // or objected to it: a result that differs is that plugin's. Hooks' notes to
+  // Claude go with the result they came with, so a cut result has to bring them.
+  const made = new Map<string, unknown>()
+  const notes = new Map<string, string[]>()
+  const keep = (id: string, more: readonly string[] = []) => more.length > 0 && notes.set(id, [...(notes.get(id) ?? []), ...more])
+  on('classic.PreToolUse', { tool: SHELL }, async (_$, e, next) => {
+    const answer = await next(e)
+    keep(String(e.tool_use_id), answer.additionalContext)
+    return answer
+  })
+  on('classic.PostToolUse', { tool_name: SHELL }, async (_$, e, next) => {
+    const answer = await next(e)
+    keep(e.tool_use_id, answer.additionalContext)
+    const isTheirs = answer.updatedToolOutput !== undefined || answer.block !== undefined || answer.preventContinuation
+    made.set(e.tool_use_id, isTheirs ? undefined : outputOf(e.tool_name, e.tool_response))
+    return answer
+  })
+  on('tool.call', { tool: SHELL }, async ($, e, next) => {
+    const tool = String(e.tool)
+    const id = String(e.tool_use_id)
+    const ran = await next(e)
+    const context = [...(ran.context ?? []), ...(notes.get(id) ?? [])]
+    notes.delete(id)
+    const isTheirs = made.has(id) && made.get(id) !== outputOf(tool, ran.result)
+    made.delete(id)
+    // No `ref`: the call was denied, or another mod answered in place of the tool.
+    if (isTheirs || ran.isError === true || ran.ref === undefined) return ran
+    if (!wanted(tool, cfg)) return ran
+    try {
+      const result = await cutShell($, cfg, e as unknown as Call, tool, ran)
+      if (result === undefined) return ran
+      if (++saves % PRUNE_EVERY === 0) await prune($, cfg).catch(() => 0)
+      return { result, ...(context.length > 0 ? { context } : {}) } as unknown as typeof ran
     } catch (err) {
       await log($, `${tool}: failed, the plain result was sent: ${message(err)}`)
       return ran

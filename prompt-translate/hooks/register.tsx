@@ -53,6 +53,21 @@ async function fill($: any, text: string) {
 // quick presses cannot both start; the atom only redraws the button.
 let running = false
 
+// Whether the desktop's footer held EN at its last ask. Until it does, the
+// desktop keeps EN on its own line above the prompt, as elsewhere.
+let inFooter = false
+// shortcut: the footer reports no width of its own, so EN leaves it when the chat is narrower than
+// its controls and the model label take together; use the slot's width once it has one
+const FOOTER_COLUMNS = 60
+// The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
+// what has no such key (the engine's mode labels) first. Same rule in plugin-toggles, prompt-translate and savvy-progress: change all three.
+const FOOTER = ['cli', 'open', 'translate']
+const footerRow = (drawn: any, mine: any): any[] => {
+  const at = (c: any) => FOOTER.indexOf(c?.props?.key)
+  const row = drawn?.props?.key === 'footer' ? (drawn.children ?? []) : [drawn]
+  return [...row, mine].sort((a, b) => at(a) - at(b))
+}
+
 // False when one was already running and this one did not start.
 async function once($: any, work: () => Promise<void>) {
   if (running) return false
@@ -100,7 +115,7 @@ export const register: Register = on => {
   // what is typed after its name.
   on('command.run', { command: 'translate' }, async ($, e) => {
     const text = e.args.trim()
-    if (text === '') return { text: 'Type the text after /translate, or press 🌐 EN above the prompt.' }
+    if (text === '') return { text: 'Type the text after /translate, or press 🌐 EN by the prompt.' }
     const started = await once($, async () => {
       const out = await translate($, text)
       if (out !== undefined) await fill($, out)
@@ -108,8 +123,27 @@ export const register: Register = on => {
     return started ? {} : { text: 'A translation is already running. Try again when it is done.' }
   })
 
+  // Desktop: EN is a button in the footer. The other surfaces, and a window too
+  // narrow for the footer's controls, keep it on its line above the prompt.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') return next(e)
+    const [drawn, busy] = await Promise.all([next(e), read($, isBusy)])
+    const fits = (e.viewport?.columns ?? FOOTER_COLUMNS) >= FOOTER_COLUMNS
+    if (fits !== inFooter) {
+      inFooter = fits
+      void $.ui.invalidate('ui.render')
+    }
+    if (!fits) return drawn
+    const { Box, Button } = $.ui.resolve(e)
+    return (
+      <Box key="footer" gap={1}>
+        {footerRow(drawn, <Button key="translate" label={busy ? '🌐 Translating…' : '🌐 EN'} dimColor={busy} onPress={() => translateDraft($)} />)}
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey || (e.surface === 'desktop' && inFooter)) return next(e)
     const { Box, Button } = $.ui.resolve(e)
     // The other mods' bands keep the full width above; EN sits on its own line at
     // the end, next to the prompt it translates. Claude Code's own placeholder

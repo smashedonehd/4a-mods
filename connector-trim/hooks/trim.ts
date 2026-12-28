@@ -728,6 +728,56 @@ export function chunks(text: string, size: number) {
   return parts
 }
 
+// ---------- long shell and search output ----------
+
+// Output up to SHELL_MAX characters is left alone; of a longer one about
+// SHELL_END characters stay at each end.
+export const SHELL_MAX = 16_000
+const SHELL_END = 6_000
+const ERROR_LINES = 20
+const ERROR_CHARS = 2_000
+const ERROR_LINE = 300
+// "0 errors" and "no errors" are no errors.
+const ERROR = /(?<!\b(?:0|no) )(?:error|exception|traceback|fatal|panic|denied|cannot|not found|fail(?:ed|ures?|ing)?\b)/i
+
+// The start and the end of `text` in whole lines, and between them where the
+// whole output is and which left-out lines look like errors, numbered as in
+// `file`. An end that whole lines would leave under half full is cut inside a
+// line.
+export function cutLong(text: string, file: string) {
+  const upTo = text.lastIndexOf(NL, SHELL_END - 1) + 1
+  const start = upTo > SHELL_END / 2 ? upTo : safeEnd(text, SHELL_END)
+  const back = text.length - SHELL_END
+  const next = text.indexOf(NL, back - 1) + 1
+  const end = next > 0 && next < back + SHELL_END / 2 ? next : safeStart(text, back)
+  const isInside = text[start - 1] !== NL || text[end - 1] !== NL
+
+  const first = text.slice(0, start).split(NL).length
+  const lines = text.slice(start, end).split(NL)
+  if (lines.at(-1) === '') lines.pop()
+  const shown: string[] = []
+  let found = 0
+  let chars = 0
+  lines.forEach((line, i) => {
+    const m = ERROR.exec(line)
+    if (!m) return
+    found++
+    const at = line.length > ERROR_LINE ? Math.max(0, m.index - 100) : 0
+    const s = `${first + i}: ${line.slice(safeStart(line, at), safeEnd(line, at + ERROR_LINE)).trim()}`
+    if (shown.length === ERROR_LINES || chars + s.length + 1 > ERROR_CHARS) return
+    chars += s.length + 1
+    shown.push(s)
+  })
+
+  const n = lines.length
+  return [
+    text.slice(0, start) + (text[start - 1] === NL ? '' : NL) +
+      `[Connector Trim] ${fmt(n)} line${n === 1 ? '' : 's'} (${fmt(end - start)} characters) left out here, lines ${first}-${first + n - 1}${isInside ? ', cut inside a line' : ''}. This output in full: ${file}`,
+    ...(found > 0 ? [`Left-out lines that look like errors, ${shown.length} of ${found}, numbered as in that file:`, ...shown] : []),
+    text.slice(end),
+  ].join(NL)
+}
+
 // ---------- the helper prompt's tags ----------
 
 const TAGS = ['data', 'task', 'call']

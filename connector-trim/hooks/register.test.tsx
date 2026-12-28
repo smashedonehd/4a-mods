@@ -57,7 +57,7 @@ type World = {
   deny?: string
   // Results handed out one per call, before `result`.
   queue?: unknown[]
-  // What the tool call returns, whole, in place of a result.
+  // What the tool call returns, whole, in place of a result; a function gets the call.
   ran?: unknown
   env?: Record<string, string>
   // Milliseconds the conversation, or a look for a free saved name, takes.
@@ -65,8 +65,8 @@ type World = {
   files?: Record<string, string>
   stat?: Record<string, { size: number; mtimeMs: number }>
   store?: boolean
-  // A path whose stat or read fails as if access were denied.
-  bad?: { stat?: string; read?: string }
+  // A path whose stat or read, or a folder whose writes, fail as if access were denied.
+  bad?: { stat?: string; read?: string; write?: string }
 }
 
 // Everything beneath the mod: files by forward-slash path, home at
@@ -79,8 +79,10 @@ const world = (on: any, w: World) => {
   mock.clock(on, { now: NOW })
   if (w.store !== false) mock.store(on)
   on('fs.exists', async (_: unknown, e: any): Promise<any> => {
+    // Looked up first, answered later: two looks at the same moment both find a name free.
+    const value = at(e) in files || Object.keys(files).some(p => p.startsWith(`${at(e)}/`))
     if (w.slow?.exists && at(e).startsWith(`${RESULTS}/`)) await sleep(w.slow.exists)
-    return { value: at(e) in files || Object.keys(files).some(p => p.startsWith(`${at(e)}/`)) }
+    return { value }
   })
   on('fs.read', (_: unknown, e: any): any => {
     if (w.bad?.read === at(e)) throw new Error('EACCES')
@@ -88,6 +90,7 @@ const world = (on: any, w: World) => {
     return { value: files[at(e)] }
   })
   on('fs.write', (_: unknown, e: any): any => {
+    if (w.bad?.write && at(e).startsWith(w.bad.write)) throw new Error('EACCES')
     files[at(e)] = e.text
     return { value: undefined }
   })
@@ -128,8 +131,9 @@ const world = (on: any, w: World) => {
     return { value: r ?? ok(NOTE) }
   })
   const runs = { n: 0 }
-  on('tool.call', (): any => {
+  on('tool.call', (_: unknown, e: any): any => {
     runs.n += 1
+    if (typeof w.ran === 'function') return w.ran(e)
     if (w.deny !== undefined) return { deny: w.deny }
     if (w.ran !== undefined) return w.ran
     if (w.queue?.length) return { result: w.queue.shift() }
@@ -992,4 +996,255 @@ test('a USERPROFILE that is no Windows path (as WSL hands over) gives way to HOM
   const { files } = world(on, { result: block(SMALL), env: { USERPROFILE: '/mnt/c/Users/x', HOME: 'C:\\Users\\x' } })
   await call($)
   expect(saved(files)).toHaveLength(1)
+})
+
+// ---------- cut_shell_output ----------
+
+const CUT = { options: { cut_shell_output: true } }
+// `chars` characters of numbered 80-character lines, one line in the middle an error.
+const output = (chars: number) => {
+  const n = Math.ceil(chars / 80)
+  const mid = n >> 1
+  return Array.from({ length: n }, (_, i) => (i + 1 === mid ? `line ${i + 1} ERROR: part 7731 failed` : `line ${i + 1} `).padEnd(79, 'x') + '\n')
+    .join('')
+    .slice(0, chars)
+}
+// What core answers for a shell command: its record, and the text Claude would read.
+const shell = (stdout: string, extra: Record<string, unknown> = {}) => ({
+  ref: 1,
+  result: { stdout, stderr: '', interrupted: false, isImage: false, ...extra } as Record<string, unknown>,
+  text: stdout,
+})
+const KEPT = 'C:\\Users\\x\\.claude\\projects\\p\\s1\\tool-results\\b1.txt'
+const KEPT_AT = KEPT.split('\\').join('/')
+// An output Claude Code shortened: the first 30,000 characters in the record,
+// all of it in its own file.
+const shortened = (whole: string, extra: Record<string, unknown> = {}) => ({
+  files: { [KEPT_AT]: whole },
+  ran: { ...shell(whole.slice(0, 30_000), { persistedOutputPath: KEPT, persistedOutputSize: new TextEncoder().encode(whole).length, ...extra }), text: 'preview' },
+})
+const bash = async ($: any, extra: Record<string, unknown> = {}, tool = 'Bash'): Promise<any> =>
+  await $.tool.call({ tool, command: 'x', tool_use_id: 'toolu_0000aaaa', ...extra })
+const pathIn = (text: string) => /This output in full: (.+)/.exec(text)?.[1] ?? ''
+
+test('shell output of 16,000 characters is untouched, one more is cut', CUT, async ($, on) => {
+  let out = output(16_000)
+  const { files } = world(on, { ran: () => shell(out) })
+  expect((await bash($)).result.stdout).toBe(out)
+  expect(saved(files)).toEqual([])
+  out = output(16_001)
+  const cut = (await bash($)).result.stdout
+  expect(cut).toContain('[Connector Trim]')
+  expect(cut.length).toBeLessThan(15_000)
+  expect(files[pathIn(cut)]).toBe(out)
+  expect(ledger(files)).toMatchObject([{ tool: 'Bash', action: 'cut', before: 4001 }])
+})
+
+test('PowerShell output and Grep content are cut, their other fields kept', CUT, async ($, on) => {
+  const out = output(18_000)
+  const { files } = world(on, {
+    ran: (e: any) => (e.tool === 'Grep' ? { ref: 1, result: { mode: 'content', numLines: 225, content: out }, text: out } : shell(out)),
+  })
+  const ps = (await bash($, {}, 'PowerShell')).result
+  expect(ps.stdout).toContain('ERROR: part 7731')
+  expect(ps.interrupted).toBe(false)
+  const grep = (await bash($, {}, 'Grep')).result
+  expect(grep.content).toContain('ERROR: part 7731')
+  expect([grep.mode, grep.numLines]).toEqual(['content', 225])
+  expect(saved(files).map(p => files[p])).toEqual([out, out])
+})
+
+test('output Claude Code shortened is cut from its whole file, never from the part', CUT, async ($, on) => {
+  const whole = output(40_000)
+  const { files } = world(on, shortened(whole))
+  const { result } = await bash($)
+  expect(result.stdout).toContain('250: line 250 ERROR: part 7731 failed')
+  expect(result.stdout.endsWith(whole.slice(-5000))).toBe(true)
+  expect(files[pathIn(result.stdout)]).toBe(whole)
+  // With these two left in, Claude would read a 2,000 character preview of the cut.
+  expect('persistedOutputPath' in result || 'persistedOutputSize' in result).toBe(false)
+  expect(ledger(files)).toMatchObject([{ before: 2 }])
+})
+
+test('a part that ends inside a character still belongs to its file', CUT, async ($, on) => {
+  const whole = output(29_999) + '😀'.repeat(3000)
+  const w = shortened(whole)
+  w.ran.result.stdout = whole.slice(0, 29_999) + String.fromCodePoint(0xfffd)
+  const { files } = world(on, w)
+  expect(files[pathIn((await bash($)).result.stdout)]).toBe(whole)
+})
+
+test("a file that is not the output's whole is never taken for it", CUT, async ($, on) => {
+  const whole = output(40_000)
+  const { ran } = shortened(whole)
+  const { files } = world(on, { ran, files: { [KEPT_AT]: whole.slice(0, 35_000) } })
+  expect((await bash($)).result).toEqual(ran.result)
+  files[KEPT_AT] = 'y'.repeat(40_000)
+  expect((await bash($)).result).toEqual(ran.result)
+  delete files[KEPT_AT]
+  expect((await bash($)).result).toEqual(ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('output that is not UTF-8 is left as it came: a copy would be damaged', CUT, async ($, on) => {
+  // Read as UTF-8, one byte becomes a replacement character of three.
+  const whole = output(40_000) + String.fromCodePoint(0xfffd)
+  const w = shortened(whole, { persistedOutputSize: 40_001 })
+  const { files } = world(on, { ...w, stat: { [KEPT_AT]: { size: 40_001, mtimeMs: NOW } } })
+  expect((await bash($)).result).toEqual(w.ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('an output of many bytes but at most 16,000 characters is untouched', CUT, async ($, on) => {
+  const w = shortened('漢'.repeat(15_000))
+  const { files } = world(on, w)
+  expect((await bash($)).result).toEqual(w.ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('a search result over 4 MB is left as it came', CUT, async ($, on) => {
+  const content = output(4_000_001)
+  const { files } = world(on, { ran: { ref: 1, result: { mode: 'content', content }, text: 'preview' } })
+  expect((await bash($, {}, 'Grep')).result.content.length).toBe(4_000_001)
+  expect(saved(files)).toEqual([])
+})
+
+test('the status names the option and counts the cuts, and old files are cleared after 25 of them', CUT, async ($, on) => {
+  const old = `${RESULTS}/old.txt`
+  const { files } = world(on, { ran: shell(output(20_000)), stat: { [old]: { size: 1000, mtimeMs: NOW - 8 * DAY } } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // It turns old during the session: the clearing at the start did not see it.
+  files[old] = 'x'.repeat(1000)
+  for (let i = 0; i < 25; i++) await bash($, { tool_use_id: `toolu_${i}` })
+  expect(files[old]).toBe(CLEARED_TEXT)
+  const { text } = await command($, '')
+  expect(text).toContain('cut_shell_output is on')
+  expect(text).toContain('25 results shortened, about 125,000')
+})
+
+test('output over what one saved file holds is left as it came', CUT, async ($, on) => {
+  const w = shortened(output(40_000), { persistedOutputSize: 4_000_001 })
+  const { files } = world(on, { ...w, stat: { [KEPT_AT]: { size: 4_000_001, mtimeMs: NOW } } })
+  expect((await bash($)).result).toEqual(w.ran.result)
+  expect(saved(files)).toEqual([])
+  expect(files[LOG]).toContain('more than one saved file holds')
+})
+
+test('one line of 100,000 characters is cut inside the line', CUT, async ($, on) => {
+  const whole = `${'a'.repeat(50_000)} fatal: disk full ${'b'.repeat(49_982)}`
+  expect(whole).toHaveLength(100_000)
+  const { files } = world(on, shortened(whole))
+  const cut = (await bash($)).result.stdout
+  expect(cut.split('\n')).toHaveLength(5)
+  expect(cut).toContain('1 line (88,000 characters) left out here, lines 1-1, cut inside a line')
+  expect(cut).toContain('fatal: disk full')
+  expect(files[pathIn(cut)]).toBe(whole)
+})
+
+test('a failed command keeps its error text and stays failed', CUT, async ($, on) => {
+  const text = `Exit code 3\n${output(20_000)}`
+  // As a string, and as a record: neither is cut.
+  let result: unknown = `Error: ${text}`
+  const { files } = world(on, { ran: () => ({ ref: 1, isError: true, result, text }) })
+  expect(await bash($)).toMatchObject({ isError: true, result, text })
+  result = shell(text).result
+  expect(await bash($)).toMatchObject({ isError: true, result, text })
+  expect(saved(files)).toEqual([])
+})
+
+test('output that cannot be saved reaches Claude whole', CUT, async ($, on) => {
+  const out = output(20_000)
+  const { files } = world(on, { ran: shell(out), bad: { write: RESULTS } })
+  expect((await bash($)).result.stdout).toBe(out)
+  expect(files[LOG]).toContain('the full output could not be saved')
+})
+
+test('without the option shell output is untouched', async ($, on) => {
+  const out = output(20_000)
+  const { files } = world(on, { ran: shell(out) })
+  expect((await bash($)).result.stdout).toBe(out)
+  expect(saved(files)).toEqual([])
+})
+
+test('a time budget of 0 passes shell output whole', { options: { cut_shell_output: true, time_budget_ms: 0 } }, async ($, on) => {
+  const out = output(20_000)
+  const { files } = world(on, { ran: shell(out) })
+  expect((await bash($)).result.stdout).toBe(out)
+  expect(saved(files)).toEqual([])
+})
+
+test('/connector-trim off and the never-trim list hold for shell output', { options: { cut_shell_output: true, skip: ['PowerShell'] } }, async ($, on) => {
+  const out = output(20_000)
+  world(on, { ran: shell(out) })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect((await bash($, {}, 'PowerShell')).result.stdout).toBe(out)
+  await command($, 'off')
+  expect((await bash($)).result.stdout).toBe(out)
+  await command($, 'on')
+  expect((await bash($)).result.stdout).toContain('[Connector Trim]')
+})
+
+test('Read, web pages, skills, agents and MCP documents stay whole', CUT, async ($, on) => {
+  const out = output(20_000)
+  const { files } = world(on, { ran: shell(out) })
+  for (const tool of ['Read', 'WebFetch', 'Skill', 'Agent', 'mcp__docs__get_doc']) expect((await bash($, {}, tool)).result.stdout).toBe(out)
+  expect(saved(files)).toEqual([])
+})
+
+test("a result another plugin's hook replaced or objected to is left alone, its notes go with a cut one", CUT, async ($, on) => {
+  const out = output(20_000)
+  let made = out
+  let isWrapped = false
+  let answer: Record<string, unknown> = {}
+  on('classic.PreToolUse', (): any => ({ additionalContext: ['before'] }))
+  on('classic.PostToolUse', (): any => answer)
+  const { files } = world(on, {
+    ran: async (e: any) => {
+      await $.classic.PostToolUse({ tool_name: e.tool, tool_input: {}, tool_response: { stdout: made }, tool_use_id: e.tool_use_id })
+      return { ...shell(out), ...(isWrapped ? { context: ['a mod'] } : {}) }
+    },
+  })
+  for (answer of [{ updatedToolOutput: {} }, { block: 'no' }, { preventContinuation: true }]) expect((await bash($)).result.stdout).toBe(out)
+  expect(saved(files)).toEqual([])
+  answer = { additionalContext: ['after'] }
+  const cut = await bash($)
+  expect(cut.result.stdout).toContain('[Connector Trim]')
+  expect(cut.context).toEqual(['before', 'after'])
+  answer = {}
+  isWrapped = true
+  expect((await bash($)).context).toEqual(['a mod', 'before'])
+  // The tool put out more than the result holds: another mod cut it.
+  made = output(40_000)
+  expect((await bash($)).result.stdout).toBe(out)
+})
+
+test('a result another mod answered, or Claude Code cut with no copy, is left alone', CUT, async ($, on) => {
+  const out = output(20_000)
+  const byEngine = `${out}\n\n... [20012 characters truncated] ...\n\n${out}`
+  let ran: any = { result: shell(out).result }
+  const { files } = world(on, { ran: () => ran })
+  expect((await bash($)).result.stdout).toBe(out)
+  ran = shell(byEngine)
+  expect((await bash($)).result.stdout).toBe(byEngine)
+  expect(saved(files)).toEqual([])
+})
+
+test('images, structured results, background and interrupted commands and file lists are untouched', CUT, async ($, on) => {
+  const out = output(20_000)
+  let ran: any
+  const { files } = world(on, { ran: () => ran })
+  for (const extra of [{ isImage: true }, { structuredContent: [{}] }, { backgroundTaskId: 'b1' }, { interrupted: true }]) {
+    ran = shell(out, extra)
+    expect((await bash($)).result).toEqual(ran.result)
+  }
+  ran = { ref: 1, result: { mode: 'files_with_matches', filenames: [out] }, text: out }
+  expect((await bash($, {}, 'Grep')).result).toEqual(ran.result)
+  expect(saved(files)).toEqual([])
+})
+
+test('two outputs cut at the same moment keep a file each', CUT, async ($, on) => {
+  const { files } = world(on, { ran: (e: any) => shell(e.command + output(20_000)), slow: { exists: 5 } })
+  const cuts = await Promise.all(['a', 'b'].map(c => bash($, { command: c, tool_use_id: `toolu_0000000${c}` })))
+  expect(cuts.map(r => files[pathIn(r.result.stdout)]?.[0])).toEqual(['a', 'b'])
+  expect(saved(files)).toHaveLength(2)
 })
