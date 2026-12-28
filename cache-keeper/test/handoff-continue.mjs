@@ -3757,7 +3757,7 @@ await check('a prompt that went on ends the pick though its turn has not started
   assert.deepEqual([s.asked.length, s.clears()], [2, 1])
   // Typed while a handoff was written, with the question open; the write fails and lets it go
   let fail
-  s = await waitingIn('rulep', 1, { fork: () => new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error' }))) })
+  s = await waitingIn('rulep', 1, { onSubmit: () => s.fire('turn.start', { turnId: 't1' }), fork: () => new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error' }))) })
   await s.run('handoff', 'continue')
   await s.run('handoff')
   assert.ok((await typeIn(s, 'and this'))?.drop, 'held')
@@ -3939,6 +3939,115 @@ await check('a chat gone to and come back from, cleared, then its old self resum
   await s.run('handoff', 'keep')
   assert.match(latestOf(cwd, 'backid01').fid, /^backid01-0:/)
   assert.equal(latestFor(cwd, 'backid03'), undefined)
+})
+
+await check('what was typed for a chat is not sent in another one gone to with /resume: it waits in the prompt box, all of it in order, and the toast says which chat it was for; a report goes on', async () => {
+  for (const box of [true, false]) {
+    const cwd = '/w/typed' + box
+    const { s, write, clears } = await waiting(cwd, 'typed001-0', { box })
+    await typeIn(s, 'Fix the parser')
+    await ranTurn(s)
+    await s.run('handoff')
+    for (const text of ['words one', 'words two']) assert.ok((await typeIn(s, text))?.drop)
+    assert.ok((await peer(s, 'done'))?.drop)
+    s.log.length = 0
+    await s.clearChat('typed002-0', 'resume')
+    await settle()
+    assert.deepEqual(s.sent.map((p) => p.text), [wrapped('done')])
+    assert.deepEqual(s.fills, [{ text: 'words one\n\nwords two', mode: 'append' }])
+    says(s, box ? /^toast:What you typed for "typedtrue · Fix the parser" is in the prompt box, not sent: this is another chat/ : /^toast:What you typed for "typedfalse · Fix the parser" was not sent, this is another chat: words one \| words two/)
+    // Nor later: with the handoff of the chat gone to, or back in the one it was for
+    await write()
+    await s.run('handoff')
+    await write()
+    assert.ok(!sentText({ sent: s.sent.slice(1) }).includes('words two'))
+    await s.clearChat('typed001-0', 'resume')
+    await settle()
+    assert.deepEqual([clears(), s.sent.filter((p) => /words (one|two)/.test(p.text)), s.fills.length], [1, [], 1])
+  }
+})
+
+await check('a typed message on its way out as the person goes to another chat with /resume does not follow there, a report does', async () => {
+  for (const first of ['words one', wrapped('done')]) {
+    let fail
+    const s = await boot('/w/onway', `onway${first.length}-0`, { box: true, fork: () => new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error' }))) })
+    await s.run('handoff')
+    assert.ok((await (first === 'words one' ? typeIn(s, first) : peer(s, 'done')))?.drop)
+    assert.ok((await typeIn(s, 'words two'))?.drop)
+    // The write fails and lets them go; the person goes just as the first is taken out
+    const { set } = s.state
+    let isGone = false
+    s.state.set = async (ref, v, o) => {
+      const r = await set(ref, v, o)
+      if (ref.key === 'held' && !isGone) {
+        isGone = true
+        void s.clearChat('onwayto-0', 'resume')
+      }
+      return r
+    }
+    fail()
+    await settle()
+    assert.ok(isGone)
+    assert.deepEqual([s.sent.map((p) => p.text), s.fills.map((f) => f.text).sort()], first === 'words one' ? [[], ['words one', 'words two']] : [[first], ['words two']])
+  }
+})
+
+await check('/resume to another chat between /clear and the send: nothing is sent there, the handoff stays unused and a toast says where it is', async () => {
+  // at: while git is read, or as the held words are taken for the send
+  for (const [n, [isHeld, at]] of [[false, 'git'], [true, 'git'], [true, 'take']].entries()) {
+    const id = 'midway' + n
+    const cwd = '/w/' + id
+    let goGit
+    const git = new Promise((r) => (goGit = r))
+    const { s, write, clears } = await waiting(cwd, id + 'a-0', { box: true, idAfterClear: id + 'n-0', proc: async () => (await git, { exitCode: 1, stdout: '', stderr: '' }) })
+    await typeIn(s, 'Fix the parser')
+    await ranTurn(s)
+    await s.run('handoff')
+    if (isHeld) assert.ok((await typeIn(s, 'typed in A'))?.drop)
+    await write()
+    assert.equal(clears(), 1)
+    const leave = () => s.clearChat(id + 'b-0', 'resume')
+    let here
+    if (at === 'git') {
+      await leave()
+      // Typed in that chat meanwhile: held as long as the clear is not through, then sent there
+      here = await typeIn(s, 'typed in B')
+      assert.ok(here?.drop)
+    } else {
+      const { set } = s.state
+      s.state.set = async (ref, v, o) => {
+        const r = await set(ref, v, o)
+        s.state.set = set
+        void leave()
+        return r
+      }
+    }
+    s.log.length = 0
+    goGit()
+    await settle()
+    await settle()
+    assert.deepEqual(s.sent.map((p) => p.text), here ? ['typed in B'] : [], at)
+    assert.deepEqual(s.fills.map((f) => f.text), isHeld ? ['typed in A'] : [], at)
+    if (at === 'take') says(s, new RegExp(`^toast:What you typed for "${id} · Fix the parser" is in the prompt box`))
+    assert.ok(latestOf(cwd, id + 'a').at, 'not marked as used')
+    says(s, new RegExp('^toast:The handoff was not sent: you went to another chat\\. It is saved at ' + latestOf(cwd, id + 'a').path))
+  }
+})
+
+await check('a held message that did not go in leaves the handoff as good as it was; one that did makes it out of date', async () => {
+  for (const isRefused of [true, false]) {
+    // As the host does, a prompt that goes in starts its turn before the submit answers
+    const { s, write, clears } = await waiting('/w/heldout', `heldou${+isRefused}1-0`, { box: true, onClear: refuse, onSubmit: (p) => p.text === 'typed meanwhile' && ranTurn(s) })
+    await s.run('handoff')
+    assert.ok((await typeIn(s, 'typed meanwhile'))?.drop)
+    s.opts.submitFail = isRefused // as after a Stop: the host refuses /clear and a mod's prompts
+    await write()
+    assert.equal(clears(), 1)
+    assert.equal(!!latestOf('/w/heldout', `heldou${+isRefused}1`).isStale, !isRefused)
+    Object.assign(s.opts, { submitFail: false, onClear: null })
+    await s.run('handoff', 'continue')
+    assert.deepEqual([clears(), s.prompts.length], isRefused ? [2, 1] : [1, 2])
+  }
 })
 
 await check('the toast about the handoff of a chat you left promises no continue there when its latest copy could not be written, and names the draft when it was not written at all', async () => {

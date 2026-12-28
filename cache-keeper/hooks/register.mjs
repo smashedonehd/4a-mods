@@ -393,22 +393,41 @@ async function submitPrompt($, p) {
 // for the chat to take it, and a handoff asked for meanwhile holds the rest. One that
 // cannot be sent goes to the prompt box rather than being lost. Never throws.
 async function releaseHeld($) {
+  const { chat, label } = S
   while (held.length && !holdsPrompts() && !autoHolds()) {
     const [p] = (await changeHeld($, (list) => list.slice(1))) || []
     if (!p) return
-    await wentOn($) // this mod's own prompt.submit hook does not hear it
+    // Typed for the chat the person has left since
+    if (p.asUser && S.chat !== chat) {
+      await toBox($, [p], label)
+      continue
+    }
     try {
       await submitPrompt($, p)
     } catch {
-      let filled = false
-      try {
-        filled = !!(await $.prompt.fill({ text: p.text, mode: 'append' })).isFilled
-      } catch {
-        filled = false
-      }
-      $.ui.toast(filled ? 'A held message is in the prompt box: press Enter to send it.' : 'A held message could not be sent: ' + clip(p.text, 80), { timeoutMs: 10000 })
+      await toBox($, [p])
     }
   }
+}
+
+// Puts held messages that are not sent in the prompt box, or in the toast when it takes none.
+// from: the chat they were typed in, when the person has left it. Never throws.
+async function toBox($, list, from = '') {
+  let filled = false
+  try {
+    filled = !!(await $.prompt.fill({ text: list.map((p) => p.text).join('\n\n'), mode: 'append' })).isFilled
+  } catch {
+    filled = false
+  }
+  const quoted = list.map((p) => clip(p.text, 80)).join(' | ')
+  const typed = `What you typed for "${mask(from)}"`
+  if (from) $.ui.toast(filled ? `${typed} is in the prompt box, not sent: this is another chat.` : `${typed} was not sent, this is another chat: ${quoted}`, { timeoutMs: 15000 })
+  else $.ui.toast(filled ? 'A held message is in the prompt box: press Enter to send it.' : 'A held message could not be sent: ' + quoted, { timeoutMs: 10000 })
+}
+
+// Takes what the user typed out of what is held, in its order
+async function takeTyped($) {
+  return ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
 }
 
 // Every way out of a handoff or a clear ends here: what was held goes on once
@@ -1323,6 +1342,7 @@ async function clearAndContinue($, chat = S.chat) {
 // clearAndContinue's finally. Resolves to true when something ran before the clear:
 // nothing is cleared, and the chat needs a fresh handoff.
 async function clearAndSend($, chat) {
+  const { label } = S
   if (!(await handoffReady($))) return !!H.clearDue && S.working
   // What the check below holds H against: another handoff may take its place meanwhile
   const { text: body, path, fid, file: latest } = H
@@ -1358,7 +1378,12 @@ async function clearAndSend($, chat) {
   setPhase($, 'sending handoff')
   // What the user typed meanwhile goes with it: sent on its own it would wait for the
   // whole first turn. Reports go after it: nothing but the user's words may stand there
-  const mine = ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
+  const mine = S.chat === chat ? await takeTyped($) : []
+  if (S.chat !== chat) {
+    if (mine.length) await toBox($, mine, label)
+    $.ui.toast(`The handoff was not sent: you went to another chat.${path ? ` It is saved at ${path}.` : ''}`, { timeoutMs: 15000 })
+    return
+  }
   const reports = held.map((p) => (REPORT.exec(p.text) || [])[1]).filter(Boolean)
   try {
     await submitPrompt($, { text: under(withReports(withLate(head, mine.length), reports), addWords(body, mine.map((p) => p.text))), asUser: true })
@@ -2646,11 +2671,13 @@ export function register(on, options) {
     // The event names the new chat; after /resume and /branch $.session.id() still gives the old one here
     const id = e.session_id || S.id
     const isLeft = e.source === 'resume' && id !== S.id
+    const { label } = S
     if (isLeft) {
       chats.set(S.id, S.chat)
       S.chat = chats.get(id) || { id, ran: ++runs }
       chats.delete(id)
     } else S.chat.id = id
+    const typedThere = isLeft && takeTyped($) // before anything can let it go here
     S.lastActivity = 0
     S.keepWarm = false
     // A new chat: a hidden offer and a closed card start over; a handoff being
@@ -2683,6 +2710,9 @@ export function register(on, options) {
     S.label = basename(S.cwd)
     // Its own one, if it has one, not the one of the chat before
     if (isLeft) {
+      const words = await typedThere
+      // Later: the host goes to that chat only up to a second after this event
+      if (words.length) $.clock.after(1500, () => toBox($, words, label))
       await loadLatestHandoff($)
       $.ui.invalidate('ui.render')
     }
