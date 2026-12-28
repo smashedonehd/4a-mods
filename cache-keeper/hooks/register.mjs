@@ -384,6 +384,19 @@ function canHold(e) {
 // it goes to the fresh chat. The running turn no longer sees it: the landing
 // note winds that turn down anyway, and the report carries its own context.
 
+// The person's /resume runs still open, each from the command's start (its list of chats included) to its end.
+// Until then the host keeps a command or a prompt of this mod in its queue, and runs it in the chat that is there
+// by then: wait first, then look at S.chat
+const resumes = new Set()
+function resumeOver($) {
+  if (resumes.size) setPhase($, 'waiting for /resume to close')
+  return Promise.all(resumes)
+}
+
+// One typed while the /clear of this mod runs is queued unseen, and starts a moment after it (37 ms were measured)
+const RESUME_STARTS = 250
+const letResumeStart = ($) => new Promise((done) => $.clock.after(RESUME_STARTS, done))
+
 // Submits a prompt; throws when it did not enter the chat. A refusal (another mod's
 // hook, a Stop, a host's limit) comes back as { drop: reason }, not as a throw.
 async function submitPrompt($, p) {
@@ -395,10 +408,14 @@ async function submitPrompt($, p) {
 // for the chat to take it, and a handoff asked for meanwhile holds the rest. One that
 // cannot be sent goes to the prompt box rather than being lost. Never throws.
 async function releaseHeld($) {
-  const { chat, label } = S
-  while (held.length && !holdsPrompts() && !autoHolds()) {
+  for (;;) {
+    await resumeOver($)
+    if (!held.length || holdsPrompts() || autoHolds()) return
+    // Each time anew: the last send may have ended in another chat
+    const { chat, label } = S
     const [p] = (await changeHeld($, (list) => list.slice(1))) || []
     if (!p) return
+    await resumeOver($)
     // Typed for the chat the person has left since
     if (p.asUser && S.chat !== chat) {
       await toBox($, [p], label)
@@ -1157,10 +1174,11 @@ async function activeGoal($) {
 // rejects, or answers anything else (a refusal as text, nothing), leaves the
 // goal's text in an empty prompt box and says so.
 const GOAL_SET = /^Goal set\b/i
-function setGoalAgain($, goal) {
-  Promise.resolve()
-    .then(() => $.command.run({ command: 'goal', args: goal }))
+function setGoalAgain($, goal, chat) {
+  resumeOver($)
+    .then(() => S.chat === chat && $.command.run({ command: 'goal', args: goal }))
     .then((r) => {
+      if (r === false) return $.ui.toast('The goal of the chat you left is not set again: type /goal there with the text on the "Goal" line of its first message.', { timeoutMs: 15000 })
       const said = r && typeof r.text === 'string' ? r.text.trim() : ''
       if (!GOAL_SET.test(said)) throw new Error(said ? `/goal answered "${clip(said, 80)}"` : '/goal gave no answer')
     })
@@ -1353,12 +1371,17 @@ async function clearAndSend($, chat) {
   // What the check below holds H against: another handoff may take its place meanwhile
   const { text: body, path, fid, file: latest } = H
   // Taken before /clear empties H; git reads while the chat clears
-  const live = liveState($).catch(() => '')
+  const readLive = () => liveState($).catch(() => '')
+  let live = readLive()
   // Read before /clear takes the goal off and the chat gets a new transcript. Not for
   // another chat's handoff: Claude would push that chat's work toward this one's goal
   const goal = isOwn() ? await activeGoal($) : ''
   // A handoff from disk carries its own plan, not the sender's
   const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
+  if (resumes.size) {
+    await resumeOver($)
+    live = readLive() // that list may have been open for long
+  }
   const head = continuationHead(plan, goal)
   const headUnsent = goal ? continuationHead(plan, goal, false) : head
   // The one check, right before the only /clear, nothing awaited in between: this very handoff, good
@@ -1374,22 +1397,24 @@ async function clearAndSend($, chat) {
   } catch (err) {
     // Not the card's button: after the person's own Esc or Stop the host refuses a press too, until something is typed
     $.ui.toast(`This chat could not be cleared: type /${names.handoff} continue to do it. /clear said: ${errText(err)}.${path ? ` The handoff is saved at ${path}.` : ''}`, { timeoutMs: 10000 })
+    await letResumeStart($) // before what is held goes on here
     return
   }
   // The fresh chat holds it as if picked: a failed send keeps it until something runs there
   Object.assign(H, { text: '', path: '', fromDisk: false, chat: null })
   P.phase = ''
-  const git = await live
+  const [git] = await Promise.all([live, letResumeStart($)])
   const under = (first, handoff) => [first, git, handoff].filter(Boolean).join('\n\n')
   setPhase($, 'sending handoff')
   // What the user typed meanwhile goes with it: sent on its own it would wait for the
   // whole first turn. Reports go after it: nothing but the user's words may stand there
   const mine = S.chat === chat ? await takeTyped($) : []
-  if (S.chat !== chat) {
+  await resumeOver($)
+  const notSent = async () => {
     if (mine.length) await toBox($, mine, label)
     $.ui.toast(`The handoff was not sent: you went to another chat.${path ? ` It is saved at ${path}.` : ''}`, { timeoutMs: 15000 })
-    return
   }
+  if (S.chat !== chat) return void (await notSent())
   const reports = held.map((p) => (REPORT.exec(p.text) || [])[1]).filter(Boolean)
   try {
     await submitPrompt($, { text: under(withReports(withLate(head, mine.length), reports), addWords(body, mine.map((p) => p.text))), asUser: true })
@@ -1398,8 +1423,9 @@ async function clearAndSend($, chat) {
     // H.file stays until now: a failed send keeps this file the chat's own pick
     if (H.file === latest) H.file = ''
     // After the handoff: /goal starts Claude working, which needs the handoff read
-    if (goal) setGoalAgain($, goal)
+    if (goal) setGoalAgain($, goal, chat)
   } catch {
+    if (S.chat !== chat) return void (await notSent())
     // Not sent: leave it in the prompt box for one Enter, and what went with it held again
     if (mine.length) await changeHeld($, (list) => [...mine, ...list])
     let filled = false
@@ -1883,7 +1909,7 @@ function handoffLabel() {
 
 // Another chat's handoff says so: its press asks first
 function continueLabel(compact) {
-  if (H.continuing) return 'clearing'
+  if (H.continuing) return resumes.size ? 'waiting for /resume' : 'clearing'
   if (isForeign()) return compact ? 'other chat' : 'continue another chat'
   return compact ? 'continue' : 'clear and continue'
 }
@@ -2967,6 +2993,18 @@ export function register(on, options) {
         S.waitingSince = 0
         S.waitingFor = ''
       }
+    }
+  })
+
+  on('command.run', { command: ['resume'] }, async ($, e, next) => {
+    let over
+    const run = new Promise((done) => (over = done))
+    resumes.add(run)
+    try {
+      return await next(e)
+    } finally {
+      resumes.delete(run)
+      over()
     }
   })
 

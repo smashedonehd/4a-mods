@@ -70,7 +70,8 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
 // the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
-// onDraw (called at each $.ui.invalidate), isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
+// onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
+// isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   T++ // no two modules load at the same moment
@@ -87,6 +88,14 @@ async function boot(cwd, id, opts = {}) {
   const fills = [] // $.prompt.fill inputs
   const reads = [] // $.fs.read calls that named a part
   const asked = [] // the questions about another chat's handoff
+  const clearedIn = [] // the chats a /clear of the mod ran in
+  const sentIn = [] // the chats its prompts went into
+  // The host's queue: while the person's /resume is open or waits its turn, a command or a prompt of the mod waits
+  // too, and then goes into the chat that is there
+  let resume = null
+  const inQueue = async () => {
+    while (resume) await resume
+  }
   const buttons = new Map()
   const selects = new Map()
   const forkFn = opts.fork || (async () => ({ isAnswered: true, text: GOOD, usage: {} }))
@@ -94,7 +103,7 @@ async function boot(cwd, id, opts = {}) {
   const $ = {
     clock: {
       now: async () => (T += opts.tick || 0),
-      after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
+      after: (ms, f) => (timers ? timers.push(f) : opts.pace ? setTimeout(f, ms / opts.pace) : queueMicrotask(f), { cancel() {} }),
       every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel: () => opts.ticks && opts.ticks.includes(f) && opts.ticks.splice(opts.ticks.indexOf(f), 1) }),
     },
     fs: {
@@ -166,6 +175,8 @@ async function boot(cwd, id, opts = {}) {
       register: async () => {},
       // opts.goalRun: what running /goal does (rejects, or never settles)
       run: async (c) => {
+        if (resume) await inQueue()
+        if (c.command === 'clear') clearedIn.push(id)
         log.push('run:' + c.command)
         commands.push(c)
         if (c.command === 'goal') return opts.goalRun ? opts.goalRun(c) : { text: 'Goal set: ' + c.args }
@@ -179,9 +190,11 @@ async function boot(cwd, id, opts = {}) {
     },
     turn: { abort: async (x) => void log.push('abort:' + x.turnId) },
     prompt: { submit: async (p) => {
+      if (resume) await inQueue()
       if (opts.submitFail) throw new Error('not sent')
       log.push('submit')
       sent.push(p)
+      sentIn.push(id)
       if (opts.onSubmit) return opts.onSubmit(p)
     }, fill: async (f) => (fills.push(f), { isFilled: !!opts.box }), read: async () => ({ text: opts.box === true ? '' : opts.box || '', cursor: 0 }) },
     process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
@@ -256,7 +269,37 @@ async function boot(cwd, id, opts = {}) {
     await fire('classic.SessionStart', { source, session_id: newId })
     id = newId
   }
-  return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
+  // The person's /resume in the order seen live: command.run is heard as it starts, bare with its list of chats
+  // open; SessionStart as one is picked; the command is over after that, or after Esc, and only then the queue goes on.
+  // startsIn: typed while something ran, it waits its turn and starts that many ms after
+  const openResume = (startsIn = 0) => {
+    let settled
+    let goOn
+    const run = new Promise((res, rej) => (settled = { res, rej }))
+    resume = new Promise((r) => (goOn = r))
+    const heard = hs.filter((h) => h.name === 'command.run' && (!h.filter || [].concat(h.filter.command).includes('resume')))
+    const from = (i) => async (e) => (i < heard.length ? heard[i].fn($, e, from(i + 1)) : run)
+    const start = () => from(0)({ command: 'resume', args: '', origin: { kind: 'composer' } }).catch(() => {})
+    const started = startsIn ? new Promise((r) => setTimeout(r, startsIn)) : null
+    const over = started ? started.then(start) : start()
+    const end = async (settle) => {
+      settle()
+      await over
+      resume = null
+      goOn()
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    return {
+      pick: async (to) => {
+        await started
+        await clearChat(to, 'resume')
+        await end(settled.res)
+      },
+      esc: () => end(settled.res),
+      fail: () => end(() => settled.rej(new Error('no such chat'))),
+    }
+  }
+  return { openResume, clearedIn, sentIn, state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
 }
 
 // Every string a drawn tree shows, joined
@@ -4299,6 +4342,206 @@ const startFromCard = async (s, timers) => {
   await settle()
 }
 
+// ----- the person's /resume and the host's queue: what the mod runs meanwhile waits, and would run in the chat picked -----
+
+// A chat with its handoff ready to clear it ('write 1'), in the ways that come to that, and the person's /resume open
+// just before the /clear: r. words: typed and held before that
+const atTheClear = {
+  // Typed /handoff: the list opens while it is written
+  handoff: async (cwd, id) => {
+    const w = await waiting(cwd, id, { box: true })
+    await w.s.run('handoff')
+    assert.ok((await typeIn(w.s, 'typed before'))?.drop)
+    const r = w.s.openResume()
+    await w.write()
+    return { ...w, r, words: ['typed before'] }
+  },
+  // Pressed on the band: the list opens while the transcript is read for a goal
+  band: async (cwd, id) => {
+    const w = await waiting(cwd, id, { box: true, transcript: `/t/${id}.jsonl` })
+    await w.s.run('handoff', 'keep')
+    await w.write()
+    await w.s.press('ck-ho-close')
+    await bandLabel(w.s)
+    const readOn = holdGoalRead(w.s)
+    w.s.buttons.get('continue').onPress()
+    await settle()
+    const r = w.s.openResume()
+    readOn()
+    await settle()
+    return { ...w, r, words: [] }
+  },
+  // Auto clear: the list opens in the countdown
+  countdown: async (cwd, id) => {
+    store.set('settings', { ...OFF, autoClear: true })
+    const timers = []
+    const w = await waiting(cwd, id, { box: true, timers })
+    await startFromCard(w.s, timers)
+    await w.write()
+    assert.match(texts(await w.s.render()), /Clearing in 5 s/)
+    const r = w.s.openResume()
+    await flush(timers)
+    store.set('settings', { ...OFF })
+    return { ...w, r, words: [], rest: () => flush(timers) }
+  },
+}
+
+await check('the person\'s list of /resume is open as the chat is about to clear, and another chat is picked: that one is not cleared, nothing is sent, the handoff stays for the chat it is of', async () => {
+  for (const [way, come] of Object.entries(atTheClear)) {
+    const cwd = '/w/open' + way
+    // The chat picked has a good handoff of its own
+    await saveAs(cwd, `open${way}2-0`, 'chat X')
+    const { s, r, words, rest = settle } = await come(cwd, `open${way}1-0`)
+    assert.deepEqual(s.clearedIn, [], way + ': it waits')
+    // What it waits for is said, and closing that list is the way on
+    if (way === 'band') assert.equal(await bandLabel(s), 'waiting for /resume')
+    else assert.match(texts(await s.render()), /Handoff ready .* waiting for \/resume to close/)
+    s.log.length = 0
+    await r.pick(`open${way}2-0`)
+    await rest()
+    await settle()
+    assert.deepEqual([s.clearedIn, s.sentIn], [[], []], way)
+    assert.deepEqual(s.fills.map((f) => f.text), words, way)
+    const { at, path } = latestOf(cwd, `open${way}1`)
+    assert.ok(at && latestOf(cwd, `open${way}2`).at, way)
+    says(s, new RegExp(`^toast:Nothing was cleared: you went to another chat\\. The handoff is saved at ${path}`))
+    assert.ok(!(await typeIn(s, 'go on here'))?.drop, 'nothing is held there')
+  }
+})
+
+await check('the list of /resume closed with Esc, or a /resume that failed: the chat clears and goes on as asked', async () => {
+  for (const [way, come] of Object.entries(atTheClear)) {
+    for (const how of ['esc', 'fail']) {
+      const id = `shut${way}${how}-0`
+      const { s, r, writes, rest = settle } = await come('/w/shut' + way, id)
+      const gits = () => s.ran.filter(([cmd]) => cmd === 'git').length
+      const before = gits()
+      let said
+      s.opts.onClear = async () => (await s.render(), (said = s.buttons.get('continue')?.label))
+      await r[how]()
+      await rest()
+      await settle()
+      assert.deepEqual([s.clearedIn, writes()], [[id], ['write 1']], `${way} ${how}`)
+      assert.ok(gits() > before, 'the folder as it is now, not as the list was opened')
+      if (way === 'band') assert.equal(said, 'clearing')
+      assert.ok(!(await typeIn(s, 'go on here'))?.drop, 'nothing is held any more')
+    }
+  }
+})
+
+// Waits, 25 ms at a time, for what comes with $.clock's times (opts.pace)
+const until = async (cond) => {
+  for (let i = 0; i < 40 && !cond(); i++) await settle()
+  await settle()
+}
+
+await check('a /resume typed while the chat clears starts right after it: nothing is sent into the chat it goes to, and the handoff stays unused', async () => {
+  let r
+  // As seen live the /resume starts 37 ms after the /clear is over; a tenth of all times here
+  const { s, write, clears } = await waiting('/w/queued', 'queued01-0', { pace: 10, box: true, idAfterClear: 'queued02-0', onClear: () => void (r = s.openResume(4)) })
+  await s.run('handoff')
+  assert.ok((await typeIn(s, 'typed before'))?.drop)
+  await write()
+  await until(() => clears())
+  s.log.length = 0
+  await r.pick('queued03-0')
+  await until(() => s.fills.length)
+  assert.deepEqual([s.clearedIn, s.sentIn], [['queued01-0'], []])
+  assert.deepEqual(s.fills.map((f) => f.text), ['typed before'])
+  const { at, path } = latestOf('/w/queued', 'queued01')
+  assert.ok(at)
+  says(s, new RegExp(`^toast:The handoff was not sent: you went to another chat\\. It is saved at ${path}`))
+})
+
+await check('held messages let go while a /resume is open or about to start wait for it: into the chat they were typed in after Esc, never into another one', async () => {
+  // open: the list is open as the write fails; taken: it opens as the first is taken out; queued: typed while a /clear
+  // ran that the host refuses, so it starts a moment later
+  for (const when of ['open', 'taken', 'queued']) {
+    for (const how of ['pick', 'esc']) {
+      const id = `letgo${when}${how}`
+      let r
+      let answer
+      const s = await boot('/w/letgo', id + '1-0', { pace: 10, box: true, fork: () => new Promise((go) => (answer = go)) })
+      s.opts.onClear = () => ((r = s.openResume(4)), refuse())
+      await s.run('handoff')
+      for (const text of ['words one', 'words two']) assert.ok((await typeIn(s, text))?.drop, id)
+      if (when === 'open') r = s.openResume()
+      if (when === 'taken') afterHeldWrite(s, () => (r = s.openResume()))
+      answer(when === 'queued' ? { isAnswered: true, text: GOOD } : { isAnswered: false, reason: 'api-error' })
+      await until(() => r)
+      await until(() => s.sent.length)
+      assert.deepEqual(s.sent, [], id)
+      await r[how](id + '2-0')
+      await until(() => s.sent.length + s.fills.length > 1)
+      if (how === 'esc') assert.deepEqual([s.sent.map((p) => p.text), s.sentIn], [['words one', 'words two'], [id + '1-0', id + '1-0']], id)
+      else {
+        assert.deepEqual(s.sentIn, [], id)
+        assert.deepEqual(s.fills.flatMap((f) => f.text.split('\n\n')).sort(), ['words one', 'words two'], id)
+      }
+    }
+  }
+})
+
+await check('a message typed and held in the chat gone to is sent there, also when a send of the chat before ends only then', async () => {
+  const forks = []
+  const submits = []
+  const s = await boot('/w/twoloops', 'loops001-0', { box: true, fork: () => new Promise((r) => forks.push(() => r({ isAnswered: false, reason: 'api-error' }))), onSubmit: () => new Promise((r) => submits.push(r)) })
+  await s.run('handoff')
+  assert.ok((await peer(s, 'one'))?.drop)
+  forks[0]()
+  await settle()
+  await s.clearChat('loops002-0', 'resume')
+  await s.run('handoff')
+  assert.ok((await peer(s, 'two'))?.drop)
+  assert.ok((await typeIn(s, 'typed here'))?.drop)
+  forks[1]()
+  await settle()
+  assert.deepEqual(s.sent.map((p) => p.text), [wrapped('one'), wrapped('two')], 'both still on their way in')
+  while (submits.length) {
+    submits.shift()()
+    await settle()
+  }
+  assert.deepEqual(s.sent.map((p) => p.text), [wrapped('one'), wrapped('two'), 'typed here'])
+  assert.deepEqual(s.fills, [])
+})
+
+await check('typed words still held as a send ends in the middle of a /resume do not slip into the chat gone to', async () => {
+  let answer
+  const submits = []
+  const s = await boot('/w/slip', 'slip0001-0', { box: true, fork: () => new Promise((r) => (answer = r)), onSubmit: () => new Promise((r) => submits.push(r)) })
+  await s.run('handoff')
+  assert.ok((await peer(s, 'one'))?.drop)
+  assert.ok((await typeIn(s, 'words two'))?.drop)
+  answer({ isAnswered: false, reason: 'api-error' })
+  await settle()
+  assert.equal(submits.length, 1)
+  const r = s.openResume()
+  // The words are taken out for the box, and that send ends just before they are
+  const { set } = s.state
+  s.state.set = async (ref, v, o) => {
+    if (ref.key !== 'held') return set(ref, v, o)
+    s.state.set = set
+    submits[0]()
+    await settle()
+    return set(ref, v, o)
+  }
+  await r.pick('slip0002-0')
+  await settle()
+  assert.deepEqual([s.sent.map((p) => p.text), s.fills.map((f) => f.text)], [[wrapped('one')], ['words two']])
+})
+
+await check('a send that fails after the person has gone to another chat leaves nothing of it there: the handoff in no prompt box, the words with their chat\'s name', async () => {
+  const { s, write } = await waiting('/w/lostsend', 'lostsd01-0', { box: true, idAfterClear: 'lostsd02-0', onSubmit: async (p) => p.text.startsWith(HANDOFF_LEAD) && (await s.clearChat('lostsd03-0', 'resume'), { drop: 'refused' }) })
+  await s.run('handoff')
+  assert.ok((await typeIn(s, 'typed before'))?.drop)
+  await write()
+  await settle()
+  assert.equal(s.sent.length, 1, 'only the handoff was tried')
+  assert.deepEqual(s.fills.map((f) => f.text), ['typed before'])
+  says(s, /^toast:What you typed for "lostsend" is in the prompt box, not sent: this is another chat/)
+  says(s, new RegExp(`^toast:The handoff was not sent: you went to another chat\\. It is saved at ${latestOf('/w/lostsend', 'lostsd01').path}`))
+})
+
 await check('auto clear off: the ready card waits for a press, no countdown', async () => {
   store.set('settings', { ...OFF })
   const timers = []
@@ -6192,6 +6435,23 @@ await check('clear and continue sets an active goal again: /goal with the same t
   assert.match(goalLine(s), /Cache Keeper sets it again/)
   assert.ok(s.sent[0].text.includes('\n\n' + GOOD.trim()))
   assert.ok(!s.log.some((l) => l.includes('may not be set')))
+})
+
+await check('a goal is not set in another chat: a /resume open as the handoff went in is waited for', async () => {
+  for (const how of ['pick', 'esc']) {
+    const id = `goalres${how}-0`
+    files.set(`/t/${id}.jsonl`, SET + '\n')
+    const s = await boot('/w/goalres', id, { box: true, transcript: `/t/${id}.jsonl` })
+    await s.run('handoff', 'keep')
+    let r
+    s.opts.onSubmit = () => void (r = s.openResume())
+    await s.press('ck-ho-clear')
+    assert.deepEqual(s.commands.map((c) => c.command), ['clear'], how)
+    await r[how](`goalres${how}2-0`)
+    assert.deepEqual(s.commands.map((c) => c.command), how === 'esc' ? ['clear', 'goal'] : ['clear'], how)
+    assert.deepEqual(s.fills, [], how)
+    if (how === 'pick') says(s, /^toast:The goal of the chat you left is not set again/)
+  }
 })
 
 await check('no goal, a met goal, a cleared goal or no transcript: /goal is not run and the handoff names none', async () => {
