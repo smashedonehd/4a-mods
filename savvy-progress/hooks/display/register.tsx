@@ -107,7 +107,7 @@ let lastClick = '' // what was clicked, and when
 // The press that counted last: when, where its thing stood, in a picture how high and wide and with what under it. Without a place: the button
 // that brings the display back
 type Press = { x: number; y: number; w: number; h: number; at: number; high: number; width: number; hasRows: boolean }
-let pressed: Partial<Press> = {}
+let pressed: any = {}
 // The width of the picture in px: 8 to a cell until the ruler and the glass have told, then corrected twice at most for each width of the band
 let width = 0
 let bodyColumns = 0
@@ -119,8 +119,8 @@ let rows = 0
 
 // The rest of a double click: it would undo the first, or press what that brought under the pointer. It is told by its place. A picture of another
 // height, or with other rows under it, has moved nobody knows how far, so left and right alone count; in one of another width nothing does
-const isRest = (it: Press, was: any = pressed) => Math.abs(it.at - was.at) < DOUBLE && (it.width !== was.width ||
-  it.x < was.x + was.w && was.x < it.x + it.w && (it.high !== was.high || it.hasRows !== was.hasRows || it.y < was.y + was.h && was.y < it.y + it.h))
+const isRest = (it: Press) => Math.abs(it.at - pressed.at) < DOUBLE && (it.width !== pressed.width ||
+  it.x < pressed.x + pressed.w && pressed.x < it.x + it.w && (it.high !== pressed.high || it.hasRows !== pressed.hasRows || it.y < pressed.y + pressed.h && pressed.y < it.y + it.h))
 
 async function ring($: any) {
   await $.state.set(BELL_REF, Math.random()).catch(() => $.ui.invalidate('ui.render'))

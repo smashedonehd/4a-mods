@@ -283,12 +283,13 @@ test('the lit hours are those keep warm was set for last, by a press or by a com
   await lay(ui)
   await click(ui, 'cache')
   let now = T0
+  const shown = async () => [...(await sourceOf(ui)).matchAll(/fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>(\d+ h)</g)].map(m => m[1]).join()
   const lit = async (hours: number, late = 0) => {
     w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: hours && now + hours * 60 * MIN }
     await w.clock.advance(late)
     now += late
     await ui.redraw()
-    return [...(await sourceOf(ui)).matchAll(/fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>(\d+ h)</g)].map(m => m[1]).join()
+    return shown()
   }
   // The first end that is told may be from long before, as after a reload: two hours may be left of four
   expect(await lit(2)).toBe('')
@@ -298,7 +299,7 @@ test('the lit hours are those keep warm was set for last, by a press or by a com
   await w.clock.advance(20 * MIN)
   now += 20 * MIN
   await ui.redraw()
-  expect([w.held['cache-keeper.shared'] === until, /fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>1 h</.test(await sourceOf(ui))]).toEqual([true, true])
+  expect([w.held['cache-keeper.shared'] === until, await shown()]).toEqual([true, '1 h'])
   expect(await lit(2.1)).toBe('')
   await ui.unmount()
 })
