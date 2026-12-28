@@ -1,7 +1,7 @@
 {
   "name": "next-step",
-  "version": "0.4.0",
-  "description": "Tells Claude which check is due on a branch (simplify, review, fixes, re-review or shipping it), worked out from the diff and from the checks that really ran, and holds back gh pr merge until they are done or you type /next-step skip. It also has Claude name the model of each subagent by the kind of work. Set your project's tests with /next-step tests <command> and it runs them when Claude is about to stop; it runs no other check itself and asks nobody.",
+  "version": "0.4.1",
+  "description": "Tells Claude which check is due on a branch (simplify, review, fixes, re-review or shipping it), worked out from the diff and from the checks that really ran, and holds back gh pr merge until they are done or you type /next-step skip. It also has Claude name the model of each subagent by the kind of work, and, where the project has tests, start a fix of logic with one that stays. Set your project's tests with /next-step tests <command> and it runs them when Claude is about to stop; it runs no other check itself and asks nobody.",
   "author": {
     "name": "4AM"
   },

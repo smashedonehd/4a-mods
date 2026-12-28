@@ -12,7 +12,7 @@ Claude Code mods by 4AM. Mods are plugins that run inside Claude Code: they can 
 | [Filetree](#filetree) | `/filetree` | An IDE-style file tree pane: the files Claude reads, writes and commits, with git status, diffs, search, previews and guarded paths. By Kurt Buhler |
 | [CLI Agents](#cli-agents) | `/cli-agents` | Lists the chat's terminal `claude` workers (Code Mode included) with an animated icon per project, and shows each like a subagent: its plan, its transcript and a box to message it. Needs Savvy Progress |
 | [Connector Trim](#connector-trim) | `/connector-trim` | Shortens big JSON results of MCP connectors by code before Claude reads them and saves the full result to a file; redacts nothing, and calls a helper model only if you turn it on |
-| [Next Step](#next-step) | none | Tells Claude which check is due on a branch: simplify, review (and on which model), fixes, re-review or shipping it, worked out from the diff and from the checks that really ran; holds back the merge until they are done; and to name the model of each subagent by the kind of work; runs the project's tests when Claude is about to stop, if you set them |
+| [Next Step](#next-step) | none | Tells Claude which check is due on a branch: simplify, review (and on which model), fixes, re-review or shipping it, worked out from the diff and from the checks that really ran; holds back the merge until they are done; and to name the model of each subagent by the kind of work; and to start a fix of logic with a test that stays, where the project has tests; runs the project's tests when Claude is about to stop, if you set them |
 | [Hook Lane](#hook-lane) | none | Answers the tool hooks of the context-mode plugin from one held process per chat, so they no longer start three programs each. Does nothing without context-mode |
 
 ## Requirements
@@ -168,6 +168,7 @@ After a piece of work Claude guesses which checks the change needs. Next Step wo
 - **`/next-step skip [branch]`** lets the branch be merged as it is, at that commit. Only you can: it counts when you type it, not from Claude, a plugin or another chat.
 - **`/next-step tests <command>`** (0.4.0) sets the tests of a repository, and only you can. They run when Claude is about to stop after a change of code: green says nothing, red holds the stop, at most twice for one prompt of yours. It costs the time of your tests at the end of such a turn, up to 3 minutes. A `{dir}` in the command runs it for each touched project folder.
 - **Models of subagents:** one sentence in the system prompt has Claude name them by the kind of work, by family and nothing dearer than the chat's own.
+- **Tests of fixes** (0.4.1): one rule in the system prompt has Claude start a fix of logic with a test that fails, then fix, and keep the test, where the project has tests. Nothing checks that it does.
 - It starts no simplify pass and no review, calls no model and never asks you. An error in it never holds up a turn, a commit or a merge.
 
 ## Hook Lane

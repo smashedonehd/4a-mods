@@ -293,7 +293,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('classic.Stop', () => w.beneath as never)
   on('classic.SessionStart', () => ({}) as never)
   on('prompt.submit', (_$, e) => ({ text: e.text }) as never)
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }, { id: 'other:x', text: 'Of another mod.', scope: 'session' }] }) as never)
   return w
 }
 type World = ReturnType<typeof world>
@@ -595,7 +595,7 @@ test('a skill is about the branch its arguments name, else the folder; in a suba
   expect(text).toContain(`feat/z (100 code lines against origin/dev): ${DONE}`)
   expect(text).toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
   expect(text, 'a7 worked elsewhere, a8 nowhere').toContain('feat/x (100 code lines against origin/dev): no review yet')
-  expect(text?.match(/a fix of logic adds/g)?.length, 'two branches to fix the small findings of').toBe(1)
+  expect(text?.match(/a fix of logic starts/g)?.length, 'two branches to fix the small findings of').toBe(1)
 })
 
 test('two finished branches committed to in one command: the test for a fix is asked for once', async ($, on) => {
@@ -609,7 +609,7 @@ test('two finished branches committed to in one command: the test for a fix is a
   w.shell = () => ['/w/x', '/w/y'].forEach(top => void ((w.repos[top] as Repo).head += '2'))
   const { context = [] } = await sh($, 'git -C /w/x commit -m x && git -C /w/y commit -m y')
   expect(context.map(note => note.includes('fix the small findings')), 'both are told').toEqual([true, true])
-  expect(context.join().match(/a fix of logic adds/g)?.length).toBe(1)
+  expect(context.join().match(/a fix of logic starts/g)?.length).toBe(1)
 })
 
 test('the simplify skill with no branch named is about the only one worked on; a review skill is not', async ($, on) => {
@@ -1364,12 +1364,15 @@ test('after a merge Claude is told once to check it where it is used', async ($,
   expect(await stop($)).toBeUndefined()
 })
 
-test('the system prompt gets one section on models, last, and none for a chat on Haiku', async ($, on) => {
+test('the system prompt gets a section on models, none for a chat on Haiku, and one on tests for every chat, last', async ($, on) => {
   world(on)
   await start($)
-  const ids = async (model: string) => (await $.prompt.compose({ model, promptModel: model, surfaces: [], tools: [], outputStyle: null, traits: [] } as never)).sections.map(s => `${s.id} ${s.scope}`)
-  expect(await ids('claude-opus-5-6')).toEqual(['intro shared', 'next-step:models session'])
-  expect(await ids('claude-haiku-5-5')).toEqual(['intro shared'])
+  const sections = async (model: string) => (await $.prompt.compose({ model, promptModel: model, surfaces: [], tools: [], outputStyle: null, traits: [] } as never)).sections
+  const ids = async (model: string) => (await sections(model)).map(s => `${s.id} ${s.scope}`)
+  expect(await ids('claude-opus-5-6')).toEqual(['intro shared', 'other:x session', 'next-step:models session', 'next-step:tests session'])
+  expect(await ids('claude-haiku-5-5')).toEqual(['intro shared', 'other:x session', 'next-step:tests session'])
+  expect((await sections('claude-opus-5-6')).find(s => s.id === 'next-step:models')?.text).toMatch(/name its model by the work/)
+  expect((await sections('claude-haiku-5-5')).at(-1)?.text, 'known before the first fix, not only after a review').toBe('If the project has tests, a fix of logic starts with a failing one there, not in a scratch script; then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green; changes of look or text need none. Tell a subagent that fixes logic the same.')
 })
 
 test('a subagent with no model gets Opus only below a chat on a dearer family', async ($, on) => {
@@ -1904,7 +1907,7 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   await check($, PART, 'Simplify')
   await report($, await spawn($, 'Review', PART), 'NOT READY')
   const deny = await mergeAt($, w, 'c2')
-  expect(deny).toContain('need none. Then one agent on Sonnet simplifies all the changed code of feat/x (')
+  expect(deny).toContain('fixes logic the same. Then one agent on Sonnet simplifies all the changed code of feat/x (')
   expect(deny).toContain('goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.')
   expect(deny).not.toContain('SendMessage')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })

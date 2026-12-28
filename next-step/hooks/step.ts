@@ -199,7 +199,9 @@ const COMPARES =
 const VERDICT = 'READY (nothing of medium weight or worse is open; small findings listed) or NOT READY'
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
-const TESTED = ' If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none.'
+/** For the system prompt, so that it is known before a first fix too; the orders to fix say it again. */
+export const testsText = 'If the project has tests, a fix of logic starts with a failing one there, not in a scratch script; then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green; changes of look or text need none. Tell a subagent that fixes logic the same.'
+const TESTED = ` ${testsText}`
 
 /** The notes of several branches that are read together: what holds for every fix is said with the first. */
 export const once = (notes: readonly string[]): string[] => {
