@@ -199,6 +199,13 @@ const COMPARES =
 const VERDICT = 'READY (nothing of medium weight or worse is open; small findings listed) or NOT READY'
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
+const TESTED = ' If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none.'
+
+/** The notes of several branches that are read together: what holds for every fix is said with the first. */
+export const once = (notes: readonly string[]): string[] => {
+  const first = notes.findIndex(n => n.includes(TESTED))
+  return notes.map((n, i) => (i === first ? n : n.replace(TESTED, '')))
+}
 
 const showing = (f: Facts, from: string, isAll = false) => `\`git ${f.hasMerges && !isAll ? 'log -p --first-parent --no-merges' : 'diff'} ${from.slice(0, 9)}..${f.branch}\`${isAll && f.stored?.length ? ' (the large commit too)' : ''}`
 /** What a re-review looks at. One that saw only what was new goes on from the last look at all of it. */
@@ -226,7 +233,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'fix': {
       // Where a look at the fix alone opens no merge, what does is said at once: the step that is due at a head nobody refused
       const fixed = { ...f, head: '' }
-      return `fix what the review found, the small findings too, and commit; ${sawOnlyNew(f, open) ? `then ${action(due(fixed, checks), fixed, checks)}` : 'a re-review follows.'}`
+      return `fix what the review found, the small findings too, and commit.${TESTED} ${sawOnlyNew(f, open) ? `Then ${action(due(fixed, checks), fixed, checks)}` : 'A re-review follows.'}`
     }
     case 'rereview': {
       const asKnown = known('review', f, isOfAll(f, open))
@@ -240,7 +247,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
       if (f.skipped === f.head) return merge
       // A long-lived branch may never be merged
       const then = f.from ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : merge
-      return `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more), then ${then}`
+      return `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines, tests included, or in a sensitive file: then the same reviewer looks once more).${TESTED} Then ${then}`
     }
   }
 }

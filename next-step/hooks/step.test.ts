@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { due, isForLater, isLocked, isPressing, isQuiet, lockText, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, isForLater, isLocked, isPressing, isQuiet, lockText, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 const facts = (over: Partial<Facts> = {}): Facts => ({ branch: 'feat/x', base: 'origin/dev', head: 'h2', ahead: 2, lines: 100, sensitive: [], changed: [], changedLines: 0, ...over })
 const review = (over: Partial<Check> = {}): Check => ({ kind: 'review', agent: 'r1', model: 'claude-opus-5-6', commit: 'h2', verdict: 'READY', ...over })
@@ -297,7 +297,23 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
   expect(due(facts({ changed: ['a.ts'], changedLines: 51 }), good)).toBe('rereview')
   expect(due(facts({ changed: ['src/login.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good)).toBe('rereview')
   expect(due(facts({ changed: ['a.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good), 'the sensitive one is as it was').toBe('ship')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines or in a sensitive file: then the same reviewer looks once more), then push, PR and merge as')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines, tests included, or in a sensitive file: then the same reviewer looks once more). If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then push, PR and merge as')
+})
+
+test('an order to fix asks for a test, once in a message; no other text does', () => {
+  const asks = (text: string) => text.split('a fix of logic adds one there that fails without the fix').length - 1
+  for (const [f, checks] of states()) {
+    const step = due(f, checks)
+    if (step === 'none') continue
+    const isFix = step === 'fix' || (step === 'ship' && f.skipped !== f.head)
+    expect(asks(`${stepText(f, checks)}\n${lockText(f, checks, 5)}`), JSON.stringify([f, checks])).toBe(isFix ? 1 : 0)
+  }
+  expect(asks(stepText(whole(), [part(review({ verdict: 'NOT READY' }))])), 'a fix and the check behind it').toBe(1)
+  const fix = stepText(facts(), [review({ verdict: 'NOT READY' })])
+  expect(fix).toContain('Next: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. A re-review follows.')
+  const ship = stepText(facts(), [review()])
+  expect(once(['a', fix, ship]).map(asks), 'two branches at a time').toEqual([0, 1, 0])
+  expect(once(['a', fix, ship])[2]).toContain('looks once more). Then push, PR and merge as')
 })
 
 test('small fixes after Sonnet’s READY that take the branch over 50 lines need no Opus; anything more does', () => {
@@ -535,7 +551,7 @@ test('all of a long branch: the texts say so and name the range that makes a che
   expect(stepKey(whole(), []), 'told in full, though the notes named the same step').not.toBe(stepKey(long({ lines: 6450 }), []))
   const done = stepText(long(), [review()])
   expect(done).toContain('every check of what is new is done. Next: fix the small findings')
-  expect(done).toContain("then push as the person's or the project's rules say. A merge is judged by all of feat/x, also by what was there before.")
+  expect(done).toContain("Then push as the person's or the project's rules say. A merge is judged by all of feat/x, also by what was there before.")
   expect(stepText(long({ skipped: 'h2' }), []), 'let through').toContain('Next: push, PR and merge as')
 })
 
@@ -544,23 +560,23 @@ test('all of a long branch, refused by one that saw only what was new: a review 
   const all = `a reviewer on Opus ("review" first in its description or name, ${RANGE} in its prompt) goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.`
   const text = (f: Facts, checks: Check[]) => `${stepText(f, checks)}\n${lockText(f, checks, 5)}`
   const first = text(whole(), [bad('h2')])
-  expect(first).toContain(`the last review said NOT READY. Before you go on: fix what the review found, the small findings too, and commit; then one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, ${RANGE} in its prompt)`)
+  expect(first).toContain(`the last review said NOT READY. Before you go on: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, ${RANGE} in its prompt)`)
   expect(first).toContain(`After the fix and the simplify pass ${all}`)
   const passed = text(whole(), [simplify, bad('h2')])
-  expect(passed).toContain('and commit; then see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
+  expect(passed).toContain('need none. Then see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')
   expect(passed).toContain(`After the fix ${all}`)
   const fixed = text(whole(), [simplify, bad('h1')])
   expect(fixed).toContain('no review of all of it yet')
   expect(fixed).toContain(`After the fix ${all}`)
-  for (const said of [first, passed, fixed]) for (const other of ['SendMessage', 'a re-review follows', 'the same agent', 'look at the fix:']) if (said !== first || other !== 'the same agent') expect(said).not.toContain(other)
+  for (const said of [first, passed, fixed]) for (const other of ['SendMessage', 'A re-review follows', 'the same agent', 'look at the fix:']) if (said !== first || other !== 'the same agent') expect(said).not.toContain(other)
   // On top of a review of all of it a look at everything since is enough, a merge from between included
   const since = [simplify, review({ commit: 'h0' }), bad('h2')]
-  expect(stepText(whole(), since)).toContain('and commit; then the same reviewer (SendMessage to p1, or if it cannot be reached a new agent with "review" first')
+  expect(stepText(whole(), since)).toContain('need none. Then the same reviewer (SendMessage to p1, or if it cannot be reached a new agent with "review" first')
   expect(stepText(whole(), since)).toContain('looks at `git diff h0..feat/x` and ends with READY')
   expect(lockText(whole(), since, 5)).toContain(`Ask the same reviewer (SendMessage to p1) to look at \`git diff h0..feat/x\` once it is fixed, with ${RANGE} in the message: that is recorded.`)
   expect(lockText(whole(), since, 5)).toContain(`commit that and have a reviewer on Opus ("review" first in its description or name, ${RANGE} in its prompt) look at that diff.`)
   expect(lockText(whole(), [...since.slice(0, 2), { ...bad('h2'), agent: undefined }], 5)).toContain('in its prompt) look at `git diff h0..feat/x`: that is recorded.')
-  for (const [f, c] of [[facts(), review()], [whole(), review()], [long(), part(review())]] as [Facts, Check][]) expect(stepText(f, [simplify, { ...c, verdict: 'NOT READY' }]), 'any other refusal').toContain('and commit; a re-review follows.')
+  for (const [f, c] of [[facts(), review()], [whole(), review()], [long(), part(review())]] as [Facts, Check][]) expect(stepText(f, [simplify, { ...c, verdict: 'NOT READY' }]), 'any other refusal').toContain('need none. A re-review follows.')
 })
 
 test('all of a long branch, refused by one that saw all of it: a READY for what is new does not lift that, and the reason says why', () => {

@@ -3,7 +3,7 @@ import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -682,7 +682,7 @@ export const register: Register = on => {
         }
       }
     })
-    return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
+    return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...once(notes)] } : r
   })
 
   on('agent.spawn', async ($, input, next) => {
@@ -754,7 +754,7 @@ export const register: Register = on => {
     if (!told.length) return r
     return {
       ...r,
-      block: `${told.map(t => t.text).join('\n')}\nIf ${told.every(t => t.isPressing) ? '' : 'the work on the branch is not finished, or '}your instructions give the checks to someone else, simply end the turn.`,
+      block: `${once(told.map(t => t.text)).join('\n')}\nIf ${told.every(t => t.isPressing) ? '' : 'the work on the branch is not finished, or '}your instructions give the checks to someone else, simply end the turn.`,
     }
   })
 }

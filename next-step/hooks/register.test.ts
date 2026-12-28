@@ -508,6 +508,21 @@ test('a skill is about the branch its arguments name, else the folder; in a suba
   expect(text).toContain(`feat/z (100 code lines against origin/dev): ${DONE}`)
   expect(text).toContain(`feat/y (100 code lines against origin/dev): ${DONE}`)
   expect(text, 'a7 worked elsewhere, a8 nowhere').toContain('feat/x (100 code lines against origin/dev): no review yet')
+  expect(text?.match(/a fix of logic adds/g)?.length, 'two branches to fix the small findings of').toBe(1)
+})
+
+test('two finished branches committed to in one command: the test for a fix is asked for once', async ($, on) => {
+  const w = world(on, { ...app(), '/w/x': repo({ git: APP }) })
+  await start($)
+  for (const [path, name] of [['/w/x/a.ts', 'feat/x'], ['/w/y/a.ts', 'feat/y']] as const) {
+    await edit($, path)
+    await report($, await spawn($, `Review ${name}`, { prompt: `Review ${name}.` }), 'READY')
+  }
+  w.session = 's2'
+  w.shell = () => ['/w/x', '/w/y'].forEach(top => void ((w.repos[top] as Repo).head += '2'))
+  const { context = [] } = await sh($, 'git -C /w/x commit -m x && git -C /w/y commit -m y')
+  expect(context.map(note => note.includes('fix the small findings')), 'both are told').toEqual([true, true])
+  expect(context.join().match(/a fix of logic adds/g)?.length).toBe(1)
 })
 
 test('the simplify skill with no branch named is about the only one worked on; a review skill is not', async ($, on) => {
@@ -1799,7 +1814,7 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   await check($, PART, 'Simplify')
   await report($, await spawn($, 'Review', PART), 'NOT READY')
   const deny = await mergeAt($, w, 'c2')
-  expect(deny).toContain('and commit; then one agent on Sonnet simplifies all the changed code of feat/x (')
+  expect(deny).toContain('need none. Then one agent on Sonnet simplifies all the changed code of feat/x (')
   expect(deny).toContain('goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.')
   expect(deny).not.toContain('SendMessage')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
