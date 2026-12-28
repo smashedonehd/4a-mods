@@ -2102,8 +2102,16 @@ await check('the plan travels with the handoff: recorded at save, used on pickup
   states.set('pw000005-0:plan', { value: { path: p2, why: 'generated' }, version: 2 })
   await own.press('ck-ho-clear')
   assert.match(own.sent[0].text.split('\n\n')[0], new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  // A chat that went on from one on the disk, then writes and sends its own: each with its plan
+  files.set(record, saved)
+  const both = await boot('/w/pw', 'pw000006-0', {})
+  await both.run('handoff', 'continue')
+  states.set('pw000006-0:plan', { value: { path: p2, why: 'generated' }, version: 1 })
+  await both.run('handoff', 'keep')
+  await both.press('ck-ho-clear')
+  assert.deepEqual(both.sent.map((p) => /^Plan: (.*)$/m.exec(p.text.split('\n\n')[0])?.[1]), [p1, p2])
   for (const k of [p1, p2]) files.delete(k)
-  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0']) states.delete(k + ':plan')
+  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0', 'pw000006-0']) states.delete(k + ':plan')
 })
 
 await check('planFacts counts items outside code blocks and lists at most 8 open ones; the draft names the plan first', async () => {
@@ -3403,6 +3411,37 @@ await check('a typed /clear and a report in the new chat: it has nothing of its 
   assert.deepEqual(await goOn(), [])
   assert.match(texts(await s.render()), /nothing of its own to hand off, and this folder's last handoff/)
   assert.deepEqual(await goOn(), ['write 1'])
+})
+
+await check('the same with the /clear typed while it is written and a reload after it: the next continue sends it, with the plan of the chat it is from', async () => {
+  const plan = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/late/one.md'
+  files.set(plan, '# One\n\n- [ ] Step A\n')
+  states.set('late0170-0:plan', { value: { path: plan, why: 'generated' }, version: 1 })
+  let messages = MESSAGES
+  const opts = { messages: () => messages }
+  const { s, write } = await waiting('/w/late14', 'late0170-0', opts)
+  await s.run('handoff', 'keep')
+  await s.clearChat('late0171-0')
+  messages = [{ role: 'user', text: wrapped('done'), toolUses: [] }, { role: 'assistant', text: 'Noted.', toolUses: [] }]
+  await peer(s, 'done')
+  await s.fire('turn.start', { turnId: 'n1' })
+  await s.end({ turnId: 'n1' })
+  await write()
+  const { isStale, plan: recorded } = JSON.parse(files.get(latestFor('/w/late14', 'late0171')))
+  assert.deepEqual([isStale, recorded], [true, plan])
+  const next = await boot('/w/late14', 'late0171-0', opts)
+  await next.run('handoff', 'continue')
+  await settle()
+  assert.deepEqual(next.sent, [])
+  assert.match(texts(await next.render()), /nothing of its own to hand off, and this folder's last handoff/)
+  await next.run('handoff', 'continue')
+  await settle()
+  assert.equal(next.sent.length, 1)
+  assert.match(next.sent[0].text, /write 1/)
+  assert.ok(next.sent[0].text.split('\n\n')[0].includes('\nPlan: ' + plan), next.sent[0].text.split('\n\n')[0])
+  assert.deepEqual(next.asked, [])
+  files.delete(plan)
+  states.delete('late0170-0:plan')
 })
 
 await check('clear and continue pressed while a handoff is written joins that write: one clear, with the handoff that has the last turn', async () => {

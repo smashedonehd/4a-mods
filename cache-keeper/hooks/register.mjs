@@ -98,9 +98,9 @@ const H = {
   chat: null, // the chat (S.chat) whose own handoff this is; null: another chat's
   ran: -1, // that chat's `ran` it is good for, the picking chat's when the person picked it (isGood)
   file: '', // that entry's file: it is marked used there, whatever id this chat has by then
-  plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
+  plan: null, // the plan path its entry recorded ('' none), null when it recorded no such field or this module wrote it
   at: 0, // when it was made
-  fromDisk: false, // loaded from latest-*.json, not made in this chat
+  fromDisk: false, // loaded from latest-*.json, and read there again at each look
   asking: new Set(), // ids of the chats where the question which other chat's handoff to continue with is open
   continuing: false,
   clearDue: false, // the handoff is in and this chat clears and continues next
@@ -978,7 +978,8 @@ async function runPipeline($, after = 'ask') {
     if (isLeft()) throw new Error(LEFT)
     const { messages, rows, hasGap } = read
     if (isEmptyChat(read) && !(await loadLatestHandoff($))) {
-      if (isOwn()) H.ran = p.ran // that handoff lacks nothing of such a chat
+      // That handoff lacks nothing of such a chat: what its entry says of being out of date is not read again
+      if (isOwn()) Object.assign(H, { ran: p.ran, fromDisk: false })
       throw new Error(`this chat has nothing of its own to hand off, and ${isForeign() ? `another chat's handoff waits in this folder: /${names.handoff} continue asks about it` : `this folder's last handoff was not sent yet: /${names.handoff} continue sends it`}`)
     }
     const files = await runStep($, p, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
@@ -1025,7 +1026,7 @@ async function runPipeline($, after = 'ask') {
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
     // Something ran while it was written
     if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
-    if (isHere()) Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, ran: p.ran, at: now, fromDisk: false, kept: false })
+    if (isHere()) Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, plan: null, ran: p.ran, at: now, fromDisk: false, kept: false })
     if (isLeft()) {
       const then = isHere() ? `/${names.handoff} continue clears this chat and goes on with it.` : saved.file ? `/${names.handoff} continue in that chat clears it and goes on with it.` : 'Its latest copy could not be written, so that chat does not find it.'
       return void $.ui.toast(`${whose()} is saved at ${saved.path}. ${then}`, { timeoutMs: 15000 })
@@ -1376,8 +1377,8 @@ async function clearAndSend($, chat) {
   // Read before /clear takes the goal off and the chat gets a new transcript. Not for
   // another chat's handoff: Claude would push that chat's work toward this one's goal
   const goal = isOwn() ? await activeGoal($) : ''
-  // A handoff from disk carries its own plan, not the sender's
-  const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
+  // A handoff whose entry recorded its plan carries that one, not the sender's
+  const plan = H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
   if (resumes.size) {
     await resumeOver($)
     live = readLive() // that list may have been open for long
