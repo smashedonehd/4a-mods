@@ -6,7 +6,7 @@ import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verd
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
-import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, outputOf, projectOf, redLine, redText, shellFor, testsArgs, type Red } from './tests'
+import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, outputOf, projectOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -63,6 +63,8 @@ const sized = new Map<string, Changed[] | undefined>()
 const said = new Set<string>()
 const lastTold = new Map<string, string>()
 const lastStop = new Map<string, string>()
+// What waits for the tests at the end of a conversation: /clear empties `$.state` before the next one starts in this process
+let waiting: Tests['changed'] = {}
 // The merge that was denied last, by session id: the head of the pull request, and the local one at that time
 const lastDenied = new Map<string, { owner: Branch; head: string; local?: string }>()
 
@@ -561,20 +563,26 @@ const testsRun = atom({ plugin: 'next-step', key: 'tests' } as const, { changed:
 /** Notes what has to be tested before the turn ends, whether the repository has a command or not: the person may set one later. */
 const changed = async ($: EngineInterface, { repo, top }: Place, paths: readonly string[]): Promise<void> => {
   const code = paths.filter(p => isCode(p, new Set()))
-  if (code.length) await update($, testsRun, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])] } } }))
+  if (code.length) await update($, testsRun, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])], edits: (t.changed[top]?.edits ?? 0) + 1 } } }))
 }
 
 /** The files of the commits that a command made, which began at `began`: a script may have written them. */
 const committed = async ($: EngineInterface, place: Place, began = 0): Promise<void> => {
-  if (!(await $.store.get(testsKey(place.repo)))) return
   const names = await git($, place.top, ['log', `--since=@${Math.floor(began / 1000)}`, '--format=', '--name-only', '--no-renames', '-z', place.head, '--'])
   await changed($, place, names.split('\0').filter(Boolean))
 }
 
-/** What a checkout is like: its commit, and what is not committed in it. */
-const lookOf = async ($: EngineInterface, top: string): Promise<string> => {
-  const [status, diff] = await Promise.all([git($, top, ['status', '--porcelain=v2', '--branch']), git($, top, ['diff', ...DIFF, 'HEAD', '--'])])
-  return (await git($, top, ['hash-object', '--stdin'], status + diff)).trim()
+/** Untracked files whose size and time are read, each by a call of its own; of any more only the names count */
+const LOOSE_FILES = 300
+/** What a run would find now: the command, the commit of the checkout and what is not committed there. Empty when git does not say, which counts as the same until the next edit. */
+const lookOf = async ($: EngineInterface, top: string, command: string): Promise<string> => {
+  const look = await attempt($, async () => {
+    const [status, diff] = await Promise.all([git($, top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']), git($, top, ['diff', ...DIFF, 'HEAD', '--'])])
+    const loose = status.split('\0').filter(l => l.startsWith('? ')).slice(0, LOOSE_FILES)
+    const stats = await Promise.all(loose.map(l => $.fs.stat(`${top}/${l.slice(2)}`).then(s => `${s.size} ${s.mtimeMs}`, () => '')))
+    return git($, top, ['hash-object', '--stdin'], [command, status, diff, ...stats].join('\n'))
+  })
+  return look?.trim() ?? ''
 }
 
 const LOCK_TRIES = 4
@@ -618,17 +626,19 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   const runs: TestRun[] = []
   /** The files that wait no longer, by checkout; nothing runs for those in no project folder */
   const done = new Map<string, Set<string>>()
+  const commands = new Map<string, string>()
   for (const [top, { repo, files, seen }] of Object.entries(before.changed)) {
     const command = (await $.store.get(testsKey(repo))) as string | undefined
     if (!command) continue
     // After a run that was not green there is nothing new to say of the same files
-    if (seen && seen === (await attempt($, () => lookOf($, top)))) continue
+    if (seen !== undefined && seen === (await lookOf($, top, command))) continue
     const isThere = !!(await placeOf($, top))
     // A worktree may be gone by now; where git only did not answer, the next stop asks again
     if (!isThere && (await $.fs.exists(top))) continue
     const found = isThere ? await runsIn($, top, files, command) : []
     runs.push(...found)
     done.set(top, new Set(files.filter(f => !found.some(r => r.files.includes(f)))))
+    commands.set(top, command)
   }
   if (!done.size) return undefined
   const version = runs.length ? await lock($) : undefined
@@ -645,7 +655,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
       const r = await $.process.run(argv, { cwd: top, env, timeoutMs: left }).catch(() => undefined)
       // The person pressed Escape: as if nothing had run
       if (signal.aborted) return undefined
-      const what = `\`${command}\` in ${top}`
+      const what = runName({ command, top })
       if (!r) await sayOnce($, `${what} ${(await $.clock.now()) >= end ? `was stopped, as the tests of one turn get ${LIMIT_MS / 60_000} minutes` : 'could not be started'}`)
       else if (r.exitCode === 0) {
         greens++
@@ -656,18 +666,21 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   } finally {
     if (version !== undefined) {
       $.ui.status(undefined)
-      await $.store.delete(LOCK, { ifVersion: version })
+      // Left behind it runs out by itself; what the tests said must not be lost with it
+      await attempt($, () => $.store.delete(LOCK, { ifVersion: version }))
     }
   }
-  const looks = new Map<string, string | undefined>()
-  for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await attempt($, () => lookOf($, top)))
+  const looks = new Map<string, string>()
+  for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await lookOf($, top, commands.get(top) ?? ''))
   const failure = reds.length ? failureKey(reds) : undefined
   const isGreen = greens > 0 && greens === runs.length
   const { reds: count } = await update($, testsRun, t => ({
     changed: Object.fromEntries(
       Object.entries(t.changed).flatMap(([top, c]) => {
+        // Edited while the tests ran: what they said may not be about that
+        if (!done.has(top) || c.edits !== before.changed[top]?.edits) return [[top, c]]
         const files = c.files.filter(f => !done.get(top)?.has(f))
-        return files.length ? [[top, done.has(top) ? { repo: c.repo, files, seen: looks.get(top) } : c]] : []
+        return files.length ? [[top, { ...c, files, seen: looks.get(top) }]] : []
       }),
     ),
     reds: reds.length ? t.reds + 1 : isGreen ? 0 : t.reds,
@@ -675,13 +688,13 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   }))
   if (!reds.length) return undefined
   if (count <= HOLDS) return { text: redText(reds, failure === before.failure, count === HOLDS) }
-  $.ui.log(`next-step: the tests are still red, and the turn ends all the same: ${reds.map(redLine).join('; ')}`)
+  $.ui.log(`the tests are still red, and the turn ends all the same: ${reds.map(redLine).join('; ')}`)
   return {}
 }
 
-/** Tells the person why there is no result, once in a conversation: it holds nothing up. */
+/** Tells the person why there is no result, once in a conversation: it holds nothing up. The engine puts the mod's name before the line. */
 const sayOnce = async ($: EngineInterface, text: string, detail = ''): Promise<void> => {
-  if (await isNews($, `tests ${text}`)) $.ui.log(`next-step: ${text}${detail}. That counts as no result, and holds nothing up.`)
+  if (await isNews($, `tests ${text}`)) $.ui.log(`${text}${detail}. That counts as no result, and holds nothing up.`)
 }
 
 /** `/next-step tests [<command> | off]`: what runs in this repository, in every worktree of it. */
@@ -689,7 +702,7 @@ const setTests = async ($: EngineInterface, command: string | undefined, origin:
   const place = await placeOf($, await $.session.cwd())
   if (!place) return 'No branch of a git repository is checked out in the folder of this chat.'
   const key = testsKey(place.repo)
-  const says = (set: string) => `When Claude is about to stop after a change of code, \`${set}\` runs ${isByFolder(set) ? 'for each project folder with a change, from' : 'in'} the root of the checkout.`
+  const says = (set: string) => `When Claude is about to stop after a change of code, \`${set}\` runs ${isByFolder(set) ? 'for each project folder with a change, from' : 'in'} the root of the checkout. That is set for the repository of ${place.top}.`
   if (!command) {
     const set = (await $.store.get(key)) as string | undefined
     return set ? says(set) : 'No tests are set for this repository. `/next-step tests <command>` sets them.'
@@ -730,8 +743,7 @@ export const register: Register = on => {
     if (e.reason === 'clear') {
       watched.clear()
       folders.clear()
-      // What is to be tested still is, but nobody has read of a red run
-      await attempt($, () => update($, testsRun, t => ({ changed: t.changed, reds: 0 })))
+      await attempt($, async () => void (waiting = (await read($, testsRun)).changed))
     }
     return next(e)
   })
@@ -748,11 +760,13 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('classic.SessionStart', ($, e, next) => {
+  on('classic.SessionStart', async ($, e, next) => {
     // Only a name given at the start (`claude -n 'Review …'`): a chat gets its title later
     const name = e.session_title ?? ''
     const kind = e.source === 'startup' ? sessionKind(name) : undefined
     if (e.source !== 'compact') own = kind && { kind, asked: name }
+    // What is to be tested still is, but nobody here has read of a red run
+    if (e.source === 'clear') await attempt($, () => update($, testsRun, t => ({ ...t, changed: { ...waiting, ...t.changed } })))
     return next(e)
   })
 

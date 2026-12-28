@@ -12,7 +12,9 @@ export type Untested = {
   repo: string
   /** Code files changed since their last green run, from the top */
   files: readonly string[]
-  /** What the checkout was like after a run that was not green: as long as it is, there is nothing new to run for */
+  /** Counts the edits, to tell one that was made while the tests ran */
+  edits: number
+  /** What the checkout and the command were like after a run that was not green: as long as they are, there is nothing new to run for */
   seen?: string
 }
 
