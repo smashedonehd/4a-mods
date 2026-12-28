@@ -1,6 +1,6 @@
 # Next Step
 
-After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work. It starts no check itself, calls no model and never asks you.
+After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work. If you set them, it also runs your project's own tests when Claude is about to stop (0.4.0). It starts no simplify pass and no review itself, calls no model and never asks you.
 
 ```bash
 claude plugin install next-step@4a-mods
@@ -39,11 +39,31 @@ A step is told in full once. After that this chat reads only what is still missi
 
 - **After a commit** by the main conversation: the step that is due, unless this chat was told the same last. A step that has grown over 400 lines is told again, as one to do before going on. In a checkout that cannot be compared, as there is no `origin/dev`, no default branch of `origin` and no upstream that shares history with the branch, that is said once in a chat for each repository; no check is asked for there and no merge held back. Without anything on a remote the mod is silent.
 - **With a subagent's report**, if the agent is a check of a branch worked on here or worked on one itself: the step that is due, unless told already.
-- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. What can wait for the merge, after an earlier pass or a review that did not refuse, is told once and not at every new commit; on a long-lived branch so is every step. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`.
+- **When Claude is about to stop:** once for a branch, head and step, a few words when the step was told before. What can wait for the merge, after an earlier pass or a review that did not refuse, is told once and not at every new commit; on a long-lived branch so is every step. Silent when the tree is not clean, the last commit starts with `wip`, a subagent runs, in plan mode, after a question to you, and in a headless `claude -p`. Red tests come first (0.4.0, below): the step is told once they are green.
 - **Before `gh pr merge`** of a branch with a record, from any chat and folder, when a step is missing: denied, each time, with what is missing.
 - **After a merge** by `gh pr merge`: once, to get the change to where it is really used and to check there that it works.
 
 An error of the mod, of `git` or of `gh` never holds up a turn, a commit or a merge.
+
+## Your tests at the end of a turn
+
+New in 0.4.0, and off until you set it. A bug that was fixed with a test cannot come back unseen when all kept tests run after every piece of work, and in a project without CI nothing else runs them.
+
+- **`/next-step tests npm test`**, typed in a chat of the project, sets the command for that repository and all its worktrees. `/next-step tests` shows it, `/next-step tests off` removes it. Only you can set or remove it, by the same rule as `/next-step skip` below. The mod never guesses a command and reads none from the repository: it runs outside Claude's permission prompts, so take one that touches no real data.
+- **`{dir}` in the command** (`/next-step tests claude plugin test {dir}`) stands for the nearest folder above a changed file that holds `.claude-plugin/plugin.json`, `package.json` or `pyproject.toml`. The command then runs once for each such folder, still from the root of the checkout, with the folder's name in quotes. A changed file in no such folder starts no run. Without `{dir}` it runs once.
+
+**When:** Claude is about to end its turn, and since the last green run this chat or its subagents changed code: with Edit, Write or NotebookEdit, or in a commit of theirs. It does not matter whether that is committed, on which branch it is or whether there is a remote. The run happens in the checkout where the files are.
+
+- **Green:** not a word to Claude.
+- **Red:** the stop is held, and Claude reads the command, the names of the failed tests and the end of the output (up to 30 lines), with the order to fix the cause and not the test, or to tell you when it fails without the change too. The same failure as last time in this chat is told in two lines. While nothing changes in the checkout after that, the tests do not run again and Claude may end.
+- **Two red runs in a row** hold the stop for one prompt of yours. After a third the turn ends, and a line in the chat tells you what is red.
+- **No result:** a run over 3 minutes (all folders of one stop together) is killed with everything it started; a command may be missing, or the runner crash. That holds nothing up, a line in the chat says it once, and the tests run again after the next change.
+- **Later, not never:** while a subagent, teammate or workflow runs, in plan mode, after a question to you, and while another chat runs tests, for which a stop waits 3 seconds. Only one chat of the computer runs tests at a time. A chat that died while it ran them blocks the others for 190 seconds at most.
+- **Never:** in a headless `claude -p`, and in a session that is itself a check.
+
+**What it costs:** the time of your tests at the end of every turn that changed code, up to 3 minutes, and their load on the computer. The line under the prompt says what is running; Escape ends the wait. A stop after which nothing changed costs next to nothing. Set a fast command, or one with `{dir}`, where all tests take long.
+
+**What it does not see:** files that a shell command wrote and nobody committed; files changed while the checkout is on no branch; a change of data, settings or text only, as these are no code here; a merge or a pull. A merge is not held back by red tests. When Claude ran the same tests itself just before, they run once more.
 
 ## Letting a merge through
 
@@ -112,6 +132,10 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - Git gets 10 seconds for each answer, and 60 for the whole of a branch when a merge waits for it. After that the merge goes through.
 - A terminal opened without Claude's environment, and started with the command (`claude "/next-step skip feat/x"`), looks like you typing. So does a program that types into a terminal, or that feeds the app's message format to a `claude` under the app's name. The lock is for a Claude that forgets, not for one that sets out to get around it.
 - In a repository that belongs to another user of the computer and that git trusts by the checkout's folder only (`safe.directory`), git refuses to answer in its `.git` folder, so the mod is silent there.
+- On Windows the test command runs in `cmd`, elsewhere in `sh`. A `%NAME%` in it is not filled in on Windows.
+- The names of failed tests are read from the output of node, vitest, jest, TAP, bun, `claude plugin test`, go, cargo, pytest and unittest. Of any other runner Claude reads the end of the output only, and two failures with the same exit code count as the same one.
+- Tests are red when the command ends with an exit code other than 0. It counts as a missing command or a crash, and so as no result, only when no failed test is named and the code is 126, 127, 9009 or that of a signal, or `cmd` says that a command is not recognized.
+- An agent that waits for its own background command is not known as running, so the tests may run on its half-done work.
 - Built and tried on Claude Code 2.1.358, 0.2 on 2.1.357; the first version also on 2.1.355, older ones not.
 
 MIT, by 4AM.

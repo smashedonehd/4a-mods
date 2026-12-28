@@ -81,7 +81,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     limits: [] as [string, number | undefined][],
     isBroken: false,
     /** The exit code of a git command, or an error when it hangs; as usual when undefined */
-    fault: (() => undefined) as (command: string) => number | Error | undefined,
+    fault: (() => undefined) as (command: string, cwd?: string) => number | Error | undefined,
     /** The second each commit was written: when it was first seen here, or a day before for those there at the start */
     born: new Map(Object.values(repos).flatMap(r => (r.history ?? []).map(l => [l.split(' ')[0] as string, T0 / 1000 - 86_400]))),
     /** What the shell command does before it returns */
@@ -118,7 +118,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     w.limits.push([argv.join(' '), e.init?.timeoutMs])
     if (e.init?.stdin) w.fed.push(e.init.stdin)
     const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never
-    const fault = w.fault(argv.join(' '))
+    const fault = w.fault(argv.join(' '), e.init?.cwd)
     if (w.isBroken || fault instanceof Error) throw new Error('spawn failed')
     if (fault) return answer('', fault)
     if (argv[0] === 'gh') return answer(JSON.stringify(w.prs[argv[3] ?? ''] ?? w.pr))
@@ -2778,8 +2778,9 @@ test('tests: a worktree that is gone, or a git that fails, holds nothing up', as
 })
 
 test('the command of a repository and the lock are no records of branches: they outlive the sweep, and a review is recorded beside them', async ($, on) => {
-  const w = world(on, undefined, { ...SET, 'tests running': { until: 0, at: 0 } })
-  w.fault = c => (c.includes('tests') ? new Error('asked git about a key of the tests') : undefined)
+  const w = world(on, undefined, { ...SET, 'tests running': { until: 0 } })
+  const asked: string[] = []
+  w.fault = (_c, cwd = '') => void (cwd.includes('tests ') && asked.push(cwd))
   await start($)
   await w.clock.advance(40 * DAY)
   await start($)
@@ -2787,5 +2788,5 @@ test('the command of a repository and the lock are no records of branches: they 
   await edit($)
   expect(await report($, await spawn($, 'Review', { prompt: 'Review feat/x.' }), 'READY')).toContain(DONE)
   await sh($, MERGE)
-  expect(w.logged.join('')).not.toContain('asked git')
+  expect(asked, 'no key of the tests is looked up as a repository').toEqual([])
 })

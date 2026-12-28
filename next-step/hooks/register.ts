@@ -631,6 +631,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
     runs.push(...found)
     done.set(top, new Set(files.filter(f => !found.some(r => r.files.includes(f)))))
   }
+  if (!done.size) return undefined
   const version = runs.length ? await lock($) : undefined
   if (runs.length && version === undefined) return undefined
   const reds: Red[] = []
