@@ -53,6 +53,7 @@ type World = {
   tops?: Record<string, string>
   real?: Record<string, string>
   grep?: string
+  grepHold?: number
   bytes?: Record<string, string>
   fullName?: boolean
   linkTo?: Record<string, string>
@@ -234,6 +235,7 @@ function world(on: On, w: World, ran: Ran) {
       const under = argv[0] === 'git' ? (argv[argv.indexOf('-C') + 1] ?? '').slice(w.top.length + 1) : ''
       const full = w.fullName && under && !argv.includes('--no-full-name')
       yield { stream: 'stdout', text: full ? w.grep.replace(/^(?=.)/gm, `${under}/`) : w.grep }
+      if (w.grepHold) await clock.sleep(w.grepHold)
     }
     if (argv[0] === 'sh' && w.poster) yield { stream: 'stdout', text: w.poster(argv) }
     if (argv[0] === 'inotifywait' && w.watch) {
@@ -5583,14 +5585,15 @@ test('a costly regex over long lines stops the content search with a notice inst
   const started = Date.now()
   const ui = await contentSearch($, clock, '(?:a{100}){10}\\s', true)
   expect(Date.now() - started).toBeLessThan(5_000)
-  expect(JSON.stringify(await ui.drawn())).toContain('search stopped: the pattern is too costly')
+  expect(JSON.stringify(await ui.drawn())).toContain('search stopped early; 3 long lines skipped, too slow for this pattern')
   await ui.unmount()
 })
 
-test('a slow regex lets other work through between lines, and a line over its time ends the search with the matches so far', { timeoutMs: 60_000 }, async ($, on) => {
+test('a line over its time is skipped: later lines and files are still searched, and other work gets through', { timeoutMs: 60_000 }, async ($, on) => {
   const root = '/home/k/proj'
-  const lines = [`${'a'.repeat(1000)} `, ...Array.from({ length: 40 }, () => 'a'.repeat(500)), 'a'.repeat(100_000), `${'a'.repeat(1000)} `]
-  const clock = world(on, grepWorld(root, `${lines.map((l, i) => `a.ts\x00${i + 1}\x00${l}`).join('\n')}\n`), [])
+  const match = `${'a'.repeat(1000)} `
+  const long = 'a'.repeat(100_000)
+  const clock = world(on, grepWorld(root, `a.ts\x001\x00${match}\na.ts\x002\x00${long}\na.ts\x003\x00${match}\nb.md\x001\x00${long}\nb.md\x002\x00${match}\n`), [])
   await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
   await clock.settle()
   let gap = 0
@@ -5605,10 +5608,38 @@ test('a slow regex lets other work through between lines, and a line over its ti
   const ui = await contentSearch($, clock, '(?:a{100}){10}\\s', true)
   done = true
   beat()
+  // Two lines of 1 s each: without turns at least 2 s on any machine.
   expect(gap).toBeLessThan(1_500)
   const drawn = await ui.drawn()
+  expect(treeRows(drawn).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/a.ts`, `grep:1:${root}/a.ts`, `grep:3:${root}/a.ts`, `grep:0:${root}/b.md`, `grep:2:${root}/b.md`])
+  expect(JSON.stringify(drawn)).toContain('2 long lines skipped, too slow for this pattern')
+  expect(JSON.stringify(drawn)).not.toContain('search stopped')
+  await ui.unmount()
+})
+
+test('a regex over many short lines still ends at the step budget, with the notice', { timeoutMs: 60_000 }, async ($, on) => {
+  const root = '/home/k/proj'
+  const clock = world(on, grepWorld(root, `${Array.from({ length: 150 }, (_, i) => `a.ts\x00${i + 1}\x00${'a'.repeat(500)}`).join('\n')}\nb.md\x001\x00z\n`), [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const ui = await contentSearch($, clock, '(?:(?:x?){50}){10}z', true)
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('search stopped: the pattern is too costly')
+  expect(drawn).not.toContain('skipped')
+  await ui.unmount()
+})
+
+test('a line cut off when a content search runs out of time is not matched', async ($, on) => {
+  const root = '/home/k/proj'
+  const clock = world(on, grepWorld(root, 'a.ts\x001\x00foo\nb.md\x002\x00foo', { grepHold: 20_000 }), [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const ui = await contentSearch($, clock, 'foo$', true)
+  await clock.advance(20_000)
+  await clock.settle()
+  const drawn = await ui.drawn()
   expect(treeRows(drawn).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/a.ts`, `grep:1:${root}/a.ts`])
-  expect(JSON.stringify(drawn)).toContain('search stopped: the pattern is too costly')
+  expect(JSON.stringify(drawn)).toContain('search stopped after 15 seconds')
   await ui.unmount()
 })
 

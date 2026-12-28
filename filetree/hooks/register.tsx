@@ -85,9 +85,10 @@ const GREP_WAIT_MS = 150
 const GREP_TEXT = 300
 const GREP_WORK = 50_000_000
 const GREP_LINE = 10_000
-// Matching holds up every mod: after GREP_GO_MS others get a turn, and one line may take GREP_LINE_MS.
+// Matching holds up every mod: after GREP_GO_MS others get a turn, and a line over GREP_LINE_MS is skipped, up to GREP_SKIPS of them.
 const GREP_GO_MS = 100
 const GREP_LINE_MS = 1_000
+const GREP_SKIPS = 3
 const IMAGE_BYTES = 2_097_152
 const ROWS_BUDGET = 80_000
 const DESK_ROWS = 150
@@ -1773,12 +1774,13 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
     stop()
   })
   const files = new Map<string, GrepHit[]>()
-  const work = { left: GREP_WORK, until: 0 }
+  const work = { left: GREP_WORK, until: 0, late: false }
   const fits = t.searchRegex ? compileRegex(q, !t.searchCase, work) : null
   const exact = t.searchRegex && ereFor(t, q) !== null
   let count = 0
   let capped = false
   let costly = false
+  let skipped = 0
   let rest = ''
   let err = ''
   const take = (line: string) => {
@@ -1792,9 +1794,11 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
     const body = m[2] ?? ''
     if (fits && !(exact && body.length > GREP_LINE)) {
       work.until = Date.now() + GREP_LINE_MS
+      work.late = false
       const ok = fits(body)
-      if (work.left < 0) {
-        note ||= 'search stopped: the pattern is too costly'
+      if (work.late) skipped += 1
+      if (work.left < 0 || skipped === GREP_SKIPS) {
+        note ||= work.left < 0 ? 'search stopped: the pattern is too costly' : 'search stopped early'
         costly = true
         stop()
         return
@@ -1833,7 +1837,7 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
       }
       if (capped || costly) break
     }
-    if (rest && !capped) take(rest)
+    if (rest && !capped && !note) take(rest)
   } catch (error) {
     err = /ENOENT|not found|no such file/i.test(messageOf(error)) ? `${t.top ? 'git' : 'grep'} is not installed` : messageOf(error).split('\n')[0] ?? ''
   } finally {
@@ -1843,7 +1847,8 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
       grep.busy = false
       grep.capped = capped
       grep.rows = [...files.entries()].flatMap(([path, hits]) => [{ path, line: 0, text: String(hits.length) }, ...hits])
-      grep.note = note || (count ? '' : err)
+      const late = skipped ? `${skipped} long line${skipped === 1 ? '' : 's'} skipped, too slow for this pattern` : ''
+      grep.note = [note || (count ? '' : err), late].filter(Boolean).join('; ')
       void $.ui.invalidate('ui.render')
       const row = grep.rows[grep.sel] ?? grep.rows[0]
       if (row) void patch($, () => ({ selected: row.path }))

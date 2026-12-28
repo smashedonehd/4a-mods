@@ -19,8 +19,8 @@ const MAX_REPEAT = 100
 const MAX_WORK = 20000
 // Steps between two looks at the clock.
 const LOOK = 1000
-// What a match may spend: steps, and the time (`Date.now()`) to stop at. Below zero steps it was stopped.
-type Work = { left: number; until?: number }
+// What a match may spend: steps, and the time (`Date.now()`) to stop at. Below zero steps or `late` it was stopped.
+type Work = { left: number; until?: number; late?: boolean }
 
 class Unsupported extends Error {}
 
@@ -217,8 +217,8 @@ function run(prog: Op[], text: string, work: Work): boolean {
       const pc = stack.pop() as number
       if (seen[pc] === mark) continue
       seen[pc] = mark
-      if (--work.left % LOOK === 0 && Date.now() > (work.until ?? Infinity)) work.left = -1
-      if (work.left < 0) return false
+      if (--work.left % LOOK === 0 && Date.now() > (work.until ?? Infinity)) work.late = true
+      if (work.left < 0 || work.late) return false
       const op = prog[pc]
       if (!op) continue
       if (op.op === 'match') return true
@@ -235,7 +235,7 @@ function run(prog: Op[], text: string, work: Work): boolean {
   let list: number[] = []
   if (add(list, 0, 0)) return true
   for (let at = 0; at < text.length; at++) {
-    if (work.left < 0) return false
+    if (work.left < 0 || work.late) return false
     const c = text[at] as string
     mark += 1
     const next: number[] = []
