@@ -3343,6 +3343,36 @@ test('a new list that calls the old last step completed ticks it without asking 
   }
 })
 
+test('a new task\'s list, or a plan the chat wrote itself, leaves the last step an agent works on open with no mark and no note', async () => {
+  const { s, disk } = await atVerify('running')
+  const old = genPath(disk)
+  await s.call(UP, { items: items('Delta', 'Epsilon', 'Zeta'), scope: 'new_task' })
+  assert.match(disk.text(old), /^- \[ \] Verify the fix$/m)
+  assert.equal(await s.batch(), undefined)
+
+  const own = await lastStep()
+  await own.s.call(UP, { advance: true })
+  own.s.agents.push({ status: 'running', startTime: T })
+  await own.s.call(UP, MORE)
+  assert.equal(own.disk.text(own.path), '- [x] A\n- [ ] B\n')
+  assert.equal(await own.s.batch(), undefined)
+})
+
+test('a list call that fails on the way does not stop the next one from counting', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  const { exists } = disk.fs
+  disk.fs.exists = async () => {
+    throw new Error('the drive is gone')
+  }
+  await s.call(UP, { items: THREE(), scope: 'first_task' })
+  assert.deepEqual(disk.writes, [], 'it failed before the plan was written')
+  disk.fs.exists = exists
+  await s.call(UP, { items: items('Delta', 'Epsilon', 'Zeta'), scope: 'first_task' })
+  assert.deepEqual(s.state.get('tasks').map((x) => x.text), ['Delta', 'Epsilon', 'Zeta'])
+  assert.match(disk.text(genPath(disk)), /- \[ \] Delta\n- \[ \] Epsilon\n- \[ \] Zeta\n$/)
+})
+
 // ---- 0.6: the notes on the request
 
 const FOUR = () => items('Alpha', 'Beta', 'Gamma', 'Verify the fix')
