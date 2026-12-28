@@ -82,8 +82,8 @@ let hasRows = false
 // The low form; the other faces are always drawn whole, and Back leads to the low one again
 let isCompact = false
 const isLow = () => isCompact && face === 'main'
-// The end of keep warm that was told last, and how many hours it was set for, 0 when that is not known
-let warmUntil = 0
+// The end of keep warm that was told last, undefined before the first one, and how many hours it was set for, 0 when that is not known
+let warmUntil: number | undefined
 let hours = 0
 let isWorking = false
 // The chosen display, for all chats, undefined until the store was read, and how many times one was chosen in this chat
@@ -434,11 +434,12 @@ export function registerDisplay(on: On) {
     }
     const w = Math.max(440, Math.min(1100, width))
     const until = shared && (shared.warmUntil > now ? new Date(shared.warmUntil).toTimeString().slice(0, 5) : '')
-    // Whoever sets keep warm, a press or a command in the chat, sets it for whole hours: a new end tells them while they have just begun
-    if (shared?.warmUntil && shared.warmUntil !== warmUntil) {
+    // Whoever sets keep warm, a press or a command in the chat, sets it for whole hours: an end that changes tells them, for they have just begun.
+    // The first one told may be hours old
+    if (shared && shared.warmUntil !== warmUntil) {
+      const left = (shared.warmUntil - now) / 3_600_000
+      hours = warmUntil !== undefined && Math.abs(left - Math.round(left)) < 1 / 60 ? Math.round(left) : 0
       warmUntil = shared.warmUntil
-      const left = (warmUntil - now) / 3_600_000
-      hours = Math.abs(left - Math.round(left)) < 1 / 60 ? Math.round(left) : 0
     }
     const set: Settings = { options, offer: offer ?? '', auto: shared?.auto, until, hours, cli, rows: hasRows, question }
     // The drawing stays the same string until something in it changes, so the app keeps the picture; a new one goes on turning where that one was

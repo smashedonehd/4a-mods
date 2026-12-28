@@ -290,8 +290,10 @@ test('the lit hours are those keep warm was set for last, by a press or by a com
     await ui.redraw()
     return [...(await sourceOf(ui)).matchAll(/fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>(\d+ h)</g)].map(m => m[1]).join()
   }
-  expect([await lit(2), await lit(8), await lit(4, 20_000), await lit(0), await lit(3), await lit(1)]).toEqual(['2 h', '8 h', '4 h', '', '', '1 h'])
-  // They stay lit while that time runs down. Set while nothing was drawn, or before a reload, they are not known
+  // The first end that is told may be from long before, as after a reload: two hours may be left of four
+  expect(await lit(2)).toBe('')
+  expect([await lit(0), await lit(2), await lit(8), await lit(4, 20_000), await lit(3), await lit(1)]).toEqual(['', '2 h', '8 h', '4 h', '', '1 h'])
+  // They stay lit while that time runs down, and those of an end that was set while nothing was drawn are not known
   const until = w.held['cache-keeper.shared']
   await w.clock.advance(20 * MIN)
   now += 20 * MIN
@@ -581,7 +583,7 @@ test('a press its mod takes is written and read back, and the drawing is asked f
 test('a double click on "Show the display" presses nothing in the picture that comes under the pointer', async () => {
   const d = await quick('ferris', true)
   const out: unknown[] = []
-  for (const ms of [300, 600]) {
+  for (const ms of [100, 600]) {
     await d.reach('')
     await d.click(d.named('close'))
     await d.draw()

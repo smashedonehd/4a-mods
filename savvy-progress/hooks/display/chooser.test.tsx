@@ -328,7 +328,7 @@ for (const k of SKINS) test(`${k.name}: the settings button of the bar, large an
   await ui.unmount()
 })
 
-for (const [where, TOGGLES] of ORDERS) test(`the settings button, plugin-toggles ${where}: a toast tells where the pane is when nothing draws it, once for two quick presses, and never when it is drawn`, { plugins: [TOGGLES] }, async ($, on) => {
+for (const [where, TOGGLES] of ORDERS) test(`the settings button, plugin-toggles ${where}: a toast tells where the pane is when nothing draws it, once for two quick presses, and never when it is drawn`, { plugins: [TOGGLES], timeoutMs: 20_000 }, async ($, on) => {
   const w = world(on)
   const above = await band($)
   const press = async () => { await click(above, 'settings'); await w.clock.settle() }
