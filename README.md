@@ -23,7 +23,7 @@ Claude Code mods by 4AM. Mods are plugins that run inside Claude Code: they can 
 ## Install
 
 ```bash
-claude plugin marketplace add smashedonehd/4a-mods
+claude plugin marketplace add smashedonehd/4a-mods@main
 ```
 
 ```bash
