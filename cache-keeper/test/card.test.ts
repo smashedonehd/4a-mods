@@ -11,15 +11,17 @@ const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: f
 // engine's five cells wider
 const laidOut = (columns: number) => ({ ...BAND, props: { ...(BAND.props as object), bodyColumns: columns } as never, viewport: { columns: columns + 5, rows: 40 } })
 
-// What every session's start asks of the engine, answered
-function host(on: On) {
+// What every session's start asks of the engine, answered. hasState: $.state is the engine's own, not an empty one
+function host(on: On, hasState = false) {
   const clock = mock.clock(on, { now: Date.parse('2026-11-10T10:00:00Z') })
   mock.env(on, { HOME: '/home/t' })
   on('session.id', () => ({ value: 'abcdef01-0000' }) as never)
   on('session.cwd', () => ({ value: '/repo' }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
-  on('state.get', () => ({ value: { value: undefined } }) as never)
-  on('state.set', () => ({ value: undefined }) as never)
+  if (!hasState) {
+    on('state.get', () => ({ value: { value: undefined } }) as never)
+    on('state.set', () => ({ value: undefined }) as never)
+  }
   on('agent.list', () => ({ value: [] }) as never)
   on('session.start', async () => ({ cwd: '/repo' }) as never)
   return clock
@@ -682,4 +684,81 @@ for (const [name, tail] of [['cut off', ''], ['ending in NULs', ZEROS]]) test(`a
   const text = '{"settings":{"guard"' + tail
   const { disk } = await tornStart($, on, text)
   expect(disk.text).toBe(text)
+})
+
+test("the figures for other mods: written to the engine's own state only when they change, and none are told once the mod is turned off", async ($: Engine, on: On) => {
+  const clock = host(on, true)
+  const kept = new Map<string, unknown>([['settings', { autoClear: false, autoHandoff: false, autoV: 1 }]])
+  const ended: string[] = []
+  on('store.get', (_$, e: never) => ({ value: kept.get((e as { key: string }).key) }) as never)
+  on('store.set', (_$, e: never) => (kept.set((e as { key: string }).key, (e as { value: unknown }).value), { value: undefined }) as never)
+  on('store.keys', () => ({ value: [...kept.keys()] }) as never)
+  on('store.delete', (_$, e: never) => (ended.push((e as { key: string }).key), { value: undefined }) as never)
+  on('fs.exists', () => ({ value: false }) as never)
+  on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.end', () => ({ sessionId: 'abcdef01-0000' }) as never)
+  // What landed: the engine refuses a write before it is raised here
+  const landed: unknown[] = []
+  on('state.set', (_$, e: never, next: never) => {
+    const { key, value } = e as { key: string; value: unknown }
+    if (key === 'shared') landed.push(value)
+    if (value === null) ended.push('null')
+    return (next as (e: unknown) => never)(e)
+  })
+  const idle = { waiting: 0, warmUntil: 0, auto: false }
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
+  await clock.advance(30000)
+  await clock.advance(30000)
+  expect(landed).toEqual([idle])
+  await $.command.run({ command: 'keepwarm', args: '4' } as never)
+  await clock.advance(30000)
+  const warm = { ...idle, warmUntil: Date.parse('2026-11-10T14:01:00Z') }
+  expect(landed).toEqual([idle, warm])
+  // The state goes with a /clear by itself, and other ends take the process with them
+  await $.session.end({ reason: 'clear' } as never)
+  expect(landed).toEqual([idle, warm])
+  ended.length = 0
+  await $.session.end({ reason: 'unload' } as never)
+  expect(landed).toEqual([idle, warm, null])
+  // The heartbeat first: a slow hook on the state would cost it, as the end has a short time
+  expect(ended).toEqual(['hb:abcdef01-0000', 'null'])
+})
+
+// Savvy Progress as it writes a press, in a running turn: it reads the value back in the same hook, and a toast tells it here
+const presser = { name: 'savvy-progress', register(on: any) {
+  on('turn.start', async ($: any, e: any, next: any) => {
+    await $.state.set({ plugin: 'savvy-progress', key: 'press' }, e.text)
+    $.ui.toast('read back: ' + (await $.state.get({ plugin: 'savvy-progress', key: 'press' })).value)
+    return next(e)
+  })
+} }
+
+test("a press written by another mod is taken in the engine's own state, and the figures follow within the turn", { plugins: [presser] }, async ($: Engine, on: On) => {
+  const clock = host(on, true)
+  mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
+  const toasts: string[] = []
+  let shared: unknown
+  on('fs.exists', () => ({ value: false }) as never)
+  on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
+  on('ui.toast', (_$, e: never) => (toasts.push((e as { text: string }).text), { value: undefined }) as never)
+  on('turn.start', (_$, e: never) => ({ turnId: (e as { turnId: string }).turnId }) as never)
+  on('state.set', (_$, e: never, next: never) => {
+    if ((e as { key: string }).key === 'shared') shared = (e as { value: unknown }).value
+    return (next as (e: unknown) => never)(e)
+  })
+  await $.session.start({ source: 'startup', cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
+  await clock.advance(0)
+  const press = async (text: string) => {
+    toasts.length = 0
+    await $.turn.start({ text, turnId: 't1' } as never)
+    await clock.advance(0)
+    return toasts.find((t) => t.startsWith('read back: '))
+  }
+  expect(await press('auto:on')).toBe('read back: ')
+  expect(shared).toEqual({ waiting: 0, warmUntil: 0, auto: true })
+  expect(await press('warm:4')).toBe('read back: ')
+  expect(shared).toEqual({ waiting: 0, warmUntil: Date.parse('2026-11-10T14:00:00Z'), auto: true })
+  expect(await press('plan:')).toBe('read back: plan:')
+  expect(await press('auto:maybe')).toBe('read back: auto:maybe')
 })
