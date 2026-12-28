@@ -95,7 +95,7 @@ async function boot(cwd, id, opts = {}) {
     clock: {
       now: async () => (T += opts.tick || 0),
       after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
-      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel: () => opts.ticks && opts.ticks.splice(opts.ticks.indexOf(f), 1) }),
+      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel: () => opts.ticks && opts.ticks.includes(f) && opts.ticks.splice(opts.ticks.indexOf(f), 1) }),
     },
     fs: {
       exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(p + '/')),
@@ -5603,6 +5603,12 @@ await check('a turn that runs on over the reload is waited for, agents at work o
   await r.next.end({ turnId: 'busy' })
   await flush(r.timers)
   assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
+  // With no turn to let go a drawing starts nothing
+  const timers = []
+  const idle = await boot('/w/rl83', 'rl000083-0', { timers })
+  timers.length = 0
+  await idle.fire('ui.render', { component: 'AbovePrompt', surface: 'terminal', props: { isWorking: false } }, (h) => h.filter && h.filter.component === 'AbovePrompt')
+  assert.equal(timers.length, 0)
 })
 
 await check('a reload in the save starts no second handoff', async () => {
