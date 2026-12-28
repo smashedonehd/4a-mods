@@ -168,6 +168,7 @@ After a piece of work Claude guesses which checks the change needs. Next Step wo
 - **`/next-step skip [branch]`** lets the branch be merged as it is, at that commit. Only you can: it counts when you type it, not from Claude, a plugin or another chat.
 - **`/next-step tests <command>`** (0.4.0) sets the tests of a repository, and only you can. They run when Claude is about to stop after a change of code: green says nothing, red holds the stop, at most twice for one prompt of yours. It costs the time of your tests at the end of such a turn, up to 3 minutes. A `{dir}` in the command runs it for each touched project folder.
 - **Models of subagents:** one sentence in the system prompt has Claude name them by the kind of work, by family and nothing dearer than the chat's own.
+- **Tests of fixes** (0.4.1): one rule in the system prompt has Claude start a fix of logic with a test that fails, then fix, and keep the test. Nothing checks that it does.
 - It starts no simplify pass and no review, calls no model and never asks you. An error in it never holds up a turn, a commit or a merge.
 
 ## Hook Lane

@@ -5,7 +5,7 @@ import type { Tests } from '../types'
 import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, quotedNames, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, quotedNames, reminder, stepKey, stepText, testsText, type Check, type Facts } from './step'
 import { commandFor, failureKey, HOLDS, isBroken, isByFolder, isPlain, LIMIT_MS, outputOf, projectOf, reasonOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
@@ -792,8 +792,8 @@ export const register: Register = on => {
 
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
-    const text = modelsText(e.model)
-    return text ? { sections: [...r.sections, { id: 'next-step:models', text, scope: 'session' }] } : r
+    const models = modelsText(e.model)
+    return { sections: [...r.sections, ...(models ? [{ id: 'next-step:models', text: models, scope: 'session' as const }] : []), { id: 'next-step:tests', text: testsText, scope: 'session' }] }
   })
 
   on('tool.call', { tool: ['Edit', 'Write', 'NotebookEdit'] }, async ($, e, next) => {

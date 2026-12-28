@@ -297,11 +297,11 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
   expect(due(facts({ changed: ['a.ts'], changedLines: 51 }), good)).toBe('rereview')
   expect(due(facts({ changed: ['src/login.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good)).toBe('rereview')
   expect(due(facts({ changed: ['a.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good), 'the sensitive one is as it was').toBe('ship')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines, tests included, or in a sensitive file: then the same reviewer looks once more). If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then push, PR and merge as')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines, tests included, or in a sensitive file: then the same reviewer looks once more). If the project has tests, a fix of logic starts with one there, not in a scratch script: first it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green; changes of look or text need none. Then push, PR and merge as')
 })
 
 test('an order to fix asks for a test, once in a message; no other text does', () => {
-  const asks = (text: string) => text.split('a fix of logic adds one there that fails without the fix').length - 1
+  const asks = (text: string) => text.split('a fix of logic starts with one there').length - 1
   for (const [f, checks] of states()) {
     const step = due(f, checks)
     if (step === 'none') continue
@@ -310,7 +310,7 @@ test('an order to fix asks for a test, once in a message; no other text does', (
   }
   expect(asks(stepText(whole(), [part(review({ verdict: 'NOT READY' }))])), 'a fix and the check behind it').toBe(1)
   const fix = stepText(facts(), [review({ verdict: 'NOT READY' })])
-  expect(fix).toContain('Next: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. A re-review follows.')
+  expect(fix).toContain('Next: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic starts with one there, not in a scratch script: first it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green; changes of look or text need none. A re-review follows.')
   const ship = stepText(facts(), [review()])
   expect(once(['a', fix, ship]).map(asks), 'two branches at a time').toEqual([0, 1, 0])
   expect(once(['a', fix, ship])[2]).toContain('looks once more). Then push, PR and merge as')
@@ -560,7 +560,7 @@ test('all of a long branch, refused by one that saw only what was new: a review 
   const all = `a reviewer on Opus ("review" first in its description or name, ${RANGE} in its prompt) goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.`
   const text = (f: Facts, checks: Check[]) => `${stepText(f, checks)}\n${lockText(f, checks, 5)}`
   const first = text(whole(), [bad('h2')])
-  expect(first).toContain(`the last review said NOT READY. Before you go on: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, ${RANGE} in its prompt)`)
+  expect(first).toContain(`the last review said NOT READY. Before you go on: fix what the review found, the small findings too, and commit. If the project has tests, a fix of logic starts with one there, not in a scratch script: first it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green; changes of look or text need none. Then one agent on Sonnet simplifies all the changed code of feat/x ("simplify" first in its description or name, ${RANGE} in its prompt)`)
   expect(first).toContain(`After the fix and the simplify pass ${all}`)
   const passed = text(whole(), [simplify, bad('h2')])
   expect(passed).toContain('need none. Then see the change running yourself, then one agent on Opus reviews all of feat/x, old and new,')

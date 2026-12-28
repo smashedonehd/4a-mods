@@ -1,6 +1,6 @@
 # Next Step
 
-After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work. If you set them, it also runs your project's own tests when Claude is about to stop (0.4.0). It starts no simplify pass and no review itself, calls no model and never asks you.
+After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work, and start a fix of logic with a test that stays (0.4.1). If you set them, it also runs your project's own tests when Claude is about to stop (0.4.0). It starts no simplify pass and no review itself, calls no model and never asks you.
 
 ```bash
 claude plugin install next-step@4a-mods
@@ -11,11 +11,11 @@ claude plugin install next-step@4a-mods
 Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch, unless that has an upstream of its own that shares history with it. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
-2. **Fix:** the last review said NOT READY and nothing was committed since. Where the project has tests, the order also asks that a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none.
+2. **Fix:** the last review said NOT READY and nothing was committed since. The order also repeats the rule on [tests of fixes](#tests-of-fixes).
 3. **Simplify:** over 400 lines of code that no simplify pass has seen; before the merge of a branch over 400 lines, over 200 of them. One agent on Sonnet, before the review, which commits its own changes. It compares what is new with the whole project, uses what is there already, edits only this branch's code and reports what older code would need.
 4. **Review:** none yet that is strong enough. Up to 50 lines of code, or text only: Sonnet. More, or a sensitive file (login, payments, database, permissions, Claude's settings and hooks): Opus, security included, the files named. There a review on Haiku or Sonnet does not count, except for its NOT READY: it may object, not approve. On a branch with sensitive files a review without a verdict does not count either. The order also asks for tests that fail when the code is broken, for running it twice, interrupted, with a missing value and with a lot of data, and for trying real data; and Claude is to see the change running first.
 5. **Re-review:** a NOT READY still stands, until a review that is strong enough says READY; or since the last review that counts a sensitive file of the branch changed, or more than 50 lines of its code did.
-6. **Ship:** all done, or you let it through; fix the small findings that are left, with a test for a fix of logic as above, then push, PR and merge as your rules say. A fix of over 50 lines, tests included, or in a sensitive file, needs one more look by the same reviewer.
+6. **Ship:** all done, or you let it through; fix the small findings that are left, again with the rule on tests, then push, PR and merge as your rules say. A fix of over 50 lines, tests included, or in a sensitive file, needs one more look by the same reviewer.
 
 READY means that nothing of medium weight or worse is open. Small findings are listed and fixed before the merge without another round, also when the fixes take a branch that Sonnet reviewed over 50 lines.
 
@@ -89,6 +89,12 @@ The same agent, asked again with the branch (or that range and the folder) in th
 One sentence in the system prompt, about 60 tokens: Haiku for searches and mechanical edits, Sonnet for clear edits, Opus for building, reviews and judgement. A chat on Sonnet is told of nothing dearer than Sonnet, a chat on Haiku reads nothing. They are families, so there is no list to keep up to date.
 
 When Claude names no model all the same, a `general-purpose` or `claude` agent gets Opus if the chat runs on none of the three families, so that a dearer one is not passed on. A model that is named always stays.
+
+## Tests of fixes
+
+One rule in the system prompt of every chat, about 60 tokens (0.4.1): if the project has tests, a fix of logic starts with one there, not in a scratch script. First it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green. Changes of look or text need none. Before, only the orders to fix after a review asked for a test, so a fix you asked for in the chat itself began without the rule.
+
+It is a request: nothing checks that the test came first, or that there is one. The kept tests are run by you, by a CI, or by Next Step itself, once you set them with `/next-step tests`.
 
 ## What counts as a check
 
