@@ -67,9 +67,9 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const timers = [] // $.clock.after calls not yet cancelled
   const $ = {
     clock: {
-      now: async () => {
-        if (clock.fail) throw new Error('no clock')
-        return clock.now
+      now: () => {
+        if (clock.fail) return clock.fail()
+        return clock.slow ? turn().then(() => clock.now) : Promise.resolve(clock.now)
       },
       after: (ms, fn) => {
         const t = { ms, fn, cancel: () => void timers.splice(timers.indexOf(t) >>> 0, 1) }
@@ -108,13 +108,14 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     },
   }
   const agents = [] // the session's agents as $.agent.list() names them; fail: the list throws
-  const clock = { now: T } // what $.clock.now() says; fail: it throws
+  const clock = { now: T } // what $.clock.now() says; fail: called instead; slow: it and next(e) take a turn of the event loop
+  const turn = () => new Promise((done) => setImmediate(done))
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   let nexts = 0 // how often any handler called next(e)
   // below: what next(e) resolves to
   const fire = async (name, e, below = {}, origin) => {
     let out
-    const nx = async () => (nexts++, below)
+    const nx = async () => (nexts++, clock.slow ? turn().then(() => below) : below)
     if (origin) nx.origin = origin
     for (const h of hs.filter((x) => x.name === name && fits(x.filter, e))) out = await h.fn($, e, nx)
     return out
@@ -3266,7 +3267,19 @@ test('an agent that started after the new list came in, by a call of the same me
   }
   assert.equal(await replaced(T + 1), '- [x] Verify the fix')
   assert.equal(await replaced(T), LEFT_OUT + 'Verify the fix')
-  assert.equal(await replaced(T + 1, true), LEFT_OUT + 'Verify the fix', 'no word on the time: any agent holds it')
+  const broken = () => {
+    throw new Error('no clock')
+  }
+  for (const noClock of [broken, async () => broken()]) assert.equal(await replaced(T + 1, noClock), LEFT_OUT + 'Verify the fix', 'no word on the time: any agent holds it')
+})
+
+test('a wrap-up in one message with the list call that starts the last step counts after it, and ticks that step', async () => {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { intro: 'Fix it', items: THREE() })
+  s.clock.slow = true
+  await Promise.all([s.call(UP, { done: [1, 2], start: 3 }), s.call(WRAP, { recap: 'r' })])
+  assert.match(disk.text(genPath(disk)), /- \[x\] Alpha\n- \[x\] Beta\n- \[x\] Verify the fix\n$/)
 })
 
 test('a new list that calls the old last step completed ticks it without asking for the agents, also for a new task', async () => {

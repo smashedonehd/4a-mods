@@ -1697,7 +1697,9 @@ export function register(on, options) {
     const starts = startsStep(e)
     if (starts) starting++
     try {
-      const came = e.tool === PLAN_TOOL ? await $.clock.now().catch(() => undefined) : undefined
+      // Asked for here, waited for after the call: a wrap-up of the same message
+      // must not overtake a list call
+      const came = e.tool === PLAN_TOOL ? (async () => $.clock.now())().catch(() => undefined) : undefined
       // It fails open: an error in the reminder lets the call through
       const deny = await reminder($, e).catch(() => null)
       if (deny) return { deny }
@@ -1706,7 +1708,7 @@ export function register(on, options) {
       try {
         // The app's list calls one by one: a whole new list may wait for the agents,
         // and one that came later must not be replaced by it
-        const run = () => observe($, e, r.result, came)
+        const run = async () => observe($, e, r.result, await came)
         await (e.tool === PLAN_TOOL ? (listing = listing.then(run, run)) : run())
       } catch {
         // the call's answer goes on as it came
