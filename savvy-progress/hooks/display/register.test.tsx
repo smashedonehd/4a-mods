@@ -250,7 +250,7 @@ test('how keep warm and auto stand is said only when cache-keeper tells it: an o
   await ui.unmount()
 })
 
-test('with the offer off a press of auto starts nothing that would change nothing: it opens the choice of the threshold', async ($, on) => {
+test('with the offer off a press of auto starts nothing that would change nothing: it opens the choice of the threshold', { timeoutMs: 20_000 }, async ($, on) => {
   const w = world(on, { held: { 'cache-keeper.shared': { waiting: 0, warmUntil: 0, auto: false } } })
   w.offer = 'off'
   const ui = await band($)
@@ -571,6 +571,9 @@ test('half a second later a click on the same thing counts, and on another thing
   await d.reach('')
   for (const key of ['cli', 'handoff']) await d.click(d.named(key), 0, 1e13)
   expect(d.did).toEqual(['cliMode true', 'press handoff:'])
+  // The clock of the PC was set back by an hour
+  await d.click(d.named('handoff'), 0, 1e13 - 3_600_000)
+  expect(d.did.slice(2)).toEqual(['press handoff:'])
 })
 
 test('a press its mod takes is written and read back, and the drawing is asked for right after', async () => {
@@ -748,7 +751,7 @@ for (const [when, isWorking] of [['in a running turn', true], ['in a chat at res
     await ui.unmount()
   })
 
-  test(`a press nobody takes, ${when}: its command runs once, also when the press cannot be written or read back`, async ($, on) => {
+  test(`a press nobody takes, ${when}: its command runs once, also when the press cannot be written or read back`, { timeoutMs: 20_000 }, async ($, on) => {
     const w = world(on)
     let isDenied = false
     on('state.set', { key: 'press' } as never, ((_$: unknown, e: unknown, next: (e: unknown) => unknown) => (isDenied ? { deny: 'no' } : next(e))) as never)

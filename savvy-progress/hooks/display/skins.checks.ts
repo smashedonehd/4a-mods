@@ -127,7 +127,8 @@ const told = ({ id, draw }: Skin) => test(`${id}: at no width the minutes of wha
   expect(bad).toEqual([])
 })
 
-// With hundreds of steps a mark stands for several of them
+// With hundreds of steps a mark stands for several of them; up to 100 these have one for each
+const EACH = /^(stage|lighthouse|constellation|pinball|radio|ferris|neon|hourglass|metro)$/
 const long = ({ id, draw }: Skin) => test(`${id}: of a plan of hundreds of steps the last one looks last, more steps leave no more marks, and the words count every one`, LONG, () => {
   const bad: string[] = []
   for (const low of [false, true]) for (const w of [440, 744, 1100]) {
@@ -136,7 +137,10 @@ const long = ({ id, draw }: Skin) => test(`${id}: of a plan of hundreds of steps
     // On the person's turn, and with a figure of its own, nothing but the marks tells one plan from another
     const marks = (done: number, n: number) => at(PAGE.now!, done, n, '1/1'), isAtWork = (done: number, n: number) => at(PAGE.work!, done, n).includes(' class="dn"')
     if (marks(9, 10) !== marks(10, 10) && marks(399, 400) === marks(400, 400)) fault('the last step looks done')
-    if (isAtWork(9, 10) !== isAtWork(399, 400)) fault('the last step does not look at work')
+    // Where the stained glass has fewer leaves than the plan has steps, its last leaf stands for the last two
+    for (const [done, n] of [[399, 400], [23, 25]] as const) if (isAtWork(9, 10) !== isAtWork(done, n)) fault(`nothing looks at work at ${done} of ${n}`)
+    if (EACH.test(id) && w === 1100 && !low && marks(0, 100) === marks(1, 100)) fault('no mark for each of 100 steps')
+    if (marks(0, 101) !== marks(2, 101)) fault('more than 50 marks for 101 steps')
     if (marks(399, 400) !== marks(999, 1000)) fault('more steps, more marks')
     // What is drawn, letters drawn as shapes too, but not the label of the whole
     const seen = [...at(PAGE.work!, 399, 400).replace(/^<svg[^>]*>/, '').matchAll(/ aria-label="([^"]*)"|>([^<]+)</g)].map(m => m[1] ?? m[2]).join('').replaceAll('\u00a0', ' ')
