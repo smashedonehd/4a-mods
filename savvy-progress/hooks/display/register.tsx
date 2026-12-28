@@ -107,7 +107,7 @@ let lastClick = '' // what was clicked, and when
 // The press that counted last: when, where its thing stood, in a picture how high and wide and with what under it. Without a place: the button
 // that brings the display back
 type Press = { x: number; y: number; w: number; h: number; at: number; high: number; width: number; hasRows: boolean }
-let pressed: any = {}
+let pressed = {} as Press
 // The width of the picture in px: 8 to a cell until the ruler and the glass have told, then corrected twice at most for each width of the band
 let width = 0
 let bodyColumns = 0
@@ -422,7 +422,7 @@ export function registerDisplay(on: On) {
       return (
         <Box flexDirection="column" rowGap="xs">
           {await without()}
-          <Box><Button key="open" plain dimColor onPress={() => { pressed = { at: Date.now() }; return act($, 'open', false) }}>{words().show}</Button></Box>
+          <Box><Button key="open" plain dimColor onPress={() => { pressed = { at: Date.now() } as Press; return act($, 'open', false) }}>{words().show}</Button></Box>
         </Box>
       )
     }
