@@ -3985,7 +3985,7 @@ await check('back with /resume in the chat whose handoff is still written: it is
     s.log.length = 0
     await write()
     assert.equal(clears(), 0, id)
-    says(s, name === 'gone' ? /^toast:The handoff of the chat you left is saved at .*continue in that chat clears it/ : /^toast:The handoff is saved at .*continue clears this chat/)
+    says(s, name === 'gone' ? /^toast:The handoff of the chat you left is saved at .*continue in that chat clears it and goes on with it\.$/ : /^toast:The handoff is saved at .*continue clears this chat and goes on with it\.$/)
     if (name === 'gone') await go('a')
     assert.equal(await bandLabel(s), 'clear and continue', id)
     // The handoff's file knows it too
