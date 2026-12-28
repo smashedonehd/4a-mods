@@ -27,15 +27,15 @@ function host(on: On, hasState = false) {
   return clock
 }
 
-// transcript: what the chat's transcript file /t/chat.jsonl holds
-async function session($: Engine, on: On, ctx = 320000, transcript = '') {
+// transcript: what the chat's transcript file /t/chat.jsonl holds; state: what the repository's state file holds
+async function session($: Engine, on: On, ctx = 320000, transcript = '', state = '') {
   const clock = host(on)
   // Both auto settings off, as saved since they default to on: a ready card waits for a press
   mock.store(on, { settings: { autoClear: false, autoHandoff: false, autoV: 1 } })
   const files = new Map<string, string>()
   on('session.measure', () => ({ changed: [] }) as never)
   on('fs.exists', (_$, e: never) => ({ value: files.has((e as { path: string }).path) }) as never)
-  on('fs.read', (_$, e: never) => ({ value: files.get((e as { path: string }).path) ?? (/chat\.jsonl$/.test((e as { path: string }).path) ? transcript : '') }) as never)
+  on('fs.read', (_$, e: never) => ({ value: files.get((e as { path: string }).path) ?? (/chat\.jsonl$/.test((e as { path: string }).path) ? transcript : /[\\/]state[\\/][0-9a-f]+\.json$/.test((e as { path: string }).path) ? state : '') }) as never)
   on('fs.write', (_$, e: never) => (files.set((e as { path: string }).path, (e as { text: string }).text), { value: undefined }) as never)
   on('command.register', (_$, e: never) => ({ value: { command: (e as { name: string }).name } }) as never)
   on('turn.step', async function* () {
@@ -761,4 +761,17 @@ test("a press written by another mod is taken in the engine's own state, and the
   expect(shared).toEqual({ waiting: 0, warmUntil: Date.parse('2026-11-10T14:00:00Z'), auto: true })
   expect(await press('plan:')).toBe('read back: plan:')
   expect(await press('auto:maybe')).toBe('read back: auto:maybe')
+})
+
+// The event as Claude Code raised it for a brand-new chat (its id and paths are the test session's)
+test('a brand-new chat gets the state of the repository as context, a cleared one does not', async ($: Engine, on: On) => {
+  const git: Record<string, string> = { 'rev-parse --path-format=absolute --git-common-dir': '/repo/.git', 'branch --show-current': 'main', 'rev-parse HEAD': 'a1b2c3d' }
+  on('process.run', (_$, e: never) => ({ value: { exitCode: 0, stdout: (git[(e as { argv: string[] }).argv.slice(2).join(' ')] ?? '') + '\n', stderr: '' } }) as never)
+  const entry = { at: Date.parse('2026-11-10T09:00:00Z'), branch: 'main', commit: 'a1b2c3d', plan: '', done: [], next: [], open: [], pickUp: 'The tests are next.', handoff: '/h/a.md' }
+  await session($, on, 320000, '', JSON.stringify({ repo: '/repo/.git', branches: [entry] }))
+  const start = $.classic.SessionStart as (e: unknown) => Promise<{ additionalContext?: string[] }>
+  const text = ((await start({ source: 'startup', cwd: '/repo' })).additionalContext ?? []).join('\n')
+  expect(text).toContain('Where that chat stopped, in its words: "The tests are next."')
+  expect(text).toContain('branch main is still at a1b2c3d')
+  expect((await start({ source: 'clear', cwd: '/repo' })).additionalContext ?? []).toEqual([])
 })

@@ -8,6 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
+import { pathKey, stateText } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -224,7 +225,9 @@ async function boot(cwd, id, opts = {}) {
   // below: what the hooks beneath answer, a promise of it, or a function of what they are handed
   const fire = async (name, e, pred = () => true, below = {}) => {
     let out
-    for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async (x) => (typeof below === 'function' ? below(x) : below))
+    // As the engine does, a hook for some sources hears no other
+    const hears = (h) => !(h.filter && h.filter.source && e.source) || h.filter.source.includes(e.source)
+    for (const h of hs.filter((x) => x.name === name && hears(x) && pred(x))) out = await h.fn($, e, async (x) => (typeof below === 'function' ? below(x) : below))
     return out
   }
   // As the host does, a start that throws is passed over
@@ -7261,6 +7264,149 @@ await check('pruning on start: old handoffs go in batches, the newest of an open
   assert.ok(gone.every((p) => /^C:\\Users\\p\\\.claude\\mods-data\\cache-keeper\\handoffs\\2026-09-01-10\d\d-p-cccccccc\.md$/.test(p)), gone[0])
   assert.deepEqual(dels[0].slice(0, 6), ['cmd', '/d', '/c', 'del', '/f', '/q'])
   store.delete('hb:dddddddd-9999')
+})
+
+// ======================= the repository's state for a new chat =======================
+
+// A SessionStart of a brand-new chat as Claude Code raised it, its id and paths made anonymous
+const STARTUP = { session_id: '00000000-0000-4000-8000-000000000001', transcript_path: '/home/u/.claude/projects/-w-repo/00000000-0000-4000-8000-000000000001.jsonl', cwd: '/w/repo', hook_event_name: 'SessionStart', source: 'startup' }
+const SHA = { a: 'a1b2c3d'.padEnd(40, '0'), b: 'b2c3d4e'.padEnd(40, '0') }
+// git and mv of a repository; its worktrees share repo. at.branch and at.commit: what git says now
+const gitHost = (repo, at) => (argv) => {
+  const ok = (stdout) => ({ exitCode: 0, stdout, stderr: '' })
+  if (argv[0] === 'mv') {
+    const [from, to] = argv.slice(-2)
+    files.set(to, files.get(from))
+    files.delete(from)
+    return ok('')
+  }
+  const c = argv.slice(2).join(' ')
+  if (c === 'rev-parse --path-format=absolute --git-common-dir') return ok(repo + '\n')
+  if (c === 'branch --show-current') return ok(at.branch + '\n')
+  if (c === 'rev-parse HEAD') return ok(at.commit + '\n')
+  return ok('')
+}
+const stateAt = (repo) => `/home/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`
+const OPEN_HANDOFF = GOOD.replace('## Deferred + open questions\n- none', '## Deferred + open questions\n- User asked: ship the parser: waits for a review').replace('## Pick up here\n- none', '## Pick up here\nThe parser tests are the next thing to run.')
+const saveIn = async (cwd, id, repo, at, opts = {}) => {
+  const s = await boot(cwd, id, { proc: gitHost(repo, at), fork: async () => ({ isAnswered: true, text: OPEN_HANDOFF, usage: {} }), ...opts })
+  await s.run('handoff', 'keep')
+  return s
+}
+const startIn = async (cwd, id, repo, at, opts = {}, event = {}, below = {}) => {
+  const s = await boot(cwd, id, { proc: gitHost(repo, at), ...opts })
+  return s.fire('classic.SessionStart', { ...STARTUP, cwd, session_id: id, ...event }, undefined, below)
+}
+const contextOf = (r) => ((r && r.additionalContext) || []).join('\n')
+
+await check('a new chat in another worktree starts with the state of the last handoff, once compared with git', async () => {
+  const repo = '/w/st1/.git'
+  const at = { branch: 'feat/x', commit: SHA.a }
+  const messages = [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: 'Read the parser', status: 'completed' }, { content: `Fix the parser with ${FAKE.gh}`, status: 'pending' }] } }] }]
+  const s = await saveIn('/w/st1', 'st100001-0', repo, at, { messages })
+  assert.equal(s.prompts.length, 1, 'no model call but the handoff\'s own')
+  assert.ok(![...files.keys()].some((k) => k.includes('/state/') && k.endsWith('.tmp')))
+  const text = contextOf(await startIn('/w/st1-tree', 'st100002-0', repo, at))
+  for (const part of ['not a request of the user', 'on branch feat/x at a1b2c3d', 'is still at a1b2c3d', 'Full handoff: /home/.claude/mods-data/cache-keeper/handoffs/', 'in its words: "The parser tests are the next thing to run. ', 'Steps not done then:\n- Fix the parser with <secret removed>', 'Steps done then, the last ones:\n- Read the parser', 'Open items then:\n- User asked: ship the parser']) assert.ok(text.includes(part), part + '\n' + text)
+  assert.match(contextOf(await startIn('/w/st1', 'st100003-0', repo, { ...at, commit: SHA.b })), /is at b2c3d4e, no longer at a1b2c3d\. The state may be out of date\./)
+  assert.equal(contextOf(await startIn('/w/other', 'st100004-0', '/w/other/.git', at)), '', 'another repository')
+  assert.deepEqual((await startIn('/w/st1', 'st100005-0', repo, at, {}, {}, { additionalContext: ['theirs'] })).additionalContext.length, 2)
+})
+
+await check('the state is for 14 days, and only for a brand-new chat', async () => {
+  const repo = '/w/st2/.git'
+  const at = { branch: 'main', commit: SHA.a }
+  await saveIn('/w/st2', 'st200001-0', repo, at)
+  for (const source of ['clear', 'resume', 'fork', 'compact']) assert.equal(contextOf(await startIn('/w/st2', 'st200002-0', repo, at, {}, { source })), '', source)
+  T += 13 * DAY
+  assert.match(contextOf(await startIn('/w/st2', 'st200003-0', repo, at)), /Recorded 13 days ago/)
+  T += 2 * DAY
+  assert.equal(contextOf(await startIn('/w/st2', 'st200004-0', repo, at)), '')
+})
+
+await check('each branch keeps its own state: a new chat gets its branch\'s, else the newest', async () => {
+  const repo = '/w/st3/.git'
+  await saveIn('/w/st3', 'st300001-0', repo, { branch: 'one', commit: SHA.a })
+  T += HOUR
+  await saveIn('/w/st3b', 'st300002-0', repo, { branch: 'two', commit: SHA.b })
+  const one = contextOf(await startIn('/w/st3', 'st300003-0', repo, { branch: 'one', commit: SHA.a }))
+  assert.match(one, /on branch one at a1b2c3d/)
+  assert.match(one, /Other branches with a saved state:\n- two, /)
+  assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository, of branch two\./)
+})
+
+await check('two chats that save at once both stay in the file, a damaged file is passed over', async () => {
+  const repo = '/w/st4/.git'
+  // The other chat's file is moved over the first one's just after its own move
+  let isOver = false
+  const host = gitHost(repo, { branch: 'one', commit: SHA.a })
+  const proc = (argv) => {
+    const r = host(argv)
+    if (argv[0] === 'mv' && !isOver) {
+      isOver = true
+      const saved = JSON.parse(files.get(stateAt(repo)))
+      files.set(stateAt(repo), JSON.stringify({ ...saved, branches: saved.branches.map((b) => ({ ...b, branch: 'two' })) }))
+    }
+    return r
+  }
+  await saveIn('/w/st4', 'st400001-0', repo, {}, { proc })
+  assert.deepEqual(JSON.parse(files.get(stateAt(repo))).branches.map((b) => b.branch).sort(), ['one', 'two'])
+  for (const bad of ['', '{"repo":', 'null', JSON.stringify({ repo, branches: [null, { at: T }] })]) {
+    files.set(stateAt(repo), bad)
+    assert.equal(contextOf(await startIn('/w/st4', 'st400002-0', repo, { branch: 'one', commit: SHA.a })), '', bad)
+  }
+  await saveIn('/w/st4', 'st400003-0', repo, { branch: 'one', commit: SHA.a })
+  assert.equal(JSON.parse(files.get(stateAt(repo))).branches.length, 1)
+})
+
+await check('a failed move leaves the old state and no temporary file; the handoff is saved all the same', async () => {
+  const repo = '/w/st5/.git'
+  const host = gitHost(repo, { branch: 'main', commit: SHA.a })
+  const proc = (argv) => {
+    if (argv[0] === 'mv') return { exitCode: 1, stdout: '', stderr: 'busy' }
+    if (argv[0] === 'rm') for (const p of argv.slice(3)) files.delete(p)
+    return host(argv)
+  }
+  files.set(stateAt(repo), 'old')
+  const before = handoffs().length
+  await saveIn('/w/st5', 'st500001-0', repo, {}, { proc })
+  assert.equal(handoffs().length, before + 1)
+  assert.equal(files.get(stateAt(repo)), 'old')
+  assert.ok(![...files.keys()].some((k) => k.endsWith('.tmp')))
+})
+
+await check('state off, or no git repository: nothing is written and nothing is read', async () => {
+  const repo = '/w/st6/.git'
+  const at = { branch: 'main', commit: SHA.a }
+  const options = { repoState: 'off' }
+  await saveIn('/w/st6', 'st600001-0', repo, at, { options })
+  assert.ok(!files.has(stateAt(repo)))
+  await saveIn('/w/st6', 'st600002-0', repo, at)
+  assert.ok(files.has(stateAt(repo)))
+  assert.equal(contextOf(await startIn('/w/st6', 'st600003-0', repo, at, { options })), '')
+  const count = files.size
+  const s = await boot('/w/st6n', 'st600004-0', {})
+  assert.equal(contextOf(await s.fire('classic.SessionStart', { ...STARTUP, cwd: '/w/st6n' })), '')
+  assert.equal(files.size, count)
+})
+
+await check('Windows: the file is moved with cmd, its path in backslashes', async () => {
+  const s = await boot('C:\\w\\st7', 'st700001-0', { home: 'C:\\Users\\p', proc: gitHost('C:/w/st7/.git', { branch: 'main', commit: SHA.a }) })
+  await s.run('handoff', 'keep')
+  const move = s.ran.find((a) => a[0] === 'cmd' && a[3] === 'move')
+  assert.deepEqual(move.slice(0, 5), ['cmd', '/d', '/c', 'move', '/y'])
+  assert.equal(move[6], `C:\\Users\\p\\.claude\\mods-data\\cache-keeper\\state\\${pathKey('C:/w/st7/.git')}.json`)
+})
+
+await check('the text of the state stays within 2,000 characters and leaves out whole items only', () => {
+  const item = (i) => `item ${i} ${'x'.repeat(150)} end${i}`
+  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'] }
+  const text = stateText([entry], { branch: 'main', commit: SHA.a }, T)
+  assert.ok(text.length <= 2000 && text.length > 1500, String(text.length))
+  for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{150} end\1$/)
+  assert.match(text, /\n- \(\d+ more in the full handoff\)/)
+  const long = stateText([{ ...entry, pickUp: 'y'.repeat(3000) }], { branch: 'main', commit: SHA.a }, T)
+  assert.ok(long.length <= 2000 && !long.includes('yyy') && long.includes('/h/a.md'))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

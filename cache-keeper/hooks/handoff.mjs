@@ -651,7 +651,7 @@ const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]
 export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
 
 // A section of a handoff, from its first line on, '' for none
-const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
+export const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
 
 // The minute a handoff was saved, from its file's name in the first line, '' for none
 const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) || [])[1] || ''
@@ -670,16 +670,18 @@ function isLater(handoff, earlier) {
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
 // (a rewind) brings its items once, an older one the user pasted beside it none.
 export function openItems(rows) {
-  const items = []
   const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
-  for (const handoff of handoffs) {
-    if (handoffs.some((other) => isLater(other, handoff))) continue
-    for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
-      if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
-      else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
-    }
+  return [...new Set(handoffs.filter((h) => !handoffs.some((other) => isLater(other, h))).flatMap(itemsOf))]
+}
+
+// The open items one handoff lists, each with its continuation lines
+export function itemsOf(handoff) {
+  const items = []
+  for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
+    if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
+    else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
   }
-  return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
+  return items.filter((t) => !NO_ITEM.test(t))
 }
 
 // What the user typed or said in a row, '' for none
