@@ -80,6 +80,11 @@ declare module 'claude-code' {
       bell: number
       /** The tab on which plugin-toggles is asked to open its pane. */
       togglesTab: string
+      /**
+       * A press in the display for another mod: `auto:on`, `auto:off`, `warm:<hours>`, `warm:off`, `handoff:`, `plan:` or `cliAgents:`. The mod
+       * whose thing it is hooks the write, passes on '' in its place and acts once its hook has returned. A press nobody takes becomes a command.
+       */
+      press: string
     }
   }
 }

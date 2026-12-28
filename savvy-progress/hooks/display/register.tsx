@@ -28,6 +28,8 @@ const SKIN_REF = { plugin: 'savvy-progress', key: 'skin' } as const
 const QUESTION_REF = { plugin: 'savvy-progress', key: 'question' } as const
 // Rung by a click: a write draws again what read it while it was drawn, and no other instance
 const BELL_REF = { plugin: 'savvy-progress', key: 'bell' } as const
+// A press for the mod whose thing it is
+const PRESS_REF = { plugin: 'savvy-progress', key: 'press' } as const
 const SHARED_REF = { plugin: 'cache-keeper', key: 'shared' } as const
 const CLI_REF = { plugin: 'savvy-progress', key: 'cliMode' } as const
 
@@ -40,7 +42,7 @@ const LARGE = `${ZOOM * 100}%`
 // ms for which the whole picture lies over a new frame: that one takes some 70 to load, and what moves would be missing meanwhile
 const COVER = 400
 
-// The commands behind the presses, whose they are, and what a toast calls each
+// The commands behind the presses, for a mod that does not take them, whose they are, and what a toast calls each
 const COMMANDS: Record<string, (value: string) => [name: string, args: string, owner: string, label: string]> = {
   auto: v => ['cache', `handoff auto ${v}`, 'cache-keeper', words().auto(v)],
   warm: v => ['keepwarm', v, 'cache-keeper', words().warm(v)],
@@ -192,6 +194,16 @@ async function setOffer($: any, value: string) {
   }
 }
 
+// The mod whose thing it is hears the write, passes on '' in its place and acts at once, in a running turn too. One that is off, or too old, leaves it
+async function isTaken($: any, press: string) {
+  try {
+    await $.state.set(PRESS_REF, press)
+    if ((await $.state.get(PRESS_REF)).value === '') return true
+  } catch {}
+  await $.state.set(PRESS_REF, '').catch(() => {})
+  return false
+}
+
 // A command runs only once the chat is idle, and the app drops a press after 10 s: it is started once the press is over, never awaited in it
 const waiting = new Set<string>()
 async function run($: any, what: string, value: string) {
@@ -199,17 +211,20 @@ async function run($: any, what: string, value: string) {
   const line = `/${name} ${args}`
   if (waiting.has(line)) return $.ui.toast(words().isWaiting(label))
   waiting.add(line)
-  // cache-keeper puts ck- before a name that was taken; one of these names may as well be another mod's
-  const own = (await $.command.list().catch(() => [])).filter((c: any) => c.source === 'plugin' && (c.plugin ?? owner).split('@')[0] === owner).map((c: any) => c.name)
-  const command = [`ck-${name}`, name].find(n => own.includes(n))
-  if (!command) {
-    waiting.delete(line)
-    return $.ui.toast(words().missing(label))
+  let command: string | undefined
+  if (!(await isTaken($, `${what}:${value}`))) {
+    // cache-keeper puts ck- before a name that was taken; one of these names may as well be another mod's
+    const own = (await $.command.list().catch(() => [])).filter((c: any) => c.source === 'plugin' && (c.plugin ?? owner).split('@')[0] === owner).map((c: any) => c.name)
+    command = [`ck-${name}`, name].find(n => own.includes(n))
+    if (!command) {
+      waiting.delete(line)
+      return $.ui.toast(words().missing(label))
+    }
+    if (isWorking) $.ui.toast(words().waits(label))
   }
-  if (isWorking) $.ui.toast(words().waits(label))
   $.clock.after(0, () => void (async () => {
     try {
-      await $.command.run({ command, args })
+      if (command) await $.command.run({ command, args })
       if (what === 'warm') hours = Number(value) || 0
     } catch (err) {
       $.ui.toast(`${label}: ${wordsOf(err)}`, { timeoutMs: 8000 })

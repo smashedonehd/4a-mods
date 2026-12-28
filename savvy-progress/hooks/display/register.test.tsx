@@ -539,6 +539,93 @@ test('while a turn runs a command says so and is not queued twice; the threshold
   await ui.unmount()
 })
 
+// What was written as a press, as it came past the hooks of the mods: the last one stands
+const pressesOf = (w: ReturnType<typeof world>) => w.wrote.filter(([key]) => key === 'press').map(([, value]) => value)
+// The mods that take a press: every one but that for CLI Agents, which hears none
+const OWNERS = { name: 'cache-keeper', register(on: any) {
+  on('state.set', { plugin: 'savvy-progress', key: 'press' }, (_$: any, e: any, next: any) => next(e.value === 'cliAgents:' ? e : { ...e, value: '' }))
+} }
+for (const [when, isWorking] of [['in a running turn', true], ['in a chat at rest', false]] as const) {
+  test(`a press its mod takes, ${when}: no command and no word, and the display shows what came of it`, { plugins: [OWNERS] }, async ($, on) => {
+    const w = world(on)
+    const ui = await band($, { isWorking })
+    await lay(ui)
+    for (const key of ['plan', 'auto:on', 'handoff', 'keep:4', 'cache']) {
+      await click(ui, key)
+      await w.clock.settle()
+    }
+    // Only the end of a press draws this
+    w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + 2 * 60 * MIN, auto: true }
+    const looks: string[] = []
+    for (const key of ['warm:2', 'warm:8']) {
+      await click(ui, key)
+      await w.clock.settle()
+      looks.push(await sourceOf(ui))
+    }
+    // The chosen hours are lit
+    expect([looks[0]!.includes('Warm until'), looks[0] === looks[1]]).toEqual([true, false])
+    expect([w.ran, w.toasts, pressesOf(w).at(-1)]).toEqual([[], [], ''])
+    await click(ui, 'cliAgents')
+    await w.clock.settle()
+    expect([w.ran, w.toasts]).toEqual([['/cli-agents'], isWorking ? ['CLI agents: runs when this turn ends'] : []])
+    await ui.unmount()
+  })
+
+  test(`a press nobody takes, ${when}: its command runs once, also when the press cannot be written or read back`, async ($, on) => {
+    const w = world(on)
+    let isDenied = false
+    on('state.set', { key: 'press' } as never, ((_$: unknown, e: unknown, next: (e: unknown) => unknown) => (isDenied ? { deny: 'no' } : next(e))) as never)
+    const ui = await band($, { isWorking })
+    await lay(ui)
+    const presses = async () => {
+      w.ran.length = w.toasts.length = 0
+      await click(ui, 'plan')
+      await w.clock.settle()
+      return [w.ran, w.toasts, pressesOf(w).at(-1)]
+    }
+    const once = [['/plan-keeper'], isWorking ? ['Plan: runs when this turn ends'] : [], '']
+    expect(await presses()).toEqual(once)
+    // The '' of the press before still stands
+    isDenied = true
+    expect(await presses()).toEqual(once)
+    isDenied = false
+    let reads = 0
+    w.onRead = e => { if (e.key === 'press' && !reads++) throw new Error('locked') }
+    expect(await presses()).toEqual(once)
+    await ui.unmount()
+  })
+}
+
+test('a press is written in the words its mod knows, and a second click while the first is on its way writes nothing', async ($, on) => {
+  const w = world(on, { held: { 'cache-keeper.shared': { waiting: 0, warmUntil: 0, auto: false } } })
+  const ui = await band($)
+  await lay(ui)
+  const words = () => pressesOf(w).filter(value => value !== '')
+  const pressAll = async (keys: string[]) => {
+    for (const key of keys) {
+      await click(ui, key)
+      await w.clock.settle()
+    }
+  }
+  await pressAll(['plan', 'keep:4', 'auto:on', 'handoff', 'cliAgents', 'cache', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'back'])
+  w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + 4 * 60 * MIN, auto: true }
+  await ui.redraw()
+  await pressAll(['keep:off', 'auto:off', 'cache', 'warm:off', 'back'])
+  expect(words()).toEqual(['plan:', 'warm:4', 'auto:on', 'handoff:', 'cliAgents:', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'warm:off', 'auto:off', 'warm:off'])
+  w.wrote.length = 0
+  let go = () => {}
+  const held = new Promise<void>(done => { go = done })
+  w.onRead = e => (e.key === 'press' ? held : undefined)
+  const first = click(ui, 'plan')
+  await wait(50)
+  const second = click(ui, 'plan')
+  await wait(50)
+  go()
+  await Promise.all([first, second])
+  expect(words()).toEqual(['plan:'])
+  await ui.unmount()
+})
+
 test('a refused threshold goes into a toast', async ($, on) => {
   const w = world(on, { deny: 'locked' })
   const ui = await band($)
