@@ -1546,6 +1546,15 @@ export function register(on, options) {
     }
   })
 
+  // A press on the tasks in Savvy Progress's display. The '' passed on says it
+  // is taken; a write that was refused is not, and /plan-keeper follows
+  on('state.set', { plugin: 'savvy-progress', key: 'press' }, async ($, e, next) => {
+    if (e.value !== 'plan:') return next(e)
+    const r = await next({ ...e, value: '' })
+    if (r.value?.isSet) $.clock.after(0, () => togglePane($).catch(() => {}))
+    return r
+  })
+
   // The engine bringing a kept plan back, ahead of session.start in a new
   // process; the plan's own writes are the module's, and already known
   on('state.set', { plugin: 'plan-keeper', key: 'plan' }, async ($, e, next) => {

@@ -71,6 +71,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
 // the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
 // onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
+// isEmptied (a /resume and a /branch have emptied $.state as SessionStart is raised, as seen live; else it is the old chat's there),
 // isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
@@ -96,6 +97,7 @@ async function boot(cwd, id, opts = {}) {
   const inQueue = async () => {
     while (resume) await resume
   }
+  let stateOf = '' // the chat whose $.state this is, when it is not the one $.session.id() gives
   const buttons = new Map()
   const selects = new Map()
   const forkFn = opts.fork || (async () => ({ isAnswered: true, text: GOOD, usage: {} }))
@@ -148,9 +150,9 @@ async function boot(cwd, id, opts = {}) {
     },
     model: { fork: async (r) => (prompts.push(r.prompt), forkFn(r.prompt)), ...(opts.complete ? { complete: async (r) => (completes.push(r), opts.complete(r)) } : {}) },
     state: {
-      get: async (ref) => states.get(`${id}:${ref.key}`) || { value: undefined, version: 0 },
+      get: async (ref) => states.get(`${stateOf || id}:${ref.key}`) || { value: undefined, version: 0 },
       set: async (ref, v, o) => {
-        const k = `${id}:${ref.key}`
+        const k = `${stateOf || id}:${ref.key}`
         const cur = states.get(k) || { version: 0 }
         if (o && o.ifVersion !== undefined && o.ifVersion !== cur.version) return { isSet: false, version: cur.version }
         states.set(k, { value: v, version: cur.version + 1 })
@@ -265,6 +267,7 @@ async function boot(cwd, id, opts = {}) {
   // The person types /clear (or /resume, /branch): the event names the new session. $.session.id() gives it
   // at once after /clear alone; after the others it is still the old one while the hooks run (seen live)
   const clearChat = async (newId, source = 'clear') => {
+    if (opts.isEmptied) stateOf = newId
     if (source === 'clear') id = newId
     await fire('classic.SessionStart', { source, session_id: newId })
     id = newId
@@ -6381,13 +6384,575 @@ await check('a reload on the 5-minute cache pings in time for it', async () => {
   assert.equal(s2.prompts.length, 1)
 })
 
+await check('keep warm set or stopped while a reload starts holds over the one before, and one of the chat before a /clear stays off', async () => {
+  // 4 h run already; `meanwhile` comes while the next start looks for a saved handoff
+  const restart = async (id, meanwhile, ticks) => {
+    const s = await boot('/w/kw5', id, {})
+    await s.step()
+    await s.run('keepwarm', '4')
+    T += 10 * 60e3
+    return boot('/w/kw5', id, { ticks, fork: async () => PING, onList: (fire) => {
+      const once = meanwhile
+      meanwhile = null
+      return once?.(fire)
+    } })
+  }
+  const typed = (args) => (fire) => fire('command.run', { command: 'keepwarm', args }, (h) => h.filter && [].concat(h.filter.command).includes('keepwarm'))
+  const warm = (id) => (({ keepWarm, keepWarmUntil, keepWarmHours }) => [keepWarm, keepWarmUntil, keepWarmHours])(store.get(`hb:${id}`))
+  await restart('kw000009-0', typed('off'))
+  assert.equal(warm('kw000009-0')[0], false, 'stopped')
+  const ticks = []
+  const s = await restart('kw000010-0', typed('1'), ticks)
+  const hour = [true, T + HOUR, 1]
+  assert.deepEqual(warm('kw000010-0'), hour, 'set')
+  T += 45 * 60e3
+  await ticks[0]()
+  assert.equal(s.prompts.length, 1, 'its ping is timed by the last request before the reload')
+  await boot('/w/kw5', 'kw000010-0', {})
+  assert.deepEqual(warm('kw000010-0'), hour, 'the next start brings it back')
+  await restart('kw000011-0', (fire) => fire('classic.SessionStart', { source: 'clear', session_id: 'kw000012-0' }))
+  assert.equal(warm('kw000012-0')[0], false, 'cleared')
+})
+
+// ======================= the figures for other mods =======================
+
+// What $.state holds for them, and its version: up by one with each write
+const told = (id) => (states.get(`${id}:shared`) || {}).value
+const writes = (id) => (states.get(`${id}:shared`) || { version: 0 }).version
+const QUESTIONS = [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' }], multiSelect: false }]
+const QUESTION = { questions: QUESTIONS, tool: 'AskUserQuestion', tool_use_id: 'toolu_q1' }
+// What the host says once a question is open, and once it is answered: just before that call ends
+const ASKS = { status: 'waiting', waitingFor: 'input needed' }
+const BUSY = { status: 'busy' }
+// Runs fn with no heartbeat of the chats before
+const alone = async (fn) => {
+  const was = [...store].filter(([k]) => k.startsWith('hb:'))
+  for (const [k] of was) store.delete(k)
+  await fn()
+  for (const [k] of [...store]) if (k.startsWith('hb:')) store.delete(k)
+  for (const [k, v] of was) store.set(k, v)
+}
+// Fails when p takes a second
+const inTime = async (what, p) => assert.notEqual(await Promise.race([p, new Promise((r) => setTimeout(r, 1000, 'late'))]), 'late', what)
+// A chat with a question open: open() asks it, answer() ends it, each told by its next heartbeat
+const asking = async (id) => {
+  const ticks = []
+  const s = await boot('/w/' + id, id, { ticks })
+  let answer
+  return {
+    open: async () => {
+      s.fire('tool.call', QUESTION, () => true, () => new Promise((r) => (answer = r)))
+      await s.fire('session.state', ASKS)
+      await settle()
+      T += 6000
+      await ticks[0]()
+    },
+    answer: async () => {
+      await s.fire('session.state', BUSY)
+      answer({ result: {} })
+      await settle()
+      await ticks[0]()
+    },
+  }
+}
+
+await check('shared: the other chats that wait are counted, not this one and none gone silent, and written only when that changes', () => alone(async () => {
+  const [b, c] = [await asking('sh000002-0'), await asking('sh000003-0')]
+  await b.open()
+  const ticks = []
+  const s = await boot('/w/sh1', 'sh000001-0', { ticks })
+  assert.deepEqual(told('sh000001-0'), { waiting: 1, warmUntil: 0, auto: false }, 'the first count is the real one')
+  assert.equal(writes('sh000001-0'), 1)
+  await c.open()
+  await ticks[0]()
+  assert.deepEqual(told('sh000001-0'), { waiting: 2, warmUntil: 0, auto: false })
+  assert.equal(writes('sh000001-0'), 2)
+  for (let i = 0; i < 3; i++) await ticks[0]()
+  assert.equal(writes('sh000001-0'), 2, 'nothing changed')
+  // A question of this chat is not one of the others'
+  s.fire('tool.call', QUESTION, () => true, () => new Promise(() => {}))
+  await s.fire('session.state', ASKS)
+  await settle()
+  T += 6000
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000001-0').state, 'waiting')
+  assert.equal(writes('sh000001-0'), 2)
+  await b.answer()
+  await ticks[0]()
+  assert.equal(told('sh000001-0').waiting, 1)
+  // The other one is not heard of any more
+  T += 4 * 60e3
+  await ticks[0]()
+  assert.equal(told('sh000001-0').waiting, 0)
+  assert.equal(writes('sh000001-0'), 4)
+}))
+
+// One Bash call as a terminal raised it, `s` seconds into the turn: in auto mode nobody is asked; in the default mode
+// the prompt opens, the person says yes, and the command goes on
+const IN_AUTO = [
+  { s: 0, what: 'session.state', status: 'busy' },
+  { s: 4, what: 'tool.call begins', tool: 'Bash' },
+  { s: 4.6, what: 'tool.check', tool: 'Bash', decision: 'ask' },
+  { s: 24.9, what: 'tool.call ends', tool: 'Bash' },
+  { s: 26.4, what: 'session.state', status: 'idle' },
+]
+const IN_DEFAULT = [
+  { s: 0, what: 'session.state', status: 'busy' },
+  { s: 3.9, what: 'tool.call begins', tool: 'Bash' },
+  { s: 4.3, what: 'tool.check', tool: 'Bash', decision: 'ask' },
+  { s: 4.4, what: 'session.state', status: 'waiting', waitingFor: 'permission prompt' },
+  { s: 19.7, what: 'session.state', status: 'busy' },
+  { s: 40.2, what: 'tool.call ends', tool: 'Bash' },
+  { s: 41.8, what: 'session.state', status: 'idle' },
+]
+// A question that stands open while an agent of the chat works on in the background: its calls begin and end meanwhile
+const READ = { file_path: 'C:/w/note.txt', tool: 'Read', tool_use_id: 'toolu_r1', agentId: 'a1' }
+const WAIT = { command: 'sleep 3', description: 'Wait 3 seconds', tool: 'Bash', tool_use_id: 'toolu_b1', agentId: 'a1' }
+const checked = ({ tool, tool_use_id, agentId, ...input }, decision) => ({ what: 'tool.check', tool, input, tool_use_id, ...(agentId && { agentId }), approver: 'host', isReadOnly: true, decision })
+const BESIDE_AN_AGENT = [
+  { s: 0, what: 'session.state', ...BUSY },
+  { s: 2.4, what: 'tool.call begins', ...QUESTION },
+  { s: 2.4, ...checked(QUESTION, 'ask') },
+  { s: 2.4, what: 'session.state', ...ASKS },
+  { s: 4.5, what: 'tool.call begins', ...READ },
+  { s: 4.5, ...checked(READ, 'allow') },
+  { s: 4.6, what: 'tool.call ends', tool: 'Read', tool_use_id: 'toolu_r1' },
+  { s: 45.9, what: 'tool.call begins', ...WAIT },
+  { s: 45.9, ...checked(WAIT, 'allow') },
+  { s: 47.4, what: 'session.state', ...BUSY },
+  { s: 47.4, what: 'tool.call ends', tool: 'AskUserQuestion', tool_use_id: 'toolu_q1' },
+  { s: 49.1, what: 'tool.call ends', tool: 'Bash', tool_use_id: 'toolu_b1' },
+  { s: 51.5, what: 'session.state', status: 'idle' },
+]
+for (const [mode, record, looks, reason = 'permission for Bash'] of [
+  ['a permission in auto mode', IN_AUTO, { 2: 0, 12: 0, 22: 0, 30: 0 }],
+  ['a permission in the default mode', IN_DEFAULT, { 2: 0, 8: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
+  ['a question beside an agent at work', BESIDE_AN_AGENT, { 2: 0, 10: 1, 40: 1, 46.5: 1, 48: 0, 50: 0, 55: 0 }, 'a question'],
+  // As IN_AUTO: there the check of the agent's command says `ask`, and nobody is asked
+  ['the same in auto mode', BESIDE_AN_AGENT.map((e) => (e.what === 'tool.check' && e.agentId ? { ...e, decision: 'ask' } : e)), { 2: 0, 10: 1, 46.5: 1, 48: 0, 55: 0 }, 'a question'],
+]) await check(`a chat waits for the person only while a prompt is open in it, on the board, in the toast and in shared (${mode})`, () => alone(async () => {
+  const [theirs, mine] = [[], []]
+  const b = await boot('/w/perm', 'sh000015-0', { ticks: theirs, working: true })
+  const s = await boot('/w/perm2', 'sh000016-0', { ticks: mine })
+  const start = T
+  const open = new Map()
+  let isToasted = false
+  for (const { s: at, what, decision, ...e } of [...record, ...Object.keys(looks).map((k) => ({ s: Number(k) }))].sort((x, y) => x.s - y.s)) {
+    T = start + at * 1000
+    if (what === 'tool.call begins') b.fire('tool.call', e, () => true, () => new Promise((r) => open.set(e.tool_use_id, r)))
+    else if (what === 'tool.call ends') open.get(e.tool_use_id)({ result: {} })
+    else if (what) await b.fire(what, e, () => true, decision ? { decision } : {})
+    else {
+      await theirs[0]()
+      await mine[0]()
+      await settle()
+      const isWaiting = looks[at]
+      isToasted ||= !!isWaiting
+      assert.equal(told('sh000016-0').waiting, isWaiting, `after ${at} s`)
+      const board = texts(await s.fire('ui.render', { component: 'Pane', requestId: 'cache-board', props: {} }, (h) => h.filter && h.filter.component === 'Pane'))
+      assert.equal(/⏳ waiting/.test(board) && board.includes('needs you: ' + reason), !!isWaiting, `${at} s: ${board}`)
+      assert.equal(s.log.filter((l) => l.includes('is waiting on you: ' + reason)).length, +isToasted, `after ${at} s`)
+    }
+    await settle()
+  }
+  assert.equal(store.get('hb:sh000015-0').waitingFor, '', 'no reason is left for a later prompt that gives none')
+}))
+
+await check('a dialog the person opened is no wait for them, and session.state goes on to the other mods as it came', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/dialog', 'sh000021-0', { ticks })
+  for (const [e, state] of [[ASKS, 'waiting'], [{ status: 'idle' }, 'idle'], [{ status: 'waiting', waitingFor: 'dialog open' }, 'idle']]) {
+    let got
+    const below = {}
+    assert.equal(await s.fire('session.state', e, () => true, (x) => ((got = x), below)), below)
+    assert.equal(got, e)
+    T += 6000
+    await ticks[0]()
+    assert.equal(store.get('hb:sh000021-0').state, state, JSON.stringify(e))
+  }
+}))
+
+await check('a prompt that gives no reason shows none, and counts from when the host first told of it', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/reason', 'sh000024-0', { ticks })
+  // A question whose call ends before the host says that it is answered
+  await s.fire('tool.call', QUESTION, () => true, () => s.fire('session.state', ASKS))
+  await s.fire('session.state', BUSY)
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000024-0').waitingFor, '')
+  const check = async ({ what, decision, ...e }) => s.fire(what, e, () => true, { decision })
+  // Settled by auto mode, and one that was allowed
+  await s.fire('tool.call', WAIT, () => true, () => check(checked(WAIT, 'ask')))
+  await check(checked(READ, 'allow'))
+  // The hooks beneath take their time, and the host tells it twice
+  const asks = { status: 'waiting', waitingFor: 'goal proposal' }
+  await s.fire('session.state', asks, () => true, () => ((T += 4000), {}))
+  await s.fire('session.state', asks)
+  T += 2000
+  await ticks[0]()
+  const { state, waitingFor } = store.get('hb:sh000024-0')
+  assert.deepEqual([state, waitingFor], ['waiting', ''])
+}))
+
+await check('shared: nothing is told before the other chats were read: no 0 while one of them waits', () => alone(async () => {
+  await (await asking('sh000022-0')).open()
+  const timers = []
+  const s = await boot('/w/sh23', 'sh000023-0', { timers })
+  await s.run('keepwarm', '4')
+  assert.equal(writes('sh000023-0'), 0)
+  await flush(timers)
+  assert.deepEqual([writes('sh000023-0'), told('sh000023-0').waiting, told('sh000023-0').warmUntil > T], [1, 1, true])
+}))
+
+await check('shared: a start does not wait for the heartbeats of the other chats', () => alone(async () => {
+  store.set('hb:sh000017-0', new Promise(() => {}))
+  await inTime('the start', boot('/w/sh18', 'sh000018-0'))
+  assert.equal(store.get('hb:sh000018-0').state, 'idle')
+}))
+
+await check('shared: a drawing writes nothing, the next tick does', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/sh4', 'sh000004-0', { ticks })
+  await s.step()
+  await (await asking('sh000005-0')).open()
+  for (const surface of ['terminal', 'desktop']) await s.render(surface)
+  await s.fire('ui.render', { component: 'Pane', requestId: 'cache-board', props: {} }, (h) => h.filter && h.filter.component === 'Pane')
+  await s.fire('ui.render', { component: 'SessionMode', props: {} }, (h) => h.filter && h.filter.component === 'SessionMode')
+  assert.equal(writes('sh000004-0'), 1)
+  await ticks[0]()
+  assert.equal(writes('sh000004-0'), 2)
+}))
+
+await check('shared: keep warm shows at once, by the command and by the button, and is over with its time', async () => {
+  const ticks = []
+  const s = await boot('/w/sh6', 'sh000006-0', { ticks, fork: async () => PING })
+  await s.step()
+  await s.run('keepwarm', '4')
+  assert.equal(told('sh000006-0').warmUntil, T + 4 * HOUR)
+  await s.run('keepwarm', 'off')
+  assert.equal(told('sh000006-0').warmUntil, 0)
+  assert.equal(writes('sh000006-0'), 3)
+  await s.render()
+  s.buttons.get('cache').onPress()
+  await s.render()
+  await s.buttons.get('kw-1').onPress()
+  assert.equal(told('sh000006-0').warmUntil, T + HOUR)
+  T += HOUR
+  await ticks[0]()
+  assert.equal(told('sh000006-0').warmUntil, 0)
+  assert.equal(writes('sh000006-0'), 5)
+})
+
+await check('shared: auto shows at once what a turn past the offer does here: the setting, and off while the offer is off', async () => {
+  const s = await boot('/w/sh7', 'sh000007-0', { configDeny: true })
+  const auto = async (args) => (await s.run('cache', args), told('sh000007-0').auto)
+  assert.equal(await auto('handoff auto on'), true)
+  assert.equal(await auto('handoff off'), false)
+  assert.equal(await auto('handoff 300k'), true)
+  assert.equal(await auto('autoclear on'), true)
+  assert.equal(await auto('handoff auto off'), false)
+  assert.equal(writes('sh000007-0'), 5)
+  store.delete('offerAt')
+  store.set('settings', { ...OFF })
+})
+
+await check('shared: a /clear empties the state and starts no session: told again at once, though nothing changed', () => alone(async () => {
+  const other = await asking('sh000009-0')
+  await other.open()
+  const ticks = []
+  const s = await boot('/w/sh8', 'sh000008-0', { ticks, isEmptied: true })
+  await ticks[0]()
+  const before = told('sh000008-0')
+  assert.deepEqual(before, { waiting: 1, warmUntil: 0, auto: false })
+  await s.clearChat('sh000010-0') // the fake host keeps the state by the chat's id: the new one has none
+  assert.deepEqual(told('sh000010-0'), before)
+  // A host that empties it only after that event: the next tick tells it
+  states.delete('sh000010-0:shared')
+  await ticks[0]()
+  assert.deepEqual(told('sh000010-0'), before)
+  // /resume and /branch too. Keep warm was for the chat before
+  for (const [i, source] of ['clear', 'resume', 'fork'].entries()) {
+    await s.step()
+    await s.run('keepwarm', '4')
+    await s.clearChat(`sh00001${i + 1}-1`, source)
+    assert.deepEqual(told(`sh00001${i + 1}-1`), before, source)
+  }
+}))
+
+await check('shared: a reload finds the figures as they stand and writes them again only when they are others now', () => alone(async () => {
+  await (await asking('sh000013-0')).open()
+  const ticks = []
+  const s = await boot('/w/sh12', 'sh000012-0', { ticks })
+  await s.step()
+  await s.run('keepwarm', '4')
+  await ticks[0]()
+  const before = told('sh000012-0')
+  assert.deepEqual([before.waiting, before.warmUntil > T, writes('sh000012-0')], [1, true, 2])
+  const next = []
+  // What an older version may have left is not handed on
+  states.set('sh000012-0:shared', { value: { ...before, waiting: '3' }, version: 1 })
+  await boot('/w/sh12', 'sh000012-0', { ticks: next })
+  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 2])
+  await boot('/w/sh12', 'sh000012-0', { ticks: next })
+  await next[0]()
+  assert.deepEqual([told('sh000012-0'), writes('sh000012-0')], [before, 2])
+  // Changed in another chat: this one goes by it from the reload on
+  store.set('settings', { ...OFF, autoHandoff: true })
+  await boot('/w/sh12', 'sh000012-0')
+  store.set('settings', { ...OFF })
+  assert.deepEqual(told('sh000012-0'), { ...before, auto: true })
+}))
+
+await check('shared: a state that cannot be written breaks nothing, and the next tick tries again', async () => {
+  const ticks = []
+  const s = await boot('/w/sh14', 'sh000014-0', { ticks })
+  await s.step()
+  const { set } = s.state
+  s.state.set = async () => {
+    throw new Error('refused')
+  }
+  await s.run('keepwarm', '4')
+  assert.equal(store.get('hb:sh000014-0').keepWarm, true)
+  assert.match((await s.run('cache', 'handoff auto on')).text, /Auto handoff: on/)
+  assert.equal(store.get('settings').autoHandoff, true)
+  T += 30e3
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000014-0').updatedAt, T)
+  assert.deepEqual(told('sh000014-0'), { waiting: 0, warmUntil: 0, auto: false })
+  s.state.set = set
+  await ticks[0]()
+  assert.deepEqual([told('sh000014-0').warmUntil > T, told('sh000014-0').auto], [true, true])
+  store.set('settings', { ...OFF })
+})
+
+await check('shared: a state that never answers holds nothing up, and a setting is stored before it is told', async () => {
+  const ticks = []
+  const s = await boot('/w/sh19', 'sh000019-0', { ticks, idAfterClear: 'sh000020-0', configDeny: true })
+  await s.step()
+  const { get } = s.state
+  const hangs = []
+  s.state.get = (ref) => (ref.key === 'shared' ? (hangs.push([store.get('settings').autoHandoff, store.get('offerAt'), store.get('hb:sh000019-0')?.keepWarm]), new Promise(() => {})) : get(ref))
+  await inTime('/cache handoff auto', s.run('cache', 'handoff auto on'))
+  await inTime('/cache handoff', s.run('cache', 'handoff 400k'))
+  await inTime('/keepwarm', s.run('keepwarm', '4'))
+  assert.deepEqual(hangs, [[true, undefined, false], [true, '400k', false], [true, '400k', true]])
+  s.log.length = 0
+  await inTime('a tick', ticks[0]())
+  await inTime('/handoff', s.run('handoff'))
+  await settle()
+  assert.equal(s.sent.length, 1, 'cleared and sent')
+  assert.equal(hangs.length, 5, 'the tick and the /clear')
+  store.delete('offerAt')
+  store.set('settings', { ...OFF })
+})
+
+// ======================= presses in the display of Savvy Progress =======================
+
+// The press as that mod writes it: what is written in its place, whether as it came, and what the hook answers.
+// below: what the engine answers to the write
+const pressIn = async (s, value, below = { value: { isSet: true, version: 1 } }) => {
+  const e = { plugin: 'savvy-progress', key: 'press', value }
+  let got
+  const answer = await s.fire('state.set', e, (h) => h.filter && h.filter.plugin === e.plugin && h.filter.key === e.key, (x) => ((got = x), below))
+  assert.equal(answer, below, 'the hook answers with the write alone')
+  return { value: got.value, isSame: got === e }
+}
+const takes = async (s, timers, value) => {
+  timers.length = 0
+  const before = JSON.stringify([told(s.id), store.get('settings')])
+  assert.deepEqual(await pressIn(s, value), { value: '', isSame: false }, value)
+  assert.equal(JSON.stringify([told(s.id), store.get('settings')]), before, 'nothing before the hook has returned')
+  await flush(timers)
+}
+
+for (const working of [false, true]) await check(`a press in the display acts at once and prints nothing, ${working ? 'in a running turn' : 'in an idle chat'}`, async () => {
+  const [id, timers] = [`pr00000${working ? 1 : 2}-0`, []]
+  const s = Object.assign(await boot('/w/' + id, id, { working, timers }), { id })
+  await flush(timers)
+  T += 60e3 // the time is read anew
+  await takes(s, timers, 'warm:2')
+  assert.equal(told(id).warmUntil, T + 2 * HOUR)
+  await takes(s, timers, 'warm:48')
+  assert.equal(told(id).warmUntil, T + 24 * HOUR, 'the limit of the command')
+  await takes(s, timers, 'warm:off')
+  assert.equal(told(id).warmUntil, 0)
+  await takes(s, timers, 'auto:on')
+  assert.deepEqual([told(id).auto, store.get('settings').autoHandoff], [true, true])
+  await takes(s, timers, 'auto:off')
+  assert.deepEqual([told(id).auto, store.get('settings').autoHandoff], [false, false])
+  // Written through an atom with a shape
+  await takes(s, timers, { shape: 'x-1', value: 'warm:1' })
+  assert.equal(told(id).warmUntil, T + HOUR)
+  assert.deepEqual(s.commands, [])
+  // Queued behind the running turn, with its card; then written, and the chat clears
+  await takes(s, timers, 'handoff:')
+  if (working) {
+    assert.deepEqual([s.prompts.length, s.commands], [0, []])
+    assert.match(texts(await s.render()), /turn ends|finishes/i)
+    await s.end({ turnId: 'busy' })
+    await flush(timers)
+  }
+  assert.deepEqual([s.prompts.length, s.commands.map((c) => c.command), s.sent.length], [1, ['clear'], 1])
+  store.set('settings', { ...OFF })
+})
+
+await check('a press for another mod and one with no known value go on untouched, and nothing happens; nor after a write that was refused', async () => {
+  const timers = []
+  const s = await boot('/w/pr3', 'pr000003-0', { timers })
+  await flush(timers)
+  const before = JSON.stringify([told('pr000003-0'), store.get('settings')])
+  for (const value of ['plan:', 'cliAgents:', 'auto:maybe', 'auto:', 'warm:x', 'warm:2x', 'warm:0', 'warm:', 'warm:-1', 'handoff:keep', 'handoff', '', null, undefined, 4]) {
+    assert.deepEqual(await pressIn(s, value), { value, isSame: true }, String(value))
+  }
+  for (const below of [{ deny: 'no' }, { value: { isSet: false, version: 3 } }]) for (const value of ['auto:on', 'warm:2', 'handoff:']) await pressIn(s, value, below)
+  assert.equal(timers.length, 0)
+  assert.deepEqual([JSON.stringify([told('pr000003-0'), store.get('settings')]), s.prompts, s.commands], [before, [], []])
+})
+
+await check('a press that fails says so in a toast', async () => {
+  const timers = []
+  const s = await boot('/w/pr4', 'pr000004-0', { timers })
+  await flush(timers)
+  s.log.length = 0
+  store.set = () => {
+    throw new Error('EBUSY')
+  }
+  try {
+    for (const value of ['auto:on', 'warm:2']) {
+      assert.equal((await pressIn(s, value)).value, '')
+      await flush(timers)
+    }
+  } finally {
+    delete store.set
+  }
+  assert.equal(s.log.filter((l) => l === 'toast:Cache Keeper: EBUSY').length, 2, s.log.join(' | '))
+  store.set('settings', { ...OFF })
+})
+
+// ======================= a person's settings, stored for all chats =======================
+
+// None as the mod has them by itself
+const THEIRS = { bigTokens: 400000, guard: false, ttlMin: 60, alerts: false, keepWarmHours: 2, autoClear: false, autoHandoff: false, autoV: 1 }
+
+await check('a press before the settings are read goes on untouched, and the saved ones stay', async () => {
+  store.set('settings', { ...THEIRS })
+  const answers = []
+  const s = await boot('/w/st1', 'st000001-0', {
+    // The start looks for a saved handoff before it reads the settings
+    onList: async (fire) => {
+      if (answers.length) return
+      for (const value of ['auto:on', 'auto:off', 'warm:2', 'warm:off', 'handoff:']) answers.push([await pressIn({ fire }, value), { value, isSame: true }])
+      await settle()
+    },
+  })
+  assert.deepEqual(store.get('settings'), THEIRS)
+  assert.equal(answers.length, 5)
+  for (const [answer, untouched] of answers) assert.deepEqual(answer, untouched)
+  assert.deepEqual(s.prompts, [])
+  assert.equal((await pressIn(s, 'auto:on')).value, '', 'taken once they are read')
+  await settle()
+  store.set('settings', { ...OFF })
+})
+
+await check('one setting stored is one setting changed: what another chat stored since stays', async () => {
+  store.set('settings', { ...OFF })
+  let draws = 0
+  const s = await boot('/w/st3', 'st000003-0', { pace: 100, onDraw: () => draws++ })
+  for (const [args, change] of [
+    ['ttl 5', { ttlMin: 5 }],
+    ['guard on', { guard: true }],
+    ['alerts on', { alerts: true }],
+    ['big 200k', { bigTokens: 200000 }],
+    ['handoff auto on', { autoHandoff: true }],
+    ['autoclear on', { autoClear: true }],
+    ['big much', {}],
+    ['colour red', {}],
+  ]) {
+    store.set('settings', { ...THEIRS })
+    draws = 0
+    await s.run('cache', args)
+    assert.deepEqual(store.get('settings'), { ...THEIRS, ...change }, args)
+    assert.ok(draws, args)
+  }
+  store.set('settings', { ...THEIRS })
+  await pressIn(s, 'auto:on')
+  await settle()
+  assert.deepEqual(store.get('settings'), { ...THEIRS, autoHandoff: true }, 'the press')
+  // Two at once: the second does not store the first as it was before
+  store.set('settings', { ...THEIRS })
+  await Promise.all([s.run('cache', 'guard on'), s.run('cache', 'autoclear on'), s.run('cache', 'alerts on')])
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true, autoClear: true, alerts: true })
+  // Nothing stored yet: the mod's own go along, with the mark that both auto settings are the person's
+  store.delete('settings')
+  await (await boot('/w/st4', 'st000004-0')).run('cache', 'autoclear off')
+  const { autoClear, autoHandoff, autoV } = store.get('settings')
+  assert.deepEqual([autoClear, autoHandoff, autoV], [false, true, 1])
+  store.set('settings', { ...OFF })
+})
+
+// The next read of the settings answers with what `answer` gives, when that is in
+const holdRead = (answer) => (store.get = (k) => (k === 'settings' ? (delete store.get, answer) : Map.prototype.get.call(store, k)))
+
+await check('a command run while the start reads the settings holds in this chat too, over old ones as well', async () => {
+  for (const [id, was, args, word] of [
+    ['st000005-0', THEIRS, 'guard on', /Cold-send guard: on/],
+    ['st000006-0', { ...THEIRS, autoV: undefined }, 'autoclear off', /Auto clear: off/],
+  ]) {
+    store.set('settings', { ...was })
+    let letGo
+    let fire
+    holdRead(new Promise((r) => (letGo = r)))
+    const starting = boot('/w/' + id, id, { onList: async (f) => void (fire ||= f) })
+    while (Object.hasOwn(store, 'get')) await settle()
+    await fire('command.run', { command: 'cache', args }, (h) => h.filter && [].concat(h.filter.command).includes('cache'))
+    letGo({ ...was })
+    assert.match((await (await starting).run('cache')).text, word)
+    const { guard, autoClear, bigTokens } = store.get('settings')
+    assert.deepEqual([guard, autoClear, bigTokens], [args === 'guard on', false, 400000])
+  }
+  store.set('settings', { ...OFF })
+})
+
+await check('a read of the settings that never answers holds up no later setting', async () => {
+  store.set('settings', { ...THEIRS })
+  const s = await boot('/w/st7', 'st000007-0', { pace: 100 })
+  holdRead(new Promise(() => {}))
+  s.run('cache', 'guard on')
+  await inTime('the next one', s.run('cache', 'alerts on'))
+  assert.deepEqual(store.get('settings'), { ...THEIRS, alerts: true })
+  store.set('settings', { ...OFF })
+})
+
+await check('a chat that could not read the settings at its start stores no defaults over them, neither then nor once they can be read', async () => {
+  store.set('settings', { ...THEIRS })
+  const s = await boot('/w/st2', 'st000002-0', { noSettings: true })
+  assert.deepEqual(await pressIn(s, 'auto:on'), { value: 'auto:on', isSame: true })
+  await settle()
+  assert.deepEqual(store.get('settings'), THEIRS, 'the press')
+  const tag = async () => {
+    await s.step()
+    await s.render()
+    await s.buttons.get('tag-autoclear').onPress()
+  }
+  await assert.rejects(s.run('cache', 'guard on'), /EBUSY/)
+  assert.deepEqual(store.get('settings'), THEIRS, 'the command')
+  await assert.rejects(tag(), /EBUSY/)
+  assert.deepEqual(store.get('settings'), THEIRS, "the band's tag")
+  s.opts.noSettings = false
+  await s.run('cache', 'guard on')
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true })
+  await tag()
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true, autoClear: true })
+  store.set('settings', { ...OFF })
+})
+
 // ======================= the band, live git, pruning =======================
 
 await check('clear and continue sends the handoff and runs no skill used before the clear again', async () => {
   const s = await boot('/w/rev', 'rev00001-0')
   await s.run('caveman:caveman', 'ultra')
   // Nothing about the skill is kept for the fresh chat
-  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && !/:(due|loaded)$/.test(k)), [])
+  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && !/:(due|loaded|shared)$/.test(k)), [])
   await s.run('handoff')
   assert.ok(s.log.includes('run:clear'), s.log.join(' | '))
   assert.ok(!s.log.some((l) => l.startsWith('run:') && l !== 'run:clear'), s.log.join(' | '))
