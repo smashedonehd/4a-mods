@@ -81,6 +81,7 @@ let freePass = false
 let starting = 0
 let listing = Promise.resolve() // the last update_plan call observed: the next one goes after it
 let moved = false // the task list changed since the last batch of tools ended
+let ranOn = [] // the running steps of the list a /clear took: the next list may go on with one
 
 // ---- the plan file
 
@@ -448,6 +449,7 @@ async function adoptKept($, value) {
 // A chat the session did not start here (/clear, /resume, /branch): the old
 // chat's task list is gone, and with it what that list held
 async function forgetTasks($) {
+  ranOn = tasks.filter((x) => x.status === 'in_progress')
   tasks = []
   used = new Set()
   unmatched = []
@@ -533,7 +535,9 @@ const toTasks = (list, status0) => list.map((x) => ({ text: String((x && x.conte
 // The desktop app's update_plan: a whole list, or a step finished or started.
 // The list given stays as it was: the new one is returned. Its steps are
 // marked app: the app, not the model, checks its last step off (lastRunning).
-function applyPlanUpdate(list, e) {
+// since: when the call that set a step running came in. One the list given has
+// running keeps its own, also when that is not known.
+function applyPlanUpdate(list, e, came) {
   const out = Array.isArray(e.items) ? toTasks(e.items, 'pending').map((x) => ({ ...x, app: true })) : list.map((x) => ({ ...x }))
   for (const n of [].concat(e.done || [])) if (out[n - 1]) out[n - 1].status = 'completed'
   if (e.advance) {
@@ -543,6 +547,10 @@ function applyPlanUpdate(list, e) {
     if (nx >= 0) out[nx].status = 'in_progress'
   }
   if (out[e.start - 1]) out[e.start - 1].status = 'in_progress'
+  for (const x of out.filter((k) => k.status === 'in_progress')) {
+    const ran = list.find((k) => k.status === 'in_progress' && norm(k.text) === norm(x.text))
+    x.since = ran ? ran.since : came
+  }
   return out
 }
 
@@ -912,8 +920,8 @@ const merges = (cmd) => {
 }
 
 // What a call that answered tells: a plan written, a task list changed, a turn
-// wrapped up or a PR merged
-async function observe($, e, result) {
+// wrapped up or a PR merged. came: when a list call came in.
+async function observe($, e, result, came) {
   await ready($)
   const t = e.tool
   if (t === 'Bash' && merges(String(e.command || ''))) return tick($)
@@ -930,17 +938,19 @@ async function observe($, e, result) {
   // list means that the old one's last step, its only one open, was done: the
   // model went on to new work. Unless the new list carries it on unfinished, or
   // the last turn was cut off: then the step goes, unfinished, with the old list.
-  // They are taken before the wait and the state is read after it: another call of
-  // the same message may change both meanwhile. wrapped goes first: a turn cut off
-  // during the wait would leave it to the next one.
+  // Only agents started while that step ran count as at it.
+  // The steps are taken before the wait and the state is read after it: another
+  // call of the same message may change both meanwhile. wrapped goes first: a turn
+  // cut off during the wait would leave it to the next one.
   if (t === WRAP_TOOL) wrapped = true
   let due = t === WRAP_TOOL && !e.blocked && !e.ask ? tasks.filter((x) => x.status === 'in_progress') : []
   const last = t === PLAN_TOOL && Array.isArray(e.items) && lastEnd === 'answer' && lastRunning()
   const carries = (n) => norm((n && n.content) || '') === norm(last.text) && (n && n.status) !== 'completed'
   if (last && tasks.every((k) => k === last || k.status === 'completed') && !e.items.some(carries)) due = [last]
-  const held = due.length > 0 && (await busy($))
+  const held = due.length > 0 && (await busy($, last?.since, came))
   const prev = tasks // the list a whole new one replaces: it gets a new array below
-  const before = JSON.stringify(tasks)
+  const shown = () => JSON.stringify(tasks, (k, v) => (k === 'since' ? undefined : v))
+  const before = shown()
   if (!held) for (const x of due) x.status = 'completed'
   // Only a whole new list changes the intro
   let intro = ui.intro
@@ -966,9 +976,9 @@ async function observe($, e, result) {
       // Without its own, the last stays, unless it is a new task or the last list's row is gone
       intro = String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro))
     }
-    tasks = applyPlanUpdate(tasks, e)
+    tasks = applyPlanUpdate(Array.isArray(e.items) && !tasks.length ? ranOn : tasks, e, came)
   } else if (t !== WRAP_TOOL) return
-  const changed = JSON.stringify(tasks) !== before
+  const changed = shown() !== before
   if (changed) armed = moved = true
   const listGone = ui.listGone && !changed
   // Another request, by the signs the intro goes by: both notes on it are due
@@ -997,14 +1007,17 @@ function lastRunning() {
   return x && !tasks.slice(tasks.indexOf(x) + 1).some((k) => k.status === 'pending') ? x : null
 }
 
-// A turn often ends while a background agent works on, and the step waits for it
+// A turn often ends while a background agent works on, and the step waits for it.
+// With since and until, only for one started between them or with no usable
+// start; a moment not known leaves nobody out.
 const LIST_TIMEOUT = 3000
-async function busy($) {
+async function busy($, since, until) {
   let timer
   try {
     const none = new Promise((done) => (timer = $.clock.after(LIST_TIMEOUT, () => done(null))))
     const list = await Promise.race([$.agent.list(), none])
-    return !list || list.some((a) => ['pending', 'running', 'waiting'].includes(a.status))
+    const other = (a) => a.startTime > 0 && (a.startTime < since || a.startTime > until)
+    return !list || list.some((a) => ['pending', 'running', 'waiting'].includes(a.status) && !other(a))
   } catch {
     return true // no word on the agents: the step stays open
   } finally {
@@ -1691,6 +1704,7 @@ export function register(on, options) {
     const starts = startsStep(e)
     if (starts) starting++
     try {
+      const came = e.tool === PLAN_TOOL ? await $.clock.now().catch(() => undefined) : undefined
       // It fails open: an error in the reminder lets the call through
       const deny = await reminder($, e).catch(() => null)
       if (deny) return { deny }
@@ -1699,7 +1713,7 @@ export function register(on, options) {
       try {
         // The app's list calls one by one: a whole new list may wait for the agents,
         // and one that came later must not be replaced by it
-        const run = () => observe($, e, r.result)
+        const run = () => observe($, e, r.result, came)
         await (e.tool === PLAN_TOOL ? (listing = listing.then(run, run)) : run())
       } catch {
         // the call's answer goes on as it came

@@ -11,8 +11,9 @@
 // chat has had no prompt yet); and the plan items a newer task list left out
 // (said: Claude was told; cleared: a chat after a /clear was told too), for undo.
 // The goal and these items last with the transcript like the plan.
+// A step's since: when the update_plan call that set it running came in.
 export type PlanKeeperPlan = { path: string; why: 'named' | 'written' | 'folder' | 'generated' | 'handoff' } | null
-export type PlanKeeperTasks = { id?: string; text: string; status: string }[]
+export type PlanKeeperTasks = { id?: string; text: string; status: string; since?: number }[]
 export type PlanKeeperStarted = boolean // set at every SessionStart, never kept with the transcript
 export type PlanKeeperUsed = string[]
 export type PlanKeeperUnmatched = string[]

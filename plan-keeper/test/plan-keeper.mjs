@@ -67,7 +67,10 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
   const timers = [] // $.clock.after calls not yet cancelled
   const $ = {
     clock: {
-      now: async () => T,
+      now: async () => {
+        if (clock.fail) throw new Error('no clock')
+        return clock.now
+      },
       after: (ms, fn) => {
         const t = { ms, fn, cancel: () => void timers.splice(timers.indexOf(t) >>> 0, 1) }
         timers.push(t)
@@ -105,6 +108,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     },
   }
   const agents = [] // the session's agents as $.agent.list() names them; fail: the list throws
+  const clock = { now: T } // what $.clock.now() says; fail: it throws
   const fits = (filter, e) => !filter || Object.entries(filter).every(([f, v]) => [].concat(v).includes(e[f]))
   let nexts = 0 // how often any handler called next(e)
   // below: what next(e) resolves to
@@ -141,6 +145,7 @@ async function boot(disk, { cwd = CWD, state = new Map(), refuse = [], options, 
     toasts,
     state,
     agents,
+    clock,
     timers,
     sets,
     commands,
@@ -2701,6 +2706,8 @@ test('after the row went, a list call that changes nothing brings no row back', 
   assert.equal(await s.band(), null, 'a wrap-up with nothing new')
   await s.call(UP, { done: [1, 2] })
   assert.equal(await s.band(), null, 'the same finished list resent')
+  await s.call(UP, { items: ['One', 'Two'].map((content) => ({ content, status: 'completed' })) })
+  assert.equal(await s.band(), null, 'and resent as a whole list')
 })
 
 test('a finished plan let go leaves no row behind for its finished list', async () => {
@@ -3005,7 +3012,8 @@ test('the last step stays open while an agent of the session works or the list c
   const { disk, s, path } = await lastStep()
   await s.call(UP, { advance: true })
   const open = '- [x] A\n- [ ] B\n'
-  s.agents.push({ id: 'a1', status: 'running' }, { id: 'tm', status: 'idle' })
+  // From long before the step: a turn end waits for any agent
+  s.agents.push({ id: 'a1', status: 'running', startTime: T - DAY }, { id: 'tm', status: 'idle' })
   await s.turnEnd()
   assert.equal(disk.text(path), open, 'a running agent')
   s.agents[0].status = 'waiting'
@@ -3074,7 +3082,7 @@ async function delegated() {
   const s = await boot(disk, { sid: 's1' })
   await s.call(UP, { items: [{ content: 'Pick a parser', status: 'completed' }, ...IMPORT()], scope: 'first_task' })
   const path = genPath(disk)
-  s.agents.push({ id: 'a1', status: 'running' })
+  s.agents.push({ id: 'a1', status: 'running', startTime: T - DAY }) // a wrap-up waits for any agent, too
   const wrap = async () => {
     await s.call(WRAP, { recap: 'The import is running.' })
     await s.turnEnd()
@@ -3113,6 +3121,7 @@ test('a step a wrap-up left open for an agent ticks once the list says it is don
     assert.equal(box(), 'x')
   }
   const { disk, s, path } = await delegated()
+  s.agents[0].startTime = T
   await s.call(UP, { items: IMPORT().slice(1), scope: 'continuation' })
   assert.match(disk.text(path), /- \[ \] \(left out of a newer task list\) Import/)
   assert.match(await s.batch(), /left these open items out.*\n.*Import the old orders/)
@@ -3189,8 +3198,8 @@ async function atVerify(...agents) {
   const s = await boot(disk, { sid: 's1' })
   await s.call(UP, { intro: 'Fix it', items: THREE() })
   await s.call(UP, { done: [1, 2], start: 3 })
-  s.agents.push(...agents.map((status) => ({ status })))
-  return { s, rows: () => disk.text(genPath(disk)).match(/^- .*$/gm) }
+  s.agents.push(...agents.map((status) => ({ status, startTime: T })))
+  return { s, disk, rows: () => disk.text(genPath(disk)).match(/^- .*$/gm) }
 }
 
 test('a new list leaves the old list\'s running last step open while an agent works: it is marked left out and Claude is told', async () => {
@@ -3242,6 +3251,86 @@ test('a new list whose question about the agents is never answered goes on after
   await call
   assert.deepEqual(rows().slice(2), [LEFT_OUT + 'Verify the fix', '- [ ] Delta', '- [ ] Epsilon'])
   assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['in_progress', 'pending'])
+})
+
+// "Verify the fix" runs from minute 10 on and a new list replaces it at minute 20, with an agent at work that
+// started at `startTime`. steps: how it began to run, { minute: a list call or what else happens }. Its item then
+const MIN = 60e3
+async function replacedAt20(startTime, steps = { 10: { done: [1, 2], start: 3 } }, last = MORE) {
+  const disk = makeFs({})
+  const state = new Map()
+  let s = await boot(disk, { sid: 's1', state })
+  await s.call(UP, { intro: 'Fix it', items: THREE() })
+  for (const [minute, what] of Object.entries(steps)) {
+    s.clock.now = T + minute * MIN
+    if (typeof what === 'function') s = (await what(s, disk, state)) || s
+    else await s.call(UP, what)
+  }
+  s.clock.now = T + 20 * MIN
+  s.agents.push({ id: 'a1', status: 'running', startTime })
+  await s.call(UP, last)
+  return disk.text(genPath(disk)).match(/^- .*Verify the fix$/m)[0]
+}
+const TICKED = '- [x] Verify the fix'
+const OPEN = LEFT_OUT + 'Verify the fix'
+
+test('an agent that started before the running last step does not hold it open when a new list replaces it', async () => {
+  assert.equal(await replacedAt20(T + 5 * MIN), TICKED)
+  assert.equal(await replacedAt20(T + 10 * MIN), OPEN, 'started with the step')
+  assert.equal(await replacedAt20(T + 15 * MIN), OPEN, 'started while it ran')
+  for (const none of [undefined, null, NaN, 0, 'soon']) assert.equal(await replacedAt20(none), OPEN, 'no usable start: ' + none)
+})
+
+test('an agent that started after the new list came in belongs to that list: the old last step is ticked', async () => {
+  assert.equal(await replacedAt20(T + 20 * MIN + 1), TICKED)
+})
+
+test('the last step runs since the call that started it, however it did; a list that carries it on does not start it anew', async () => {
+  const at3 = (texts) => ({ items: texts.map((content, i) => ({ content, status: i < texts.length - 1 ? 'completed' : 'in_progress' })), scope: 'continuation' })
+  const whole = at3(['Alpha', 'Beta', 'Verify the fix'])
+  const ways = {
+    advance: { 5: { advance: true }, 10: { advance: true } },
+    'a whole list': { 10: whole },
+    'the same list again': { 10: { done: [1, 2], start: 3 }, 15: whole },
+    'another list with it': { 10: whole, 15: at3(['Gamma', '**Verify the fix**']) },
+    'started again': { 10: { start: 3 }, 15: { done: [1, 2], start: 3 } },
+  }
+  for (const [name, steps] of Object.entries(ways)) {
+    assert.equal(await replacedAt20(T + 7 * MIN, steps), TICKED, name)
+    assert.equal(await replacedAt20(T + 12 * MIN, steps), OPEN, name)
+  }
+})
+
+test('since when the last step runs outlives a reload and a /clear; where that is not known, any agent holds the step open', async () => {
+  const reload = (s, disk, state) => boot(disk, { sid: 's1', state })
+  const steps = { 10: { done: [1, 2], start: 3 }, 12: reload }
+  assert.equal(await replacedAt20(T + 5 * MIN, steps), TICKED)
+  assert.equal(await replacedAt20(T + 11 * MIN, steps), OPEN)
+
+  // A list kept by a version before this one, then sent again
+  const older = (s, disk, state) => {
+    state.set('tasks', state.get('tasks').map(({ since, ...x }) => x))
+    return reload(s, disk, state)
+  }
+  const again = { items: THREE().map((x, i) => ({ ...x, status: i < 2 ? 'completed' : 'in_progress' })) }
+  assert.equal(await replacedAt20(T + 5 * MIN, { ...steps, 12: older }), OPEN)
+  assert.equal(await replacedAt20(T + 5 * MIN, { ...steps, 12: older, 14: again }), OPEN, 'nor does the list sent again tell')
+
+  // A /clear empties the state in the real host; the next chat goes on with the step
+  const cleared = async (s, disk, state) => {
+    state.clear()
+    await s.start('clear')
+  }
+  const goesOn = { items: items('Verify the fix'), scope: 'continuation' }
+  assert.equal(await replacedAt20(T + 5 * MIN, { ...steps, 12: cleared, 14: goesOn }), TICKED)
+  assert.equal(await replacedAt20(T + 11 * MIN, { ...steps, 12: cleared, 14: goesOn }), OPEN, 'the agent outlives the /clear')
+
+  const noClock = async (s) => {
+    s.clock.fail = true
+    await s.call(UP, { done: [1, 2], start: 3 })
+    s.clock.fail = false
+  }
+  assert.equal(await replacedAt20(T + 5 * MIN, { 10: noClock }), OPEN, 'no word on the time')
 })
 
 // ---- 0.6: the notes on the request
