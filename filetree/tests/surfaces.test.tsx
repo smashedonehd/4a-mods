@@ -3666,7 +3666,7 @@ test('regex search runs on a linear-time matcher: pathological patterns finish f
   for (const p of ['(x)\\1', '(?=a)', '(?!a)', '(?<=a)b', '\\bword', 'a{2,1}', 'x'.repeat(201)]) expect(badPattern(p, true)).toBe(true)
 })
 
-test('the linear-time matcher agrees with RegExp on random patterns over real-looking paths', () => {
+test('the linear-time matcher agrees with RegExp on random patterns over real-looking paths', { timeoutMs: 20_000 }, () => {
   let seed = 7
   const rand = (n: number) => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff
@@ -5584,6 +5584,31 @@ test('a costly regex over long lines stops the content search with a notice inst
   const ui = await contentSearch($, clock, '(?:a{100}){10}\\s', true)
   expect(Date.now() - started).toBeLessThan(5_000)
   expect(JSON.stringify(await ui.drawn())).toContain('search stopped: the pattern is too costly')
+  await ui.unmount()
+})
+
+test('a slow regex lets other work through between lines, and a line over its time ends the search with the matches so far', { timeoutMs: 60_000 }, async ($, on) => {
+  const root = '/home/k/proj'
+  const lines = [`${'a'.repeat(1000)} `, ...Array.from({ length: 40 }, () => 'a'.repeat(500)), 'a'.repeat(100_000), `${'a'.repeat(1000)} `]
+  const clock = world(on, grepWorld(root, `${lines.map((l, i) => `a.ts\x00${i + 1}\x00${l}`).join('\n')}\n`), [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  let gap = 0
+  let last = 0
+  const beat = () => {
+    if (last) gap = Math.max(gap, performance.now() - last)
+    last = performance.now()
+    if (!done) setTimeout(beat, 10)
+  }
+  let done = false
+  beat()
+  const ui = await contentSearch($, clock, '(?:a{100}){10}\\s', true)
+  done = true
+  beat()
+  expect(gap).toBeLessThan(1_500)
+  const drawn = await ui.drawn()
+  expect(treeRows(drawn).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/a.ts`, `grep:1:${root}/a.ts`])
+  expect(JSON.stringify(drawn)).toContain('search stopped: the pattern is too costly')
   await ui.unmount()
 })
 

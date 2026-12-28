@@ -85,6 +85,9 @@ const GREP_WAIT_MS = 150
 const GREP_TEXT = 300
 const GREP_WORK = 50_000_000
 const GREP_LINE = 10_000
+// Matching holds up every mod: after GREP_GO_MS others get a turn, and one line may take GREP_LINE_MS.
+const GREP_GO_MS = 100
+const GREP_LINE_MS = 1_000
 const IMAGE_BYTES = 2_097_152
 const ROWS_BUDGET = 80_000
 const DESK_ROWS = 150
@@ -1770,7 +1773,7 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
     stop()
   })
   const files = new Map<string, GrepHit[]>()
-  const work = { left: GREP_WORK }
+  const work = { left: GREP_WORK, until: 0 }
   const fits = t.searchRegex ? compileRegex(q, !t.searchCase, work) : null
   const exact = t.searchRegex && ereFor(t, q) !== null
   let count = 0
@@ -1788,6 +1791,7 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
     if (isIgnored(t.root, path) || (!t.showHidden && relative(t.root, path).split('/').some(x => x.startsWith('.')))) return
     const body = m[2] ?? ''
     if (fits && !(exact && body.length > GREP_LINE)) {
+      work.until = Date.now() + GREP_LINE_MS
       const ok = fits(body)
       if (work.left < 0) {
         note ||= 'search stopped: the pattern is too costly'
@@ -1808,6 +1812,7 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
     if (list) list.push(hit)
     else files.set(path, [hit])
   }
+  let since = Date.now()
   try {
     for await (const chunk of stream) {
       if (grep.seq !== mine) return
@@ -1817,7 +1822,15 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
       }
       const lines = (rest + chunk.text).split('\n')
       rest = lines.pop() ?? ''
-      for (const line of lines) take(line)
+      for (const line of lines) {
+        if (fits && Date.now() - since > GREP_GO_MS) {
+          await $.clock.sleep(0)
+          if (grep.seq !== mine) return
+          if (note) break
+          since = Date.now()
+        }
+        take(line)
+      }
       if (capped || costly) break
     }
     if (rest && !capped) take(rest)
