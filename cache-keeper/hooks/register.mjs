@@ -1447,7 +1447,6 @@ function startAutoClear($) {
   $.clock.after(AUTO_CLEAR_MS, () => autoClearDue($, at))
 }
 
-// Stops it
 function cancelAutoClear() {
   if (!autoClearArmed()) return
   P.autoAt = 0
@@ -2722,7 +2721,7 @@ export function register(on, options) {
     // dated file stays, the latest copy is marked used. Another chat's handoff
     // waits for its "continue" instead, and so does one this chat
     // is about to clear for.
-    if (H.text && isOwn() && !H.continuing && !holdsPrompts() && fromUser && !String(e.text || '').trim().startsWith('/')) {
+    if (H.text && isOwn() && !H.continuing && !holdsPrompts() && typed) {
       const { fid, file } = H
       H.text = ''
       H.path = ''
