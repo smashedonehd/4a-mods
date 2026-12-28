@@ -6640,6 +6640,89 @@ await check('shared: a state that never answers holds nothing up, and a setting 
   store.set('settings', { ...OFF })
 })
 
+// ======================= presses in the display of Savvy Progress =======================
+
+// The press as that mod writes it: what is written in its place, whether as it came, and what the hook answers.
+// below: what the engine answers to the write
+const pressIn = async (s, value, below = { value: { isSet: true, version: 1 } }) => {
+  const e = { plugin: 'savvy-progress', key: 'press', value }
+  let got
+  const answer = await s.fire('state.set', e, (h) => h.filter && h.filter.plugin === e.plugin && h.filter.key === e.key, (x) => ((got = x), below))
+  assert.equal(answer, below, 'the hook answers with the write alone')
+  return { value: got.value, isSame: got === e }
+}
+const takes = async (s, timers, value) => {
+  timers.length = 0
+  const before = JSON.stringify([told(s.id), store.get('settings')])
+  assert.deepEqual(await pressIn(s, value), { value: '', isSame: false }, value)
+  assert.equal(JSON.stringify([told(s.id), store.get('settings')]), before, 'nothing before the hook has returned')
+  await flush(timers)
+}
+
+for (const working of [false, true]) await check(`a press in the display acts at once and prints nothing, ${working ? 'in a running turn' : 'in an idle chat'}`, async () => {
+  const [id, timers] = [`pr00000${working ? 1 : 2}-0`, []]
+  const s = Object.assign(await boot('/w/' + id, id, { working, timers }), { id })
+  await flush(timers)
+  T += 60e3 // the time is read anew
+  await takes(s, timers, 'warm:2')
+  assert.equal(told(id).warmUntil, T + 2 * HOUR)
+  await takes(s, timers, 'warm:48')
+  assert.equal(told(id).warmUntil, T + 24 * HOUR, 'the limit of the command')
+  await takes(s, timers, 'warm:off')
+  assert.equal(told(id).warmUntil, 0)
+  await takes(s, timers, 'auto:on')
+  assert.deepEqual([told(id).auto, store.get('settings').autoHandoff], [true, true])
+  await takes(s, timers, 'auto:off')
+  assert.deepEqual([told(id).auto, store.get('settings').autoHandoff], [false, false])
+  // Written through an atom with a shape
+  await takes(s, timers, { shape: 'x-1', value: 'warm:1' })
+  assert.equal(told(id).warmUntil, T + HOUR)
+  assert.deepEqual(s.commands, [])
+  // Queued behind the running turn, with its card; then written, and the chat clears
+  await takes(s, timers, 'handoff:')
+  if (working) {
+    assert.deepEqual([s.prompts.length, s.commands], [0, []])
+    assert.match(texts(await s.render()), /turn ends|finishes/i)
+    await s.end({ turnId: 'busy' })
+    await flush(timers)
+  }
+  assert.deepEqual([s.prompts.length, s.commands.map((c) => c.command), s.sent.length], [1, ['clear'], 1])
+  store.set('settings', { ...OFF })
+})
+
+await check('a press for another mod and one with no known value go on untouched, and nothing happens; nor after a write that was refused', async () => {
+  const timers = []
+  const s = await boot('/w/pr3', 'pr000003-0', { timers })
+  await flush(timers)
+  const before = JSON.stringify([told('pr000003-0'), store.get('settings')])
+  for (const value of ['plan:', 'cliAgents:', 'auto:maybe', 'auto:', 'warm:x', 'warm:0', 'warm:', 'warm:-1', 'handoff:keep', 'handoff', '', null, undefined, 4]) {
+    assert.deepEqual(await pressIn(s, value), { value, isSame: true }, String(value))
+  }
+  for (const below of [{ deny: 'no' }, { value: { isSet: false, version: 3 } }]) for (const value of ['auto:on', 'warm:2', 'handoff:']) await pressIn(s, value, below)
+  assert.equal(timers.length, 0)
+  assert.deepEqual([JSON.stringify([told('pr000003-0'), store.get('settings')]), s.prompts, s.commands], [before, [], []])
+})
+
+await check('a press that fails says so in a toast', async () => {
+  const timers = []
+  const s = await boot('/w/pr4', 'pr000004-0', { timers })
+  await flush(timers)
+  s.log.length = 0
+  store.set = () => {
+    throw new Error('EBUSY')
+  }
+  try {
+    for (const value of ['auto:on', 'warm:2']) {
+      assert.equal((await pressIn(s, value)).value, '')
+      await flush(timers)
+    }
+  } finally {
+    delete store.set
+  }
+  assert.equal(s.log.filter((l) => l === 'toast:Cache Keeper: EBUSY').length, 2, s.log.join(' | '))
+  store.set('settings', { ...OFF })
+})
+
 // ======================= the band, live git, pruning =======================
 
 await check('clear and continue sends the handoff and runs no skill used before the clear again', async () => {

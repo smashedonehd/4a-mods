@@ -1744,8 +1744,16 @@ async function cardAction($, key) {
 const SLOW_KEYS = new Set(['ck-ho-start', 'ck-ho-retry', 'ck-ho-clear', 'ck-ho-open'])
 
 // Runs `work` once the calling hook has returned, `ms` later. Never throws.
-function offHook($, work, ms = 0) {
-  $.clock.after(ms, () => void Promise.resolve().then(work).catch((err) => $.ui.toast('Handoff: ' + errText(err), { timeoutMs: 8000 })))
+function offHook($, work, ms = 0, what = 'Handoff') {
+  $.clock.after(ms, () => void Promise.resolve().then(work).catch((err) => $.ui.toast(`${what}: ` + errText(err), { timeoutMs: 8000 })))
+}
+
+// What a press in Savvy Progress's display asks of this mod, as the command does it; undefined: not for this mod
+function pressWork($, press) {
+  if (press === 'auto:on' || press === 'auto:off') return () => setAutoHandoff($, press === 'auto:on')
+  if (press === 'handoff:') return () => void handoffRequest($, afterFromArgs(''))
+  const [, hours] = /^warm:(off|[\d.]+)$/.exec(press) || []
+  if (hours === 'off' || Number(hours) > 0) return () => setKeepWarm($, hours)
 }
 
 async function cardPress($, key) {
@@ -2513,6 +2521,19 @@ function startKeepWarm($, hours) {
   $.ui.toast(`Keeping this cache warm until ${clock(S.keepWarmUntil)}. A ping reads the cache before it expires.`)
 }
 
+// arg: the hours, 'off', or '' to turn it over
+async function setKeepWarm($, arg) {
+  if (arg === 'off' || (arg === '' && S.keepWarm)) {
+    stopKeepWarm($, 'turned off')
+  } else {
+    const hours = Number(arg) > 0 ? Math.min(24, Number(arg)) : settings.keepWarmHours
+    startKeepWarm($, hours)
+  }
+  await heartbeat($, true)
+  await share($)
+  $.ui.invalidate('ui.render')
+}
+
 function stopKeepWarm($, why) {
   if (!S.keepWarm) return
   S.keepWarm = false
@@ -3097,17 +3118,25 @@ export function register(on, options) {
 
   on('command.run', { command: ['keepwarm', 'ck-keepwarm'] }, async ($, e) => {
     now = await $.clock.now()
-    const arg = String(e.args || '').trim().toLowerCase()
-    if (arg === 'off' || (arg === '' && S.keepWarm)) {
-      stopKeepWarm($, 'turned off')
-    } else {
-      const hours = Number(arg) > 0 ? Math.min(24, Number(arg)) : settings.keepWarmHours
-      startKeepWarm($, hours)
-    }
-    await heartbeat($, true)
-    await share($)
-    $.ui.invalidate('ui.render')
+    await setKeepWarm($, String(e.args || '').trim().toLowerCase())
     return {}
+  })
+
+  // A press in Savvy Progress's display. A command waits for the end of a running turn and prints; this does neither.
+  // An empty value tells that mod that the press was taken
+  on('state.set', { plugin: 'savvy-progress', key: 'press' }, async ($, e, next) => {
+    // Written through an atom with a shape, the value lies one level deeper
+    const work = pressWork($, (e.value && e.value.value) || e.value)
+    if (!work) return next(e)
+    const r = await next({ ...e, value: '' })
+    // Not when the write was refused: then that mod runs the command
+    if (r && r.value && r.value.isSet) {
+      offHook($, async () => {
+        now = await $.clock.now()
+        await work()
+      }, 0, 'Cache Keeper')
+    }
+    return r
   })
 
   on('command.run', { command: ['board', 'ck-board'] }, async ($, e) => {
