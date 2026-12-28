@@ -23,7 +23,7 @@ Claude Code mods by 4AM. Mods are plugins that run inside Claude Code: they can 
 ## Install
 
 ```bash
-claude plugin marketplace add smashedonehd/4a-mods
+claude plugin marketplace add smashedonehd/4a-mods@main
 ```
 
 ```bash
@@ -41,7 +41,9 @@ claude plugin install hook-lane@4a-mods
 
 Chats that are already open load the mods by themselves (Claude Code 2.1.339 or later). If one does not, or on an older version, open a new chat.
 
-**Update:** run `claude plugin marketplace update 4a-mods`, then `claude plugin update <mod>@4a-mods` for each mod you have (`cache-keeper`, `plugin-toggles`, `plan-keeper`, `prompt-translate`, `connector-trim`, `savvy-progress`, `cli-agents`, `next-step`, `hook-lane`), then open a new chat.
+**Update:** run `claude plugin marketplace update 4a-mods`, then `claude plugin update <mod>@4a-mods` for each mod you have (`cache-keeper`, `plugin-toggles`, `plan-keeper`, `prompt-translate`, `connector-trim`, `savvy-progress`, `filetree`, `cli-agents`, `next-step`, `hook-lane`), then open a new chat.
+
+**Added it earlier without `@main`?** Then you get `dev`, where the work happens. To follow `main`, add `"ref": "main"` next to `"repo": "smashedonehd/4a-mods"` in `~/.claude/settings.json` (under `extraKnownMarketplaces`) and in `~/.claude/plugins/known_marketplaces.json`, then run the update. Do not remove the marketplace for this: that uninstalls the mods and deletes their options.
 
 **Remove:** `claude plugin uninstall <mod>@4a-mods`, for example `claude plugin uninstall connector-trim@4a-mods`.
 
