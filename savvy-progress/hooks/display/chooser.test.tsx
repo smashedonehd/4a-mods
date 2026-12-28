@@ -7,7 +7,7 @@ import { planIn } from './look'
 import { SKINS, THUMB } from './skins.mjs'
 import { HARD, PAGE } from './states.mjs'
 import { WORDS } from './words'
-import { band, click, drawable, faceOf, GATE, MIN, nameOf, namesOf, pane, PLAN, sourceOf, start, T0, wait, world } from './world'
+import { band, click, drawable, faceOf, GATE, MIN, nameOf, namesOf, pane, pause, PLAN, sourceOf, start, T0, wait, world } from './world'
 import type { PaneUi, Ui } from './world'
 
 type Tree = { type: string; props?: Record<string, any>; children?: (Tree | string)[] }
@@ -334,20 +334,24 @@ for (const [where, TOGGLES] of ORDERS) test(`the settings button, plugin-toggles
   const press = async () => { await click(above, 'settings'); await w.clock.settle() }
   await press()
   await w.clock.advance(1000)
+  await pause()
   await press()
   expect([w.opened.length, w.toasts]).toEqual([2, []])
   await w.clock.advance(LOOK)
   expect(w.toasts).toEqual([BEHIND])
+  await pause()
   // A pane that was closed is drawn for the first time a moment later
   await press()
   await w.clock.advance(1000)
   const ui = await pane($)
   await w.clock.advance(LOOK)
+  await pause()
   // On screen before the press
   await press()
   await w.clock.advance(LOOK)
   expect([w.opened.length, w.toasts]).toEqual([4, [BEHIND]])
   await ui.unmount()
+  await pause()
   await press()
   await w.clock.advance(LOOK)
   expect(w.toasts).toEqual([BEHIND, BEHIND])

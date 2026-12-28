@@ -7,7 +7,7 @@ import { endDisplay, registerDisplay, startDisplay, turnDisplay } from './regist
 import { SKINS } from './skins.mjs'
 import type { Settings } from './skins.mjs'
 import { HARD, PAGE } from './states.mjs'
-import { BAND, band, CACHE, CARD, click, doubleClick, el, faceOf, GATE, highOf, insideOf, labelOf, lay, MIN, nameOf, namesOf, OPTIONS, pane, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, sourceOf, start, T0, wait, world } from './world'
+import { BAND, band, CACHE, CARD, click, doubleClick, el, faceOf, GATE, highOf, insideOf, labelOf, lay, MIN, nameOf, namesOf, OPTIONS, pane, pause, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, sourceOf, start, T0, wait, world } from './world'
 import type { Ui } from './world'
 
 const SET: Settings = { ...BASE, question: HARD.asking!.ask! }
@@ -297,7 +297,7 @@ test('a click on each thing in the picture does its own', async ($, on) => {
   const w = world(on)
   const ui = await band($)
   await lay(ui)
-  for (const [key, to] of [['context', 'handoff'], ['cache', 'cache'], ['wheel', 'more']] as const) {
+  for (const [key, to] of [['wheel', 'more'], ['context', 'handoff'], ['cache', 'cache']] as const) {
     await click(ui, key)
     expect(await faceOf(ui)).toBe(to)
     await click(ui, key === 'cache' ? 'wheel' : 'back')
@@ -364,6 +364,7 @@ test('what is the mod\'s own happens at once in a running turn, without a comman
   const [isThere, off] = await lit()
   await click(ui, 'cli')
   const [, on1] = await lit()
+  await pause()
   await click(ui, 'cli')
   expect([w.opened, mode(), w.toasts, isThere, off === on1]).toEqual([['savvy-agents'], [true, false], [], true, false])
   await ui.unmount()
@@ -375,6 +376,7 @@ test('compact: there and back by the button or the wheel, other faces whole, and
   await lay(ui)
   const whole = await highOf(ui)
   await click(ui, 'size')
+  await pause()
   const low = await highOf(ui)
   expect([low < whole / 1.9, w.store.compact]).toEqual([true, true])
   await click(ui, 'cache')
@@ -386,7 +388,7 @@ test('compact: there and back by the button or the wheel, other faces whole, and
   // The rest of a double click, on the large wheel by now, does nothing; a later click opens its face
   await click(ui, 'wheel')
   expect(await faceOf(ui)).toBe('main')
-  await wait(420)
+  await pause()
   // From another face straight to the compact form
   await click(ui, 'wheel')
   expect(await faceOf(ui)).toBe('more')
@@ -417,6 +419,137 @@ test('a double click is one: it never undoes itself', { plugins: [GATE] }, async
   await doubleClick(w, ui, 'wheel')
   expect([await faceOf(ui), await highOf(ui)]).toEqual(['main', whole])
   await ui.unmount()
+})
+
+// Every click on every thing: in place of the app and of the other mods stands a host that answers at once, does what a press asks for, and gives
+// a pane that opens a part of the band's width
+type Thing = { name: string; x: number; y: number; w: number; h: number }
+let offer = '250k'
+const nodesOf = (at: any): any[] => (Array.isArray(at) ? at.flatMap(nodesOf) : at && typeof at === 'object' ? [at, ...nodesOf(at.children)] : [])
+const quick = async (skin: string, isWorking: boolean, { plan = PLAN, columns = 94 } = {}) => {
+  const hook = hooksOf(), did: string[] = [], panes = new Set<string>()
+  const held: Record<string, any> = {}
+  let tree: any, at = Date.now() + 60_000
+  const take = (word: string) => {
+    const [what, value] = word.split(':')
+    if (what === 'warm') held.shared = { ...held.shared, warmUntil: value === 'off' ? 0 : T0 + Number(value) * 60 * MIN }
+    if (what === 'auto') held.shared = { ...held.shared, auto: value === 'on' }
+    if (what === 'plan' && !panes.delete('plan')) panes.add('plan')
+  }
+  const $ = {
+    clock: { now: async () => T0, after: (_ms: number, run: () => void) => run() }, session: { usage: async () => usage({ promptCache: { isWarm: true, expiresAt: T0 + 47 * MIN, ttl: '1h' } }) },
+    config: { list: async () => [{ key: 'cache-keeper@4a-mods.handoffOfferAt', value: offer, options: OPTIONS }], set: async ({ value }: { value: string }) => void did.push(`offer ${offer = value}`) },
+    state: {
+      get: async ({ key }: { key: string }) => ({ version: key in held ? 1 : 0, value: held[key] }),
+      set: async ({ key }: { key: string }, value: any) => {
+        held[key] = key === 'press' ? '' : value
+        if (key === 'press' ? value : key === 'cliMode') did.push(`${key} ${value}`)
+        if (key === 'press') take(value)
+        return { isSet: true }
+      },
+    },
+    store: { get: async (key: string) => (key === 'skin' ? skin : undefined), set: async () => {} },
+    ui: { invalidate() {}, resolve: () => ({ Box: 'Box', Button: 'Button', Client: 'Client', Svg: 'Svg' }), toast() {}, open: async ({ id }: { id: string }) => void did.push(`open ${panes.add(id) && id}`) },
+  }
+  const settle = async () => { for (let i = 0; i < 40; i++) await null }
+  const d = {
+    did,
+    draw: async () => {
+      tree = await hook('ui.render', 'AbovePromptList')($, { surface: 'desktop', props: { ...BAND, isWorking, bodyColumns: panes.size ? 70 : columns, rows: [CACHE, plan, AGENTS, PONY] } }, async () => null)
+      return JSON.stringify(tree)
+    },
+    // In cells, as the app places them
+    things: (): Thing[] => nodesOf(tree).filter(b => b.hover && b.props.display !== 'none').map(b => ({ name: b.hover.scope, x: b.props.left, y: b.props.top, w: b.props.width, h: b.props.height })),
+    high: () => nodesOf(tree).find(b => b.props?.key === 'glass').props.props.px / 20.2,
+    // `ms` after the last one that was meant; without it one that is meant, long after
+    click: async (name: string, ms = 0, clickedAt = (at += ms ? 0 : 60_000) + ms) => { await hook('ui.message')($, { element: name, data: { clickedAt } }, async () => null); await settle() },
+    named: (key: string) => d.things().find(t => new RegExp(`^z-\\w+-${key}(-\\w+)?$`).test(t.name))!.name,
+    show: async () => { await nodesOf(tree).find(b => b.type === 'Button').onPress(); await settle(); return d.draw() },
+    // Back to where a try begins: `open` is what is pressed on the main face, whole
+    reach: async (open: string) => {
+      Object.assign(held, { agents: [AGENT], cliMode: false, shared: { waiting: 0, warmUntil: isWorking ? 0 : T0 + 4 * 60 * MIN, auto: !isWorking } })
+      panes.clear()
+      await d.draw()
+      if (!d.things().length) await d.show()
+      if (!d.things()[0]!.name.startsWith('z-main')) { await d.click(d.named('back')); await d.draw() }
+      if (d.high() < 7) { await d.click(d.named('size')); await d.draw() }
+      if (open) await d.click(d.named(open))
+      did.length = 0
+      return d.draw()
+    },
+  }
+  await startDisplay($ as never)
+  await hook('tool.call', WRAP_UP)($, { ask: isWorking ? '' : SET.question }, async () => null)
+  return d
+}
+for (const skin of ['ferris', 'metro', 'neon', 'numbers']) test(`${skin}: the rest of a double click does nothing, whatever stands under the pointer by then, on every thing of every face`, { timeoutMs: 60_000 }, async () => {
+  const bad: string[] = []
+  let tried = 0
+  for (const isWorking of [true, false]) {
+    const d = await quick(skin, isWorking)
+    for (const open of ['', 'size', 'offerAt', 'cache', 'wheel', ...(isWorking ? [] : ['ask'])]) {
+      await d.reach(open)
+      for (const { name } of d.things()) {
+        await d.reach(open)
+        const a = d.things().find(t => t.name === name)!, high = d.high()
+        await d.click(name)
+        const count = d.did.length
+        await d.click(name, 100)
+        const drawn = await d.draw()
+        if (d.did.length !== count) bad.push(`${name} twice, before the drawing`)
+        if (!d.things().length) continue // closed
+        // The band stands on the prompt, or hangs from what is above it: nobody tells. Rows that come under the picture move it as well, by a height of their own
+        const ys = [0.1, 0.5, 0.9].flatMap(k => [a.y + a.h * k, a.y + a.h * k + d.high() - high])
+        const under = d.things().filter(b => [0.1, 0.5, 0.9].some(k => a.x + a.w * k > b.x && a.x + a.w * k < b.x + b.w) && (name.includes('-rows') || ys.some(y => y > b.y && y < b.y + b.h)))
+        for (const b of under) {
+          tried++
+          await d.click(b.name, 499)
+          if (d.did.length !== count || (await d.draw()) !== drawn) { bad.push(`${name}, then ${b.name}`); break }
+        }
+        if (name.includes('-rows')) await d.click(d.named('rows'))
+      }
+    }
+  }
+  expect([bad, tried > 100]).toEqual([[], true])
+})
+
+test('half a second later a click on the same thing counts, and on another thing one counts at any time', async () => {
+  const d = await quick('ferris', true)
+  for (const [open, key] of [['', 'cli'], ['', 'offerAt'], ['', 'wheel'], ['', 'size'], ['wheel', 'rows'], ['', 'plan']] as const) {
+    const was = await d.reach(open)
+    await d.click(d.named(key))
+    const once = await d.draw()
+    await d.click(d.named(key), 500)
+    expect([key, once === was, (await d.draw()) === was]).toEqual([key, false, true])
+  }
+  // Not on a picture whose successor is still being drawn, however long that takes
+  for (const key of ['offerAt', 'wheel', 'size']) {
+    await d.reach('')
+    await d.click(d.named(key))
+    const once = await d.draw()
+    await d.reach('')
+    await d.click(d.named(key))
+    await d.click(d.named(key), 700)
+    expect([key, (await d.draw()) === once]).toEqual([key, true])
+  }
+  // Two things in the same millisecond, as a busy app may tell them
+  await d.reach('')
+  for (const key of ['cli', 'handoff']) await d.click(d.named(key), 0, 1e13)
+  expect(d.did).toEqual(['cliMode true', 'press handoff:'])
+})
+
+test('a double click on "Show the display" presses nothing in the picture that comes under the pointer', async () => {
+  const d = await quick('ferris', true)
+  const out: unknown[] = []
+  for (const ms of [300, 600]) {
+    await d.reach('')
+    await d.click(d.named('close'))
+    await d.draw()
+    await d.show()
+    await d.click(d.named('keep:4'), 0, Date.now() + ms)
+    out.push([...d.did])
+  }
+  expect(out).toEqual([[], ['press warm:4']])
 })
 
 test('a second drawing during the first read waits for it too', async ($, on) => {
@@ -457,7 +590,7 @@ test('each thing in the picture has one light and one place under the pointer, o
   const ui = await band($)
   await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', ask: SET.question } as never)
   await ui.redraw()
-  for (const px of [744, 600, 440]) for (const [open, face] of [['', 'main'], ['context', 'handoff'], ['cache', 'cache'], ['wheel', 'more'], ['ask', 'ask']] as const) {
+  for (const px of [744, 600, 440]) for (const [open, face] of [['', 'main'], ['wheel', 'more'], ['context', 'handoff'], ['cache', 'cache'], ['ask', 'ask']] as const) {
     await ui.redraw({ ...BAND, bodyColumns: px / 8, rows: ROWS } as never)
     await ui.resize({ in: 'ruler', columns: 337, rows: 9 })
     await ui.resize({ in: 'glass', columns: Math.floor((px * 9) / (2700 / 337)), rows: 82 })
@@ -483,7 +616,8 @@ test('each thing in the picture has one light and one place under the pointer, o
       ...at.slice(i + 1).filter(b => a.x < b.x + b.w - 1 && b.x < a.x + a.w - 1 && a.y < b.y + b.h - 1 && b.y < a.y + a.h - 1).map(b => [px, names[i], 'over', b]),
     ])
     expect(bad).toEqual([])
-    if (open) await click(ui, 'wheel')
+    if (open) await click(ui, open === 'wheel' ? 'back' : 'wheel')
+    if (open === 'ask') await pause()
   }
   await ui.unmount()
 })
@@ -526,8 +660,7 @@ test('while a turn runs a command says so and is not queued twice; the threshold
   const ui = await band($, { isWorking: true })
   await lay(ui)
   await click(ui, 'cliAgents')
-  // Within one millisecond the second would count as the first told twice
-  await wait(5)
+  await pause()
   await click(ui, 'cliAgents')
   await click(ui, 'offerAt')
   await click(ui, 'offer:300k')
@@ -581,6 +714,7 @@ for (const [when, isWorking] of [['in a running turn', true], ['in a chat at res
     await lay(ui)
     const presses = async () => {
       w.ran.length = w.toasts.length = 0
+      await pause()
       await click(ui, 'plan')
       await w.clock.settle()
       return [w.ran, w.toasts, pressesOf(w).at(-1)]
@@ -613,7 +747,7 @@ test('a press is written in the words its mod knows, and a second click while th
   const held = new Promise<void>(done => { go = done })
   w.onRead = e => (e.key === 'press' ? held : undefined)
   const first = click(ui, 'plan')
-  await wait(50)
+  await pause()
   const second = click(ui, 'plan')
   await wait(50)
   go()

@@ -113,6 +113,8 @@ export type PaneUi = Awaited<ReturnType<typeof pane>>
 // Real time: the clicks carry it, the mock clock does not move it
 declare const setTimeout: (run: () => void, ms: number) => unknown
 export const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms))
+// Before a second click in the same place that is meant: sooner it would be the rest of a double one
+export const pause = () => wait(510)
 
 type Raw = { type: string; key?: string; props: Record<string, unknown>; hover?: { scope?: string; display?: string; top?: number }; children?: Raw[] }
 const keyOf = (n: { key?: unknown; props: Record<string, unknown> }) => String(n.key ?? n.props.key)

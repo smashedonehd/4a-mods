@@ -41,6 +41,8 @@ const ZOOM = 9
 const LARGE = `${ZOOM * 100}%`
 // ms for which the whole picture lies over a new frame: that one takes some 70 to load, and what moves would be missing meanwhile
 const COVER = 400
+// ms between two clicks in one place from which on the second one is meant, as Windows has it
+const DOUBLE = 500
 
 // The commands behind the presses, for a mod that does not take them, whose they are, and what a toast calls each
 const COMMANDS: Record<string, (value: string) => [name: string, args: string, owner: string, label: string]> = {
@@ -100,7 +102,10 @@ let lastRead: Read | undefined
 let isClicked = false
 const failed = new Set<string>() // the displays that threw, each told once
 let lastClick = '' // what was clicked, and when
-let grownAt = 0 // the click that made the small wheel large
+// The press that counted last: when, where its thing stood, in a picture how high and wide and with what under it. Without a place: the button
+// that brings the display back
+type Press = { x: number; y: number; w: number; h: number; at: number; high: number; width: number; hasRows: boolean }
+let pressed: Partial<Press> = {}
 // The width of the picture in px: 8 to a cell until the ruler and the glass have told, then corrected twice at most for each width of the band
 let width = 0
 let bodyColumns = 0
@@ -109,6 +114,11 @@ let cell = 0
 let row = 0
 let columns = 0
 let rows = 0
+
+// The rest of a double click: it would undo the first, or press what that brought under the pointer. It is told by its place. A picture of another
+// height, or with other rows under it, has moved nobody knows how far, so left and right alone count; in one of another width nothing does
+const isRest = (now: Press, was: any = pressed) => Math.abs(now.at - was.at) < DOUBLE && (now.width !== was.width ||
+  now.x < was.x + was.w && was.x < now.x + now.w && (now.high !== was.high || now.hasRows !== was.hasRows || now.y < was.y + was.h && was.y < now.y + now.h))
 
 async function ring($: any) {
   await $.state.set(BELL_REF, Math.random()).catch(() => $.ui.invalidate('ui.render'))
@@ -247,7 +257,7 @@ async function act($: any, key: string, isPicture: boolean) {
   // With the offer off no turn's end starts a handoff, and auto on changes nothing: its face says so and has the choice
   if (COMMANDS[what] && !(key === 'auto:on' && offer === 'off')) return run($, what, value)
   if (what === 'offer') await setOffer($, value)
-  // The second click of a double one, on a picture that is about to go: it would undo the first
+  // On a picture that is about to go, whose successor takes its time: a second click there would undo the first
   else if (isPicture && (last?.skin !== skin || last?.face !== face || last?.low !== isLow())) return
   else if (what === 'size' || (what === 'wheel' && isLow())) {
     isCompact = !isLow()
@@ -333,16 +343,16 @@ export function registerDisplay(on: On) {
       row = high
     } else {
       // A thing in the picture. One of a face that is gone by now does nothing
-      const key = last?.zones.find(z => spot(z.key) === e.element)?.key
-      if (!key) return next(e)
+      const zone = last?.zones.find(z => spot(z.key) === e.element)
+      if (!zone) return next(e)
       const { clickedAt } = e.data as { clickedAt: number }
       // The same click told twice
       if (`${e.element} ${clickedAt}` === lastClick) return {}
       lastClick = `${e.element} ${clickedAt}`
-      // The large wheel comes to stand under the pointer: the rest of a double click must not open its face
-      if (key === 'wheel' && clickedAt - grownAt < 400) return {}
-      if (key === 'wheel' && isLow()) grownAt = clickedAt
-      await act($, key, true)
+      const press = { ...zone, at: clickedAt, high: last!.high, width, hasRows }
+      if (isRest(press)) return {}
+      pressed = press
+      await act($, zone.key, true)
       return {}
     }
     const real = Math.round(columns * cell)
@@ -411,7 +421,7 @@ export function registerDisplay(on: On) {
       return (
         <Box flexDirection="column" rowGap="xs">
           {await without()}
-          <Box><Button key="open" plain dimColor onPress={() => act($, 'open', false)}>{words().show}</Button></Box>
+          <Box><Button key="open" plain dimColor onPress={() => { pressed = { at: Date.now() }; return act($, 'open', false) }}>{words().show}</Button></Box>
         </Box>
       )
     }
