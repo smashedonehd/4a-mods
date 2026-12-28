@@ -6748,6 +6748,62 @@ await check('a press before the settings are read goes on untouched, and the sav
   store.set('settings', { ...OFF })
 })
 
+await check('one setting stored is one setting changed: what another chat stored since stays', async () => {
+  store.set('settings', { ...OFF })
+  const s = await boot('/w/st3', 'st000003-0')
+  for (const [args, change] of [
+    ['ttl 5', { ttlMin: 5 }],
+    ['guard on', { guard: true }],
+    ['alerts on', { alerts: true }],
+    ['big 200k', { bigTokens: 200000 }],
+    ['handoff auto on', { autoHandoff: true }],
+    ['autoclear on', { autoClear: true }],
+    ['big much', {}],
+    ['colour red', {}],
+  ]) {
+    store.set('settings', { ...THEIRS })
+    await s.run('cache', args)
+    assert.deepEqual(store.get('settings'), { ...THEIRS, ...change }, args)
+  }
+  store.set('settings', { ...THEIRS })
+  await pressIn(s, 'auto:on')
+  await settle()
+  assert.deepEqual(store.get('settings'), { ...THEIRS, autoHandoff: true }, 'the press')
+  // Two at once: the second does not store the first as it was before
+  store.set('settings', { ...THEIRS })
+  await Promise.all([s.run('cache', 'guard on'), s.run('cache', 'autoclear on'), s.run('cache', 'alerts on')])
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true, autoClear: true, alerts: true })
+  // Nothing stored yet: the mod's own go along, with the mark that both auto settings are the person's
+  store.delete('settings')
+  await (await boot('/w/st4', 'st000004-0')).run('cache', 'autoclear off')
+  const { autoClear, autoHandoff, autoV } = store.get('settings')
+  assert.deepEqual([autoClear, autoHandoff, autoV], [false, true, 1])
+  store.set('settings', { ...OFF })
+})
+
+await check('a chat that could not read the settings at its start stores no defaults over them, neither then nor once they can be read', async () => {
+  store.set('settings', { ...THEIRS })
+  const s = await boot('/w/st2', 'st000002-0', { noSettings: true })
+  assert.deepEqual(await pressIn(s, 'auto:on'), { value: 'auto:on', isSame: true })
+  await settle()
+  assert.deepEqual(store.get('settings'), THEIRS, 'the press')
+  const tag = async () => {
+    await s.step()
+    await s.render()
+    await s.buttons.get('tag-autoclear').onPress()
+  }
+  await assert.rejects(s.run('cache', 'guard on'), /EBUSY/)
+  assert.deepEqual(store.get('settings'), THEIRS, 'the command')
+  await assert.rejects(tag(), /EBUSY/)
+  assert.deepEqual(store.get('settings'), THEIRS, "the band's tag")
+  s.opts.noSettings = false
+  await s.run('cache', 'guard on')
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true })
+  await tag()
+  assert.deepEqual(store.get('settings'), { ...THEIRS, guard: true, autoClear: true })
+  store.set('settings', { ...OFF })
+})
+
 // ======================= the band, live git, pruning =======================
 
 await check('clear and continue sends the handoff and runs no skill used before the clear again', async () => {

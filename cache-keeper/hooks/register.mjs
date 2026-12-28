@@ -1566,12 +1566,23 @@ async function startAutoHandoff($) {
   return runPipeline($, 'auto')
 }
 
+// Stores one setting over what stands there now. This chat's copy of the others may be old, as another chat changes
+// them too, or the mod's own, when its start could not read them. In turn: two at once would each miss the other's
+let storing = Promise.resolve()
+function storeSetting($, key) {
+  const store = async () => {
+    const saved = await $.store.get('settings')
+    await $.store.set('settings', { ...(saved && typeof saved === 'object' ? saved : settings), [key]: settings[key] })
+  }
+  return (storing = storing.then(store, store))
+}
+
 // Auto clear or the auto handoff turned on or off: a countdown that no longer
 // counts down for the ready card's handoff stops, and what it held goes on
 async function setAutoSetting($, key, on) {
   settings[key] = !!on
   if (!countsDown(P.after)) cancelAutoClear()
-  await $.store.set('settings', settings)
+  await storeSetting($, key)
   await share($)
   await releaseIfFree($)
   $.ui.invalidate('ui.render')
@@ -3094,11 +3105,16 @@ export function register(on, options) {
     const [key, value, pick] = String(e.args || '').trim().toLowerCase().split(/\s+/)
     if (key === 'ttl') {
       settings.ttlMin = value === '5' ? 5 : value === '60' ? 60 : 0
+      await storeSetting($, 'ttlMin')
     } else if (key === 'guard' || key === 'alerts') {
       settings[key] = value !== 'off'
+      await storeSetting($, key)
     } else if (key === 'big') {
       const n = parseTokens(value)
-      if (n) settings.bigTokens = n
+      if (n) {
+        settings.bigTokens = n
+        await storeSetting($, 'bigTokens')
+      }
     } else if (key === 'handoff' && value === 'auto') {
       if (pick !== 'on' && pick !== 'off') return { text: 'Pick one of: on, off.' }
       await setAutoHandoff($, pick === 'on')
@@ -3111,10 +3127,7 @@ export function register(on, options) {
       await setAutoClear($, value === 'on')
       return { text: statusText() }
     }
-    if (key) {
-      await $.store.set('settings', settings)
-      $.ui.invalidate('ui.render')
-    }
+    if (key) $.ui.invalidate('ui.render')
     return { text: statusText() }
   })
 
