@@ -6384,6 +6384,36 @@ await check('a reload on the 5-minute cache pings in time for it', async () => {
   assert.equal(s2.prompts.length, 1)
 })
 
+await check('keep warm set or stopped while a reload starts holds over the one before, and one of the chat before a /clear stays off', async () => {
+  // 4 h run already; `meanwhile` comes while the next start looks for a saved handoff
+  const restart = async (id, meanwhile, ticks) => {
+    const s = await boot('/w/kw5', id, {})
+    await s.step()
+    await s.run('keepwarm', '4')
+    T += 10 * 60e3
+    return boot('/w/kw5', id, { ticks, fork: async () => PING, onList: (fire) => {
+      const once = meanwhile
+      meanwhile = null
+      return once?.(fire)
+    } })
+  }
+  const typed = (args) => (fire) => fire('command.run', { command: 'keepwarm', args }, (h) => h.filter && [].concat(h.filter.command).includes('keepwarm'))
+  const warm = (id) => (({ keepWarm, keepWarmUntil, keepWarmHours }) => [keepWarm, keepWarmUntil, keepWarmHours])(store.get(`hb:${id}`))
+  await restart('kw000009-0', typed('off'))
+  assert.equal(warm('kw000009-0')[0], false, 'stopped')
+  const ticks = []
+  const s = await restart('kw000010-0', typed('1'), ticks)
+  const hour = [true, T + HOUR, 1]
+  assert.deepEqual(warm('kw000010-0'), hour, 'set')
+  T += 45 * 60e3
+  await ticks[0]()
+  assert.equal(s.prompts.length, 1, 'its ping is timed by the last request before the reload')
+  await boot('/w/kw5', 'kw000010-0', {})
+  assert.deepEqual(warm('kw000010-0'), hour, 'the next start brings it back')
+  await restart('kw000011-0', (fire) => fire('classic.SessionStart', { source: 'clear', session_id: 'kw000012-0' }))
+  assert.equal(warm('kw000012-0')[0], false, 'cleared')
+})
+
 // ======================= the figures for other mods =======================
 
 // What $.state holds for them, and its version: up by one with each write

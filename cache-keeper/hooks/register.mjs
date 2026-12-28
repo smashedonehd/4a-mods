@@ -79,6 +79,7 @@ let fleet = [] // heartbeats of every session, this one included
 const alerted = new Map() // sessionId -> state or warning key already announced
 let paneOpen = false
 let isUp = false // this session's start has read the settings and the keep warm before a reload
+let warmSet = false // keep warm was set or stopped here: a start that read the old one just before keeps this. Each start has a module of its own
 let justCompacted = false
 
 // The handoff. Cache Keeper writes it itself, in six steps shown on a card
@@ -2478,8 +2479,8 @@ async function heartbeat($, force) {
 // from this chat's last heartbeat, with what its next ping is timed by. Not over a
 // cache gone cold meanwhile (a restart after a crash): the ping would rewrite it all
 function restoreKeepWarm(was) {
-  if (!was || !was.keepWarm || !(was.keepWarmUntil > now) || cacheState({ ...was, keepWarm: false }).kind === 'cold') return
-  for (const k of ['keepWarm', 'keepWarmUntil', 'keepWarmHours', 'pings', 'pingUsd', 'lastActivity']) S[k] = was[k] || S[k]
+  if (!was || was.id !== S.id || !was.keepWarm || !(was.keepWarmUntil > now) || cacheState({ ...was, keepWarm: false }).kind === 'cold') return
+  for (const k of [...(warmSet ? [] : ['keepWarm', 'keepWarmUntil', 'keepWarmHours']), 'pings', 'pingUsd', 'lastActivity']) S[k] = was[k] || S[k]
   S.keepWarmHours ||= settings.keepWarmHours // a record of 1.19.2 has none
   if (was.ttlMin && was.ttlMin !== ttlMin()) Object.assign(S, { ttlMin: was.ttlMin, ttlSource: 'measured' })
 }
@@ -2530,6 +2531,7 @@ async function applyRemoteCommands($) {
 }
 
 function startKeepWarm($, hours) {
+  warmSet = true
   S.keepWarm = true
   S.keepWarmHours = hours
   S.keepWarmUntil = now + hours * 60 * MIN
@@ -2550,6 +2552,7 @@ async function setKeepWarm($, arg) {
 }
 
 function stopKeepWarm($, why) {
+  warmSet = true
   if (!S.keepWarm) return
   S.keepWarm = false
   $.ui.toast(`Keep warm off (${why}). ${S.pings} ping(s), ${money(S.pingUsd)}.`, { timeoutMs: 8000 })
