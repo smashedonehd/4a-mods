@@ -30,7 +30,11 @@ export const projectOf = async (file: string, exists: (path: string) => Promise<
   return undefined
 }
 
-/** The command for one folder. Its name comes from the repository: nothing in it is read as a command or as an option. */
+/**
+ * The command for one folder. Its name comes from the repository: in a word that is plain or in quotes, nothing in it is
+ * read as a command or as an option.
+ * shortcut: `$(…)` within double quotes and `^"` in cmd are not told apart, read the shell's grammar if people need them
+ */
 export const commandFor = (command: string, name: string, isWindows: boolean): string => {
   const dir = name.startsWith('-') ? `./${name}` : name
   const single = dir.replace(/'/g, () => `'\\''`)
