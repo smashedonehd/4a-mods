@@ -6496,7 +6496,7 @@ const BESIDE_AN_AGENT = [
 ]
 for (const [mode, record, looks, reason = 'permission for Bash'] of [
   ['a permission in auto mode', IN_AUTO, { 2: 0, 12: 0, 22: 0, 30: 0 }],
-  ['a permission in the default mode', IN_DEFAULT, { 2: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
+  ['a permission in the default mode', IN_DEFAULT, { 2: 0, 8: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
   ['a question beside an agent at work', BESIDE_AN_AGENT, { 2: 0, 10: 1, 40: 1, 46.5: 1, 48: 0, 50: 0, 55: 0 }, 'a question'],
   // As IN_AUTO: there the check of the agent's command says `ask`, and nobody is asked
   ['the same in auto mode', BESIDE_AN_AGENT.map((e) => (e.what === 'tool.check' && e.agentId ? { ...e, decision: 'ask' } : e)), { 2: 0, 10: 1, 46.5: 1, 48: 0, 55: 0 }, 'a question'],
@@ -6826,7 +6826,8 @@ await check('a press before the settings are read goes on untouched, and the sav
 
 await check('one setting stored is one setting changed: what another chat stored since stays', async () => {
   store.set('settings', { ...OFF })
-  const s = await boot('/w/st3', 'st000003-0', { pace: 100 })
+  let draws = 0
+  const s = await boot('/w/st3', 'st000003-0', { pace: 100, onDraw: () => draws++ })
   for (const [args, change] of [
     ['ttl 5', { ttlMin: 5 }],
     ['guard on', { guard: true }],
@@ -6838,8 +6839,10 @@ await check('one setting stored is one setting changed: what another chat stored
     ['colour red', {}],
   ]) {
     store.set('settings', { ...THEIRS })
+    draws = 0
     await s.run('cache', args)
     assert.deepEqual(store.get('settings'), { ...THEIRS, ...change }, args)
+    assert.ok(draws, args)
   }
   store.set('settings', { ...THEIRS })
   await pressIn(s, 'auto:on')
