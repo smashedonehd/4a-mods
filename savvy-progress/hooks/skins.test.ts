@@ -28,8 +28,8 @@ async function costumes($: Engine): Promise<string[]> {
 test('desktop pane: an agent named for its role wears that role', async ($, on) => {
   session(on)
   const worn: [string, string][] = [
-    ['lisa-reviewer', 'judge'], ['lisa-stark', 'accountant'], ['irene-factcheck', 'factcheck'], ['irene-writer', 'writer'],
-    ['john-watson', 'analyst'], ['greg', 'photographer'], ['caveman:cavecrew-builder', 'caveman'], ['Plan', 'architect'],
+    ['code-reviewer', 'judge'], ['invoice-clerk', 'accountant'], ['blog-factcheck', 'factcheck'], ['blog-writer', 'writer'],
+    ['marketing', 'analyst'], ['photo-publisher', 'photographer'], ['caveman:cavecrew-builder', 'caveman'], ['Plan', 'architect'],
     ['web-fetch', 'courier'], ['Explore', 'explore'], ['savvy-careful', 'careful'],
     // Names that only look like a role keep the model's costume
     ['artifact-builder', 'medium'], ['writing-plans', 'medium'],
@@ -39,9 +39,19 @@ test('desktop pane: an agent named for its role wears that role', async ($, on) 
   expect(await costumes($)).toEqual(worn.map(([, c]) => c).reverse())
 })
 
+test('desktop pane: an agent named in the personas file wears the look given there', async ($, on) => {
+  session(on)
+  on('env.get', (_$, e) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? 'C:\\cfg\\' : undefined }) as never)
+  on('fs.read', (_$, e) => (e.path.replace(/\\/g, '/') === 'C:/cfg/mods-data/savvy-progress-personas.json' ? { value: '{"Ada":{"look":"analyst","name":"Ada Byte"}}' } : { deny: 'no such file' }) as never)
+  await spawn($, 'p1', 'ada')
+  await spawn($, 'p2', 'team:ada')
+  await spawn($, 'p3', 'adam')
+  expect(await costumes($)).toEqual(['medium', 'analyst', 'analyst'])
+})
+
 test('desktop pane: the judge holds its gavel, not the bare crab', async ($, on) => {
   session(on)
-  await spawn($, 'j1', 'lisa-reviewer')
+  await spawn($, 'j1', 'code-reviewer')
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'Pane', requestId: 'savvy-agents', props: pane })
   const svg = (await ui.findAll({ type: 'Svg' })).map(el => String(el.props.source)).join('')
   await ui.unmount()
