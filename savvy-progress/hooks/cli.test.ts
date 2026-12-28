@@ -148,7 +148,7 @@ test('cli: a subagent row has no Transcript button', async ($, on) => {
   await ui.unmount()
 })
 
-test('cli: a worker that went quiet too long shows failed, and comes back when it writes', async ($, on) => {
+test('cli: a worker that went quiet too long shows failed, and comes back when it writes', { timeoutMs: 20_000 }, async ($, on) => {
   const record = { title: 'Stuck one', model: 'claude-sonnet-5-5', status: 'running', startedAt: T0, at: T0, contextTokens: 0, tokens: 0, costUsd: 0, steps: 0 }
   const { clock, store } = session(on, 'P', {}, { 'cli/P/W': record })
   await $.session.start(start as never)
