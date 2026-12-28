@@ -2,13 +2,18 @@ import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-// The main agent's avatar at the top of the pane: a persona read from the
-// folder the chat runs in, in a pose that follows what the main loop does.
+// The main agent's avatar at the top of the pane: a persona for the folder the chat
+// runs in, from the person's own file, in a pose that follows what the main loop does.
 
 const PLUGIN = 'savvy-progress'
 const pane = { title: '', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
 
-function session(on: On, root: string | (() => string)) {
+const FILE = 'C:/Users/x/.claude/mods-data/savvy-progress-personas.json'
+const OWN = { 'ads-desk': { look: 'analyst', name: 'Ada Byte' }, 'Paper Work': { look: 'accountant', name: 'Max Ledger' } }
+
+function session(on: On, root: string | (() => string), file: string | null = JSON.stringify(OWN)) {
+  on('env.get', (_$, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Users\\x' : undefined }) as never)
+  on('fs.read', (_$, e) => (e.path.replace(/\\/g, '/') === FILE && file !== null ? { value: file } : { deny: 'no such file' }) as never)
   on('clock.now', () => ({ value: Date.parse('2026-11-11T10:00:00Z') }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.root', () => ({ value: typeof root === 'string' ? root : root() }) as never)
@@ -28,12 +33,12 @@ const modelStep = async ($: Engine, agentId?: string) => {
 }
 
 // The avatar row: its persona and pose classes and what it says
-async function boss($: Engine): Promise<{ persona: string; pose: string; alt: string }> {
+async function boss($: Engine): Promise<{ persona: string; pose: string; alt: string; title: string }> {
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'Pane', requestId: 'savvy-agents', props: pane })
   const row = (await ui.findAll({ type: 'Svg' })).find(el => /class="av /.test(String(el.props.source)))
   await ui.unmount()
   const m = /class="av p-([a-z]+) a-([a-z]+)"/.exec(String(row?.props.source))
-  return { pose: m?.[1] ?? '', persona: m?.[2] ?? '', alt: String(row?.props.alt ?? '') }
+  return { pose: m?.[1] ?? '', persona: m?.[2] ?? '', alt: String(row?.props.alt ?? ''), title: /font-weight="600">([^<]*)</.exec(String(row?.props.source))?.[1] ?? '' }
 }
 
 const startTurn = ($: Engine, agentId?: string) => ($.turn.start as (e: unknown) => Promise<unknown>)({ turnId: 'turn', ...(agentId ? { agentId } : {}) })
@@ -42,14 +47,14 @@ const callTool = ($: Engine, tool: string, agentId?: string) => $.tool.call({ to
 
 test('the avatar wears the persona of the folder the chat runs in', async ($, on) => {
   const cases: [string, string, string][] = [
-    ['D:\\ClaudeWork\\john-watson', 'watson', 'John Watson'],
-    ['D:\\ClaudeWork\\Lisa Stark\\agent', 'lisa', 'Lisa Stark'],
-    ['D:\\ClaudeWork\\Stark', 'lisa', 'Lisa Stark'],
-    ['D:/ClaudeWork/greg-publisher/.claude/worktrees/x', 'greg', 'Greg'],
-    ['D:\\ClaudeWork\\irene-adler', 'irene', 'Irene Adler'],
-    ['D:\\ClaudeWork\\claude-code-mods', 'claude', 'Claude'],
+    ['C:\\Users\\x\\ads-desk', 'analyst', 'Ada Byte'],
+    ['C:/Users/x/Ads-Desk/.claude/worktrees/y', 'analyst', 'Ada Byte'],
+    ['C:\\Users\\x\\Paper Work\\agent', 'accountant', 'Max Ledger'],
+    ['C:\\Users\\x\\shop', 'claude', 'Claude'],
+    // Of two named folders the inner one counts
+    ['C:\\ads-desk\\Paper Work', 'accountant', 'Max Ledger'],
     // A folder that only contains a persona's name is not its project
-    ['D:\\ClaudeWork\\lisa-starkish', 'claude', 'Claude'],
+    ['C:\\Users\\x\\ads-desktop', 'claude', 'Claude'],
   ]
   let root = ''
   session(on, () => root)
@@ -58,11 +63,53 @@ test('the avatar wears the persona of the folder the chat runs in', async ($, on
     const b = await boss($)
     expect([path, b.persona]).toEqual([path, persona])
     expect(b.alt.startsWith(`${name}: `)).toBe(true)
+    expect(b.title).toBe(name)
   }
 })
 
+test('with no personas file every chat is Claude', async ($, on) => {
+  session(on, 'C:\\Users\\x\\ads-desk', null)
+  expect((await boss($)).alt).toBe('Claude: waiting for you')
+})
+
+test('a personas file that is no JSON is passed over', async ($, on) => {
+  session(on, 'C:\\Users\\x\\ads-desk', '{ "ads-desk": ')
+  expect((await boss($)).alt).toBe('Claude: waiting for you')
+})
+
+test('a personas file saved with a byte order mark is read', async ($, on) => {
+  session(on, 'C:\\Users\\x\\ads-desk', `\uFEFF${JSON.stringify(OWN)}`)
+  expect((await boss($)).alt).toBe('Ada Byte: waiting for you')
+})
+
+test('an entry without a known look or a name is passed over, the others hold', async ($, on) => {
+  let root = ''
+  session(on, () => root, JSON.stringify({ a: { look: 'pirate', name: 'A' }, b: { look: 'constructor', name: 'B' }, c: { look: 'writer' }, d: null, e: { look: 'writer', name: 'Eve <b>' } }))
+  for (const f of ['a', 'b', 'c', 'd', 'constructor']) {
+    root = `C:/work/${f}`
+    expect([f, (await boss($)).alt]).toEqual([f, 'Claude: waiting for you'])
+  }
+  root = 'C:/work/e'
+  expect(await boss($)).toEqual({ persona: 'writer', pose: 'wait', alt: 'Eve <b>: waiting for you', title: 'Eve &lt;b&gt;' })
+})
+
+test('a name that is blank, holds a control character or is too long does not break the drawing', async ($, on) => {
+  let root = ''
+  session(on, () => root, JSON.stringify({ a: { look: 'writer', name: ' \n ' }, b: { look: 'writer', name: ' Eve\bAda ' }, c: { look: 'writer', name: 'Ada '.repeat(25) }, d: { look: 'writer', name: 7 } }))
+  for (const [f, title] of [['a', 'Claude'], ['b', 'Eve Ada'], ['d', 'Claude']] as const) {
+    root = `C:/work/${f}`
+    expect([f, (await boss($)).title]).toEqual([f, title])
+  }
+  root = 'C:/work/c'
+  const { title } = await boss($)
+  expect(title.startsWith('Ada Ada')).toBe(true)
+  expect(title.endsWith('…')).toBe(true)
+  // 60 columns leave room for about 40 letters beside the avatar
+  expect(title.length).toBeLessThan(60)
+})
+
 test('the main loop sets the pose: a turn thinks, an edit works, the end waits', async ($, on) => {
-  session(on, 'D:\\ClaudeWork\\john-watson')
+  session(on, 'C:\\Users\\x\\ads-desk')
   // Nothing happened yet: waiting for the person
   expect((await boss($)).pose).toBe('wait')
   await startTurn($)
@@ -85,11 +132,11 @@ test('the main loop sets the pose: a turn thinks, an edit works, the end waits',
   await endTurn($)
   const b = await boss($)
   expect(b.pose).toBe('wait')
-  expect(b.alt).toBe('John Watson: waiting for you')
+  expect(b.alt).toBe('Ada Byte: waiting for you')
 })
 
 test('a subagent moves nothing; while one runs the main agent hands out tasks', async ($, on) => {
-  session(on, 'D:\\ClaudeWork')
+  session(on, 'C:\\Users\\x')
   await startTurn($)
   // A subagent's own turn, tools and end leave the main pose alone
   await startTurn($, 'a1')
@@ -111,7 +158,7 @@ test('a subagent moves nothing; while one runs the main agent hands out tasks', 
 })
 
 test('the dotted grid is as tall as the avatar row plus the rest', async ($, on) => {
-  session(on, 'D:\\ClaudeWork')
+  session(on, 'C:\\Users\\x')
   const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'Pane', requestId: 'savvy-agents', props: pane })
   const svgs = await ui.findAll({ type: 'Svg' })
   await ui.unmount()
@@ -132,7 +179,7 @@ test('every subagent is asked to report its steps, once', async ($, on) => {
   })
   const spawn = (id: string, subagentType: string, prompt: string) =>
     $.agent.spawn({ tool_use_id: id, prompt, description: `Task ${id}`, subagentType, provider: 'engine', parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
-  await spawn('s1', 'ukazovatko-team:wp-designer', 'Build the page.')
+  await spawn('s1', 'some-team:web-designer', 'Build the page.')
   await spawn('s2', 'savvy-careful', 'Fix the bug.')
   await spawn('s3', 'general-purpose', 'Review it. Call mcp__savvy-progress__step after each step.')
   await $.agent.spawn({ tool_use_id: 's4', prompt: 'Go on.', description: 'Task s4', subagentType: 'general-purpose', provider: 'engine', parentModel: 'claude-opus-5-5', background: false, fork: false, resume: { agentId: 's1' } } as never)

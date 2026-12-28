@@ -124,6 +124,7 @@ test('Clear and continue runs /clear and sends the handoff as the first prompt',
   await clock.advance(0)
   await ui.press({ key: 'ck-ho-clear' } as never)
   await clock.advance(0)
+  await clock.advance(250) // a /resume typed during the /clear would start in this time
   expect(ran).toContain('clear')
   expect(sent.length).toBe(1)
   expect(sent[0]).toMatch(/^Handoff from my previous session/)
@@ -144,6 +145,7 @@ test("the user's own words follow the handoff, a message sent while Claude worke
   await clock.advance(0)
   await ui.press({ key: 'ck-ho-clear' } as never)
   await clock.advance(0)
+  await clock.advance(250) // a /resume typed during the /clear would start in this time
   expect(sent[0]?.endsWith('\n\n- Fix /repo/src/a.ts\n- keep the old name, že jo')).toBe(true)
   await ui.unmount()
 })
