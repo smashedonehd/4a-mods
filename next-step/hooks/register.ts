@@ -560,10 +560,13 @@ const blindNote = async ($: EngineInterface, { repo, branch }: Branch): Promise<
 
 const testsRun = atom({ plugin: 'next-step', key: 'tests' } as const, { changed: {}, reds: 0 } as Tests, { shape: 'tests-1' })
 
+/** Changes what is noted of the tests, for as long as the conversation goes on, resumed too. The engine refuses that over 100,000 characters, which many files or failures make: then until the chat is closed. */
+const noteTests = ($: EngineInterface, change: (t: Tests) => Tests): Promise<Tests> => update($, testsRun, change, { lasts: 'transcript' }).catch(() => update($, testsRun, change))
+
 /** Notes what has to be tested before the turn ends, whether the repository has a command or not: the person may set one later. */
 const changed = async ($: EngineInterface, { repo, top }: Place, paths: readonly string[]): Promise<void> => {
   const code = paths.filter(p => isCode(p, new Set()))
-  if (code.length) await update($, testsRun, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])], edits: (t.changed[top]?.edits ?? 0) + 1 } } }))
+  if (code.length) await noteTests($, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])], edits: (t.changed[top]?.edits ?? 0) + 1 } } }))
 }
 
 /** The files of the commits that a command made, which began at `began`: a script may have written them. */
@@ -674,7 +677,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await lookOf($, top, commands.get(top) ?? ''))
   const failure = reds.length ? failureKey(reds) : undefined
   const isGreen = greens > 0 && greens === runs.length
-  const { reds: count } = await update($, testsRun, t => ({
+  const { reds: count } = await noteTests($, t => ({
     changed: Object.fromEntries(
       Object.entries(t.changed).flatMap(([top, c]) => {
         // Edited while the tests ran: what they said may not be about that
@@ -766,13 +769,13 @@ export const register: Register = on => {
     const kind = e.source === 'startup' ? sessionKind(name) : undefined
     if (e.source !== 'compact') own = kind && { kind, asked: name }
     // What is to be tested still is, but nobody here has read of a red run
-    if (e.source === 'clear') await attempt($, () => update($, testsRun, t => ({ ...t, changed: { ...waiting, ...t.changed } })))
+    if (e.source === 'clear') await attempt($, () => noteTests($, t => ({ ...t, changed: { ...waiting, ...t.changed } })))
     return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
     // Only a new prompt of the person gives red tests their say again
-    if (/^(?:composer|bridge)$/.test(e.origin.kind)) await attempt($, () => update($, testsRun, t => ({ ...t, reds: 0 })))
+    if (/^(?:composer|bridge)$/.test(e.origin.kind)) await attempt($, () => noteTests($, t => ({ ...t, reds: 0 })))
     // A helper's report comes as a prompt too: it asks for nothing, and the look at what the branch was then goes on
     if (own && e.origin.kind !== 'task-notification') {
       own.asked += `\n${e.text}`

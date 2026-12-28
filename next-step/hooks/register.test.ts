@@ -120,6 +120,8 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     /** The lock on test runs, as another chat sees it, and taken by that chat */
     lockOf: () => stores.get('store.get')?.(undefined, { key: 'tests running' }),
     lockTo: async (until: number) => void (await stores.get('store.set')?.(undefined, { key: 'tests running', value: { until } })),
+    /** Claude Code is closed: a resume brings back only what was written last to last with the conversation */
+    close: () => void (written = new Set(kept)),
   }
   const stores = new Map<string, (...args: any[]) => any>()
   const onStore = (event: string, hook: (...args: any[]) => unknown) => {
@@ -136,11 +138,17 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   mock.store(onStore as On, stored)
   // The next conversation starts with an empty state: each value reads as never written until it is
   let written: Set<string> | undefined
+  const kept = new Set<string>()
   on('state.get', async (_$, e, next) => {
     const r = (await next(e)) as { value: { version: number } }
     return (written?.has(e.key) === false ? { value: { version: r.value.version } } : r) as never
   })
-  on('state.set', (_$, e, next) => (written?.add(e.key), next(e)))
+  on('state.set', (_$, e, next) => {
+    if (e.lasts && JSON.stringify(e.value).length > 100_000) throw new Error('a kept value is plain data within bounds (serializes to more than 100000 characters)')
+    written?.add(e.key)
+    kept[e.lasts === 'transcript' ? 'add' : 'delete'](e.key)
+    return next(e)
+  })
   const slashes = (p: string) => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
   on('process.run', (_$, e) => {
     const argv = [...e.argv]
@@ -245,7 +253,10 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('ui.status', (_$, e) => (w.status.push(e.text), { value: undefined }) as never)
   on('session.start', () => ({ cwd: '.' }) as never)
   on('session.end', (_$, e) => {
-    if (e.reason === 'clear') written = new Set()
+    if (e.reason === 'clear') {
+      written = new Set()
+      kept.clear()
+    }
     return { sessionId: e.sessionId } as never
   })
   on('session.cwd', () => ({ value: w.cwd }) as never)
@@ -2600,6 +2611,42 @@ test('tests: after /clear what waits is still tested, and a failure is told in f
   await clear($, w, 's3')
   await stop($)
   expect(w.suites.length, 'Claude was told of it, and nothing changed since').toBe(3)
+})
+
+test('tests: what waits is still tested when the chat is closed and resumed, whatever was noted last', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  const resume = () => (w.close(), $.classic.SessionStart({ source: 'resume' } as never))
+  await start($)
+  await edit($)
+  await resume()
+  await ask($, 'Go on.')
+  await resume()
+  w.suite = () => red()
+  expect(await stop($), 'after an edit and a prompt').toContain('are red')
+  await resume()
+  expect(await stop($), 'nothing changed since that run').toBeUndefined()
+  ;(w.repos['/w/x'] as Repo).loose = 'a fix that a script wrote'
+  expect(await stop($), 'after a red run').toContain('still red, with the same failure')
+  await clear($, w, 's2')
+  await resume()
+  ;(w.repos['/w/x'] as Repo).loose = 'another one'
+  expect(await stop($), 'after /clear').toContain('are red')
+})
+
+test('tests: more files or failures than the engine keeps for a resume are not lost before it', async ($, on) => {
+  const many = (name: string) => Array.from({ length: 1500 }, (_, i) => `${name}${'x'.repeat(60)}${i}`)
+  const w = world(on, { '/w/x': solo({ wrote: many('src/').map(f => `${f}.ts`) }) }, SET)
+  await start($)
+  await commit($, w, 'c2')
+  w.suite = () => ({ exitCode: 1, stdout: many('(fail) ').join('\n'), stderr: '' })
+  expect(await stop($)).toContain('are red')
+  await edit($)
+  expect(await stop($)).toContain('still red, with the same failure')
+  await edit($)
+  w.suite = () => GREEN
+  await stop($)
+  await stop($)
+  expect(w.suites.length, 'green ends it').toBe(3)
 })
 
 test('tests: a green run in between counts the red ones anew', async ($, on) => {
