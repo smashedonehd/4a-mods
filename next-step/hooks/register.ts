@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 import type { Tests } from '../types'
 
-import { kindOf, nameIn, namedIn, namesIn, namesPr, notesIn, renamedIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, renamedIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, quotedNames, reminder, stepKey, stepText, type Check, type Facts } from './step'
@@ -54,8 +54,6 @@ const folders = new Map<string, { place?: Place; key?: string }>()
 // The branch each subagent worked on last, and the subagents that are checks themselves
 const worked = new Map<string, string>()
 const checkers = new Map<string, Checker>()
-// What goes beside the call that started an agent, by the loop that made it; undefined is the main conversation
-const besides = new Map<string | undefined, string[]>()
 let own: Own | undefined
 // The last commit of every subagent on a branch, by `<agent id> <branch key>`, with no id in a session that is a check. A review of one's own work is none, and a simplify pass ends there
 const authors = new Map<string, string>()
@@ -895,13 +893,6 @@ export const register: Register = on => {
     return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...once(notes)] } : r
   })
 
-  on('tool.call', { tool: ['Agent', 'SendMessage'] }, async (_$, e, next) => {
-    const r = await next(e)
-    const notes = besides.get(e.agentId) ?? []
-    besides.delete(e.agentId)
-    return notes.length && r.deny === undefined ? { ...r, context: [...(r.context ?? []), ...notes] } : r
-  })
-
   on('agent.spawn', async ($, input, next) => {
     // A chat on a dearer family than Opus passes it on to nobody by default
     const isOpen = input.model === undefined && !input.fork && !input.resume && input.provider.plugin === 'engine' && /^(?:general-purpose|claude)$/.test(input.subagentType)
@@ -918,12 +909,6 @@ export const register: Register = on => {
     if (begun && r.agentId) checkers.set(r.agentId, { ...begun, model: r.model, isRunning: true })
     // Least of all for the branch it was asked about before
     else if (known && r.agentId) Object.assign(known, { isRunning: false, isUnclear: true })
-    if (kind === 'review' && !begun && !own && r.agentId)
-      await attempt($, async () => {
-        const here = known ? known.owner : await placeOf($, e.cwd ?? (await $.session.cwd()))
-        const names = namesIn(await localsNear($, here), e.prompt)
-        if (names.length > 1) besides.set(e.parentAgentId, [...(besides.get(e.parentAgentId) ?? []), `next-step: the review by ${r.agentId} names several branches (${quotedNames(names, 5, 120)}) and will be recorded for none of them. What counts is one reviewer for each branch, with "review" first in its description and the branch in its prompt.`])
-      })
     return r
   })
 

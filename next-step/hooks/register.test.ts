@@ -98,8 +98,6 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
     /** Subagents that have not reported yet */
     live: new Set<string>(),
     toolResult: { result: {}, text: 'ok' } as object,
-    /** The agent that a call of Agent or SendMessage starts before it returns */
-    starts: (() => {}) as () => unknown,
     /** What the other hooks answer */
     beneath: {} as object,
     reported: undefined as object | undefined,
@@ -282,7 +280,6 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
       w.shell(e.command)
       return w.shellResult as never
     }
-    if (e.tool === 'Agent' || e.tool === 'SendMessage') return Promise.resolve(w.starts()).then(() => w.toolResult) as never
     return w.toolResult as never
   })
   on('command.run', () => ({}) as never)
@@ -1163,31 +1160,6 @@ test('a reviewer that is woken for a long-lived branch by its name alone is reco
   expect(await denied(6)).toContain('no review of all of it yet')
   await wake('All of it, `origin/dev...feat/z`.')
   expect(await denied(6)).toBeUndefined()
-})
-
-test('a review that names several branches is said to count for none when it starts, once, beside the call', async ($, on) => {
-  const w = world(on, { ...app(), '/w/r': repo({ branch: 'feat/r', git: APP, isRemote: true }) }, APP_OURS)
-  await start($)
-  const launch = async (description: string, prompt: string, over: { resume?: object; parentAgentId?: string } = {}) => {
-    w.starts = () => spawn($, description, { prompt, ...over })
-    const call = over.resume ? { tool: 'SendMessage', to: 'a2', message: prompt } : { tool: 'Agent', description, prompt, subagent_type: 'general-purpose' }
-    return ((await $.tool.call({ ...call, ...(over.parentAgentId ? { agentId: over.parentAgentId } : {}) } as never)) as { context?: string[] }).context
-  }
-  expect(await launch('Review both', 'Review feat/x and feat/y.')).toEqual([
-    'next-step: the review by a1 names several branches ("feat/x", "feat/y") and will be recorded for none of them. What counts is one reviewer for each branch, with "review" first in its description and the branch in its prompt.',
-  ])
-  for (const [description, prompt] of [
-    ['Review it', 'Review feat/x.'],
-    ['Review it', 'Review `git diff origin/dev...feat/x`, it goes into dev, then main.'],
-    ['Review it', 'Review feat/x in /w/x, which was made from feat/y.'],
-    ['Review it', 'Review feat/r, which is only on the remote.'],
-    ['Review it', 'Review the plan.'],
-    ['Build it', 'Build on feat/x what feat/y has.'],
-  ] as const) expect(await launch(description, prompt), prompt).toBeUndefined()
-  expect(await launch('Review it', 'feat/x and feat/y are fixed.', { resume: { agentId: 'a2' } }), 'woken').toEqual([expect.stringContaining('the review by a2 names several branches')])
-  expect((await launch('Review both', 'Review feat/x and feat/y.', { parentAgentId: 'a9' }))?.length, 'started by a subagent, which reads it').toBe(1)
-  await begin($, 'Review feat/x')
-  expect(await launch('Review both', 'Review feat/x and feat/y.'), 'a helper of a session that is a check itself').toBeUndefined()
 })
 
 /** The branch's own diff of one file: the blob it starts from, the line and what it adds there. */

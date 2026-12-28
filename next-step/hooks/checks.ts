@@ -173,8 +173,5 @@ export const namedIn = <L extends Local>(locals: readonly L[], text: string, hom
   return inner.length ? only(inner.filter(l => !l.isBase)) : undefined
 }
 
-/** All branches that `text` names by their own names. */
-export const namesIn = (locals: readonly Local[], text: string): string[] => [...new Set(byName(locals, plain(text)).map(l => l.branch))]
-
 /** As `namedIn`, for a message to a check that ran before: a folder alone names none there, as it may be one to look into. */
 export const renamedIn = <L extends Local>(locals: readonly L[], text: string, home: string): L | null | undefined => (byName(locals, plain(text)).length ? namedIn(locals, text, home) : undefined)
