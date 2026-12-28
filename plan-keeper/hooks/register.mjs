@@ -925,6 +925,14 @@ async function observe($, e, result) {
     return
   }
   if (t === 'ExitPlanMode' && result && result.filePath) return setPlan($, result.filePath, 'written')
+  // The wrap-up checks the running step off, unless the turn stops on a question
+  // or an agent works on: the app then leaves its list as it is. Its steps are
+  // taken before the wait and the state is read after it: a list call of the same
+  // message may change both meanwhile. wrapped goes first: a turn cut off during
+  // the wait would leave it to the next one.
+  if (t === WRAP_TOOL) wrapped = true
+  const due = t === WRAP_TOOL && !e.blocked && !e.ask ? tasks.filter((x) => x.status === 'in_progress') : []
+  const held = due.length > 0 && (await busy($))
   const before = JSON.stringify(tasks)
   // Only a whole new list changes the intro
   let intro = ui.intro
@@ -959,10 +967,7 @@ async function observe($, e, result) {
     tasks = applyPlanUpdate(tasks, e)
   }
   else if (t === WRAP_TOOL) {
-    // The wrap-up checks the running step off, unless the turn stops on a question
-    // or an agent works on: the app then leaves its list as it is
-    wrapped = true
-    if (!e.blocked && !e.ask && running(tasks) && !(await busy($))) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
+    if (!held) for (const x of due) x.status = 'completed'
   } else return
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = moved = true
