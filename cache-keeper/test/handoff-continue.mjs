@@ -6541,6 +6541,16 @@ await check('a dialog the person opened is no wait for them, and session.state g
   }
 }))
 
+await check('shared: nothing is told before the other chats were read: no 0 while one of them waits', () => alone(async () => {
+  await (await asking('sh000022-0')).open()
+  const timers = []
+  const s = await boot('/w/sh23', 'sh000023-0', { timers })
+  await s.run('keepwarm', '4')
+  assert.equal(writes('sh000023-0'), 0)
+  await flush(timers)
+  assert.deepEqual([writes('sh000023-0'), told('sh000023-0').waiting, told('sh000023-0').warmUntil > T], [1, 1, true])
+}))
+
 await check('shared: a start does not wait for the heartbeats of the other chats', () => alone(async () => {
   store.set('hb:sh000017-0', new Promise(() => {}))
   await inTime('the start', boot('/w/sh18', 'sh000018-0'))
@@ -6738,7 +6748,7 @@ await check('a press for another mod and one with no known value go on untouched
   const s = await boot('/w/pr3', 'pr000003-0', { timers })
   await flush(timers)
   const before = JSON.stringify([told('pr000003-0'), store.get('settings')])
-  for (const value of ['plan:', 'cliAgents:', 'auto:maybe', 'auto:', 'warm:x', 'warm:0', 'warm:', 'warm:-1', 'handoff:keep', 'handoff', '', null, undefined, 4]) {
+  for (const value of ['plan:', 'cliAgents:', 'auto:maybe', 'auto:', 'warm:x', 'warm:2x', 'warm:0', 'warm:', 'warm:-1', 'handoff:keep', 'handoff', '', null, undefined, 4]) {
     assert.deepEqual(await pressIn(s, value), { value, isSame: true }, String(value))
   }
   for (const below of [{ deny: 'no' }, { value: { isSet: false, version: 3 } }]) for (const value of ['auto:on', 'warm:2', 'handoff:']) await pressIn(s, value, below)
