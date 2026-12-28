@@ -47,7 +47,7 @@ const S = {
   working: false,
   turnId: '', // the main loop's running (or last) turn
   askedAt: 0, // since when a prompt waits for the person, by the host's word (session.state); 0: none does
-  waitingFor: '', // what that prompt asks; once it is closed, what the last one asked
+  waitingFor: '', // what that prompt asks
   tool: '',
   lastTurnEnd: 0,
   keepWarm: false,
@@ -3047,7 +3047,11 @@ export function register(on, options) {
       if (HANDOFF_SKILL.test(String(e.skill || '')) && !isContinueArg(args)) await queueSkillHandoff($, args)
     }
     if (e.tool === 'AskUserQuestion') S.waitingFor = 'a question'
-    return next(e)
+    try {
+      return await next(e)
+    } finally {
+      if (!S.askedAt) S.waitingFor = '' // while a prompt is open this is the end of another call
+    }
   })
 
   on('command.run', { command: ['resume'] }, async ($, e, next) => {

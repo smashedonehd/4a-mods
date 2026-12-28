@@ -6525,6 +6525,7 @@ for (const [mode, record, looks, reason = 'permission for Bash'] of [
     }
     await settle()
   }
+  assert.equal(store.get('hb:sh000015-0').waitingFor, '', 'no reason is left for a later prompt that gives none')
 }))
 
 await check('a dialog the person opened is no wait for them, and session.state goes on to the other mods as it came', () => alone(async () => {
