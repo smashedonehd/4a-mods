@@ -79,6 +79,7 @@ let bandOn = true
 let armed = true
 let freePass = false
 let starting = 0
+let listing = Promise.resolve() // the last update_plan call observed: the next one goes after it
 let moved = false // the task list changed since the last batch of tools ended
 
 // ---- the plan file
@@ -914,7 +915,6 @@ const merges = (cmd) => {
 // wrapped up or a PR merged
 async function observe($, e, result) {
   await ready($)
-  const prev = tasks // the list a whole new one replaces: it gets a new array below
   const t = e.tool
   if (t === 'Bash' && merges(String(e.command || ''))) return tick($)
   if (e.agentId) return // a subagent's plan and task list are its own
@@ -925,15 +925,23 @@ async function observe($, e, result) {
     return
   }
   if (t === 'ExitPlanMode' && result && result.filePath) return setPlan($, result.filePath, 'written')
-  // The wrap-up checks the running step off, unless the turn stops on a question
-  // or an agent works on: the app then leaves its list as it is. Its steps are
-  // taken before the wait and the state is read after it: a list call of the same
-  // message may change both meanwhile. wrapped goes first: a turn cut off during
-  // the wait would leave it to the next one.
+  // due: the steps this call shows to be done, unless an agent works on. A wrap-up
+  // checks the running step off, unless the turn stops on a question. A whole new
+  // list means that the old one's last step, its only one open, was done: the
+  // model went on to new work. Unless the new list carries it on unfinished, or
+  // the last turn was cut off: then the step goes, unfinished, with the old list.
+  // They are taken before the wait and the state is read after it: another call of
+  // the same message may change both meanwhile. wrapped goes first: a turn cut off
+  // during the wait would leave it to the next one.
   if (t === WRAP_TOOL) wrapped = true
-  const due = t === WRAP_TOOL && !e.blocked && !e.ask ? tasks.filter((x) => x.status === 'in_progress') : []
+  let due = t === WRAP_TOOL && !e.blocked && !e.ask ? tasks.filter((x) => x.status === 'in_progress') : []
+  const last = t === PLAN_TOOL && Array.isArray(e.items) && lastEnd === 'answer' && lastRunning()
+  const carries = (n) => norm((n && n.content) || '') === norm(last.text) && (n && n.status) !== 'completed'
+  if (last && tasks.every((k) => k === last || k.status === 'completed') && !e.items.some(carries)) due = [last]
   const held = due.length > 0 && (await busy($))
+  const prev = tasks // the list a whole new one replaces: it gets a new array below
   const before = JSON.stringify(tasks)
+  if (!held) for (const x of due) x.status = 'completed'
   // Only a whole new list changes the intro
   let intro = ui.intro
   if (t === 'TodoWrite') {
@@ -954,21 +962,12 @@ async function observe($, e, result) {
   } else if (t === PLAN_TOOL) {
     // A whole new list replaces the old one: what the old one completed ticks first
     if (Array.isArray(e.items)) {
-      // The old list's last step, its only one open, was done: the model went on
-      // to new work. Unless the new list carries it on unfinished, or the last
-      // turn was cut off: then the step goes, unfinished, with the old list.
-      const x = lastRunning()
-      const carries = (n) => norm((n && n.content) || '') === norm(x.text) && (n && n.status) !== 'completed'
-      if (x && lastEnd === 'answer' && tasks.every((k) => k === x || k.status === 'completed') && !e.items.some(carries)) x.status = 'completed'
       await tick($)
       // Without its own, the last stays, unless it is a new task or the last list's row is gone
       intro = String(e.intro || (e.scope === 'new_task' || ui.listGone ? '' : ui.intro))
     }
     tasks = applyPlanUpdate(tasks, e)
-  }
-  else if (t === WRAP_TOOL) {
-    if (!held) for (const x of due) x.status = 'completed'
-  } else return
+  } else if (t !== WRAP_TOOL) return
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = moved = true
   const listGone = ui.listGone && !changed
@@ -1698,7 +1697,10 @@ export function register(on, options) {
       const r = await next(e)
       if (!r || r.deny || r.isError) return r
       try {
-        await observe($, e, r.result)
+        // The app's list calls one by one: a whole new list may wait for the agents,
+        // and one that came later must not be replaced by it
+        const run = () => observe($, e, r.result)
+        await (e.tool === PLAN_TOOL ? (listing = listing.then(run, run)) : run())
       } catch {
         // the call's answer goes on as it came
       }

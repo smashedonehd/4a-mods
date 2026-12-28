@@ -3181,6 +3181,69 @@ test('a new list completes the old list\'s running last step instead of removing
   assert.doesNotMatch(d2.text(p2), /\[x\] Verify the fix/)
 })
 
+// A generated plan whose list runs its last step, "Verify the fix", and the list that replaces it without that step
+const MORE = { items: items('Delta', 'Epsilon'), scope: 'continuation' }
+const LEFT_OUT = '- [ ] (left out of a newer task list) '
+async function atVerify(...agents) {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { intro: 'Fix it', items: THREE() })
+  await s.call(UP, { done: [1, 2], start: 3 })
+  s.agents.push(...agents.map((status) => ({ status })))
+  return { s, rows: () => disk.text(genPath(disk)).match(/^- .*$/gm) }
+}
+
+test('a new list leaves the old list\'s running last step open while an agent works: it is marked left out and Claude is told', async () => {
+  const { s, rows } = await atVerify('running')
+  await s.call(UP, MORE)
+  assert.deepEqual(rows(), ['- [x] Alpha', '- [x] Beta', LEFT_OUT + 'Verify the fix', '- [ ] Delta', '- [ ] Epsilon'])
+  assert.match(await s.batch(), /left these open items out.*\n.*Verify the fix/)
+  await s.turnEnd()
+  assert.equal(rows()[2], LEFT_OUT + 'Verify the fix', 'nor does the turn end tick it')
+})
+
+test('a new list ticks the old list\'s running last step once no agent works any more, and there is nothing to tell', async () => {
+  const { s, rows } = await atVerify('completed', 'idle')
+  await s.call(UP, MORE)
+  assert.deepEqual(rows(), ['- [x] Alpha', '- [x] Beta', '- [x] Verify the fix', '- [ ] Delta', '- [ ] Epsilon'])
+  assert.equal(await s.batch(), undefined)
+})
+
+test('a list call that comes while a new list waits for the agents counts after it: nothing of it is ticked or lost', async () => {
+  const late = async (call, ...agents) => {
+    const { s, rows } = await atVerify(...agents)
+    s.agents.hang = true
+    const first = s.call(UP, MORE)
+    for (let i = 0; i < 100 && !s.agents.answer; i++) await null
+    s.agents.hang = false // the call that comes meanwhile would get its answer at once
+    const second = s.call(UP, call)
+    for (let i = 0; i < 100; i++) await null
+    s.agents.answer?.()
+    await Promise.all([first, second])
+    return { rows: rows(), steps: s.state.get('tasks').map((x) => x.text + ' ' + x.status) }
+  }
+  const newer = { items: items('Zeta', 'Eta'), scope: 'continuation' }
+  for (const [agents, verify] of [[['running'], LEFT_OUT], [[], '- [x] ']]) {
+    const list = await late(newer, ...agents)
+    assert.deepEqual(list.steps, ['Zeta in_progress', 'Eta pending'])
+    assert.deepEqual(list.rows.slice(2), [verify + 'Verify the fix', LEFT_OUT + 'Delta', LEFT_OUT + 'Epsilon', '- [ ] Zeta', '- [ ] Eta'])
+    const step = await late({ advance: true }, ...agents)
+    assert.deepEqual(step.steps, ['Delta completed', 'Epsilon in_progress'])
+    assert.equal(step.rows[2], verify + 'Verify the fix')
+  }
+})
+
+test('a new list whose question about the agents is never answered goes on after the wait and leaves the last step open', async () => {
+  const { s, rows } = await atVerify()
+  s.agents.hang = true
+  const call = s.call(UP, MORE)
+  for (let i = 0; i < 100 && !s.timers.length; i++) await null
+  s.timers[0]?.fn()
+  await call
+  assert.deepEqual(rows().slice(2), [LEFT_OUT + 'Verify the fix', '- [ ] Delta', '- [ ] Epsilon'])
+  assert.deepEqual(s.state.get('tasks').map((x) => x.status), ['in_progress', 'pending'])
+})
+
 // ---- 0.6: the notes on the request
 
 const FOUR = () => items('Alpha', 'Beta', 'Gamma', 'Verify the fix')
@@ -3268,7 +3331,7 @@ test('a list whose last step waits for a background agent at the turn\'s end is 
   const s = await waiting()
   await s.prompt('and now the other one')
   await s.call(UP, next)
-  assert.deepEqual(await kinds(s), [])
+  assert.deepEqual(await kinds(s), ['closing'], 'the step the agent works on was left out: told, but no start note')
   await s.call(UP, { done: [1, 2, 3], start: 4 })
   assert.deepEqual(await kinds(s), ['last'])
   // The turn end after the agent finished checks the step off: a finished list
