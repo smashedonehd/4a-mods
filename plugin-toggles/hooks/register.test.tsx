@@ -67,7 +67,7 @@ const SETTINGS = 'C:/Users/x/.claude/settings.json'
 const GLOBAL = 'C:/Users/x/.claude.json'
 const PROFILES = 'C:/Users/x/.claude/mods-data/plugin-toggles-profiles.json'
 const FOUR = ['on', 'name-only', 'user-invocable-only', 'off']
-const GREG = { name: 'greg', source: 'user', description: 'Makes photos' }
+const GWEN = { name: 'gwen', source: 'user', description: 'Makes photos' }
 
 // Answers state.get with one stored value and every other key unset.
 const stored =
@@ -143,14 +143,14 @@ test('profiles tab offers saving and lists a saved profile with its cost', async
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('fs.read', () => ({
     value: JSON.stringify({
-      Lisa: { plugins: { 'a@b': true, 'c@d': false }, skills: { s: 'off', t: 'name-only' } },
+      Lena: { plugins: { 'a@b': true, 'c@d': false }, skills: { s: 'off', t: 'name-only' } },
     }),
   }))
   on('settings.read', () => ({ value: {} }))
   on('session.usage', usage(fooSkills('a', 1200)))
 
   const ui = await $.ui.mount(PANE)
-  expect((await ui.find({ type: 'Text', text: /Lisa/ }))?.text).toBe('Lisa')
+  expect((await ui.find({ type: 'Text', text: /Lena/ }))?.text).toBe('Lena')
   expect(
     (await ui.find({ type: 'Text', text: /1 plugins on, 1 skills off/ }))?.text,
   ).toMatch(/1 plugins on, 1 skills off, 1 name only · ≈1\.2k tokens a turn/)
@@ -238,15 +238,15 @@ test('pressing the position a switch is at writes and counts nothing', async ($,
 })
 
 test('an empty settings.json is switched as an empty object', async ($, on) => {
-  on('command.list', () => ({ value: [GREG] }) as any)
+  on('command.list', () => ({ value: [GWEN] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('settings.read', () => ({ value: {} }))
   const files = disk(on, { [SETTINGS]: '' })
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
-  await ui.press({ key: 'skills:greg:off' })
-  expect(JSON.parse(files[SETTINGS] ?? '{}')).toEqual({ skillOverrides: { greg: 'off' } })
+  await ui.press({ key: 'skills:gwen:off' })
+  expect(JSON.parse(files[SETTINGS] ?? '{}')).toEqual({ skillOverrides: { gwen: 'off' } })
   await ui.unmount()
 })
 
@@ -349,17 +349,17 @@ test('a plugin skill leads to its plugin instead of a switch, and sizes the list
 
 test('a skill of your own gets a four-way switch and costs what its position does', async ($, on) => {
   on('state.get', stored('tab', 'tab-1', 'skills'))
-  on('command.list', () => ({ value: [{ name: 'greg', source: 'user', description: 'Makes photos' }] }) as any)
+  on('command.list', () => ({ value: [{ name: 'gwen', source: 'user', description: 'Makes photos' }] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
-  on('settings.read', () => ({ value: { skillOverrides: { greg: 'name-only' } } }))
+  on('settings.read', () => ({ value: { skillOverrides: { gwen: 'name-only' } } }))
 
   const ui = await $.ui.mount(PANE)
   const modes = FOUR
   // A slider of four stops, each a picture under its own Button, the knob on Name.
   for (const m of modes)
-    expect((await ui.find({ type: 'Button', key: `skills:greg:${m}` }))?.props.label).toBe(BLANK)
-  expect(await at(ui, 'skills:greg', modes)).toEqual(['name-only'])
-  expect(await pictures(ui)).toEqual(['On', 'Name', 'User', 'Off'].map(a => [`greg ${a}`, false]))
+    expect((await ui.find({ type: 'Button', key: `skills:gwen:${m}` }))?.props.label).toBe(BLANK)
+  expect(await at(ui, 'skills:gwen', modes)).toEqual(['name-only'])
+  expect(await pictures(ui)).toEqual(['On', 'Name', 'User', 'Off'].map(a => [`gwen ${a}`, false]))
   const stops = (await ui.findAll({ type: 'Svg' })).filter((s: any) => s.props.height === 26)
   expect(stops.map((s: any) => s.props.source.includes('r="9"'))).toEqual([false, true, false, false])
   expect(stops[1]?.props.source).toContain('#6A9BCC')
@@ -368,11 +368,11 @@ test('a skill of your own gets a four-way switch and costs what its position doe
   expect(stops.map(lit)).toEqual([true, true, false, false])
   // Each stop's Button lies over its whole picture, cut to the picture's edges.
   const boxes = await ui.findAll({ type: 'Box' })
-  const cell = boxes.find((b: any) => b.props.key === 'skills:greg:off-pic')
+  const cell = boxes.find((b: any) => b.props.key === 'skills:gwen:off-pic')
   expect(cell?.props.overflow).toBe('hidden')
   const over: any = (cell?.children ?? []).find((c: any) => c?.type === 'Box')
   expect([over?.props.position, over?.props.top, over?.props.bottom, over?.props.left]).toEqual(['absolute', 0, 0, 0])
-  expect(over?.children?.[0]?.props.key).toBe('skills:greg:off')
+  expect(over?.children?.[0]?.props.key).toBe('skills:gwen:off')
   expect(await ui.find({ type: 'Text', text: /^Name$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^YOUR SKILLS · 1$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^~2$/ })).toBeTruthy()
@@ -381,14 +381,14 @@ test('a skill of your own gets a four-way switch and costs what its position doe
   await ui.unmount()
   // The terminal brackets its buttons and keeps the labels bare.
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(String((await term.find({ type: 'Button', key: 'skills:greg:on' }))?.text)).toBe('On')
-  expect(await at(term, 'skills:greg', modes)).toEqual(['name-only'])
+  expect(String((await term.find({ type: 'Button', key: 'skills:gwen:on' }))?.text)).toBe('On')
+  expect(await at(term, 'skills:gwen', modes)).toEqual(['name-only'])
   await term.unmount()
 })
 
 test('a count taken while a skill was name-only does not pass for its full cost', async ($, on) => {
   on('state.get', stored('tab', 'tab-1', 'skills'))
-  on('command.list', () => ({ value: [{ name: 'greg', source: 'user', description: 'Makes photos' }] }) as any)
+  on('command.list', () => ({ value: [{ name: 'gwen', source: 'user', description: 'Makes photos' }] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('settings.read', () => ({ value: {} }))
   on(
@@ -398,13 +398,13 @@ test('a count taken while a skill was name-only does not pass for its full cost'
         totalSkills: 1,
         includedSkills: 1,
         tokens: 2,
-        skillFrontmatter: [{ name: 'greg', source: 'userSettings', tokens: 2 }],
+        skillFrontmatter: [{ name: 'gwen', source: 'userSettings', tokens: 2 }],
       },
     }),
   )
 
   const ui = await $.ui.mount(PANE)
-  expect(await at(ui, 'skills:greg', FOUR)).toEqual(['on'])
+  expect(await at(ui, 'skills:gwen', FOUR)).toEqual(['on'])
   expect(await ui.find({ type: 'Text', text: /^~5$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^On ~5 · Name 2 · User and Off 0 tokens$/ })).toBeTruthy()
   await ui.unmount()
@@ -413,20 +413,20 @@ test('a count taken while a skill was name-only does not pass for its full cost'
 test('a switch position is written to skillOverrides, and On clears the entry', async ($, on) => {
   let written = ''
   on('state.get', stored('tab', 'tab-1', 'skills'))
-  on('command.list', () => ({ value: [{ name: 'greg', source: 'user', description: 'Makes photos' }] }) as any)
+  on('command.list', () => ({ value: [{ name: 'gwen', source: 'user', description: 'Makes photos' }] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('settings.read', () => ({ value: {} }))
   on('fs.exists', () => ({ value: true }))
-  on('fs.read', () => ({ value: JSON.stringify({ skillOverrides: { greg: 'name-only', other: 'off' } }) }))
+  on('fs.read', () => ({ value: JSON.stringify({ skillOverrides: { gwen: 'name-only', other: 'off' } }) }))
   on('fs.write', (_, e): any => {
     written = e.text
     return { value: undefined }
   })
 
   const ui = await $.ui.mount(PANE)
-  await ui.press({ key: 'skills:greg:user-invocable-only' })
-  expect(JSON.parse(written).skillOverrides).toEqual({ greg: 'user-invocable-only', other: 'off' })
-  await ui.press({ key: 'skills:greg:on' })
+  await ui.press({ key: 'skills:gwen:user-invocable-only' })
+  expect(JSON.parse(written).skillOverrides).toEqual({ gwen: 'user-invocable-only', other: 'off' })
+  await ui.press({ key: 'skills:gwen:on' })
   expect(JSON.parse(written).skillOverrides).toEqual({ other: 'off' })
   await ui.unmount()
 })
@@ -439,18 +439,18 @@ const lagging = (on: any, initial: Record<string, unknown>) => {
 }
 
 test('a pressed skill switch moves at once, before the engine rereads settings', async ($, on) => {
-  on('command.list', () => ({ value: [{ name: 'greg', source: 'user', description: 'Makes photos' }] }) as any)
+  on('command.list', () => ({ value: [{ name: 'gwen', source: 'user', description: 'Makes photos' }] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
-  lagging(on, { skillOverrides: { greg: 'name-only' } })
+  lagging(on, { skillOverrides: { gwen: 'name-only' } })
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
   const modes = FOUR
-  expect(await at(ui, 'skills:greg', modes)).toEqual(['name-only'])
-  await ui.press({ key: 'skills:greg:off' })
-  expect(await at(ui, 'skills:greg', modes)).toEqual(['off'])
-  await ui.press({ key: 'skills:greg:on' })
-  expect(await at(ui, 'skills:greg', modes)).toEqual(['on'])
+  expect(await at(ui, 'skills:gwen', modes)).toEqual(['name-only'])
+  await ui.press({ key: 'skills:gwen:off' })
+  expect(await at(ui, 'skills:gwen', modes)).toEqual(['off'])
+  await ui.press({ key: 'skills:gwen:on' })
+  expect(await at(ui, 'skills:gwen', modes)).toEqual(['on'])
   await ui.unmount()
 })
 
@@ -523,7 +523,7 @@ for (const [what, broken] of [
   ['holds no object', '[]'],
 ] as const)
   test(`a settings.json that ${what} is left whole, and the press says so`, async ($, on) => {
-    on('command.list', () => ({ value: [GREG] }) as any)
+    on('command.list', () => ({ value: [GWEN] }) as any)
     on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
     on('settings.read', (): any => ({ value: {} }))
     const files = disk(on, { [SETTINGS]: broken })
@@ -531,7 +531,7 @@ for (const [what, broken] of [
 
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'tab-skills' })
-    await ui.press({ key: 'skills:greg:off' })
+    await ui.press({ key: 'skills:gwen:off' })
     expect(files[SETTINGS]).toBe(broken)
     expect(shown.join(' ')).toMatch(/settings\.json/)
     expect(await ui.find({ type: 'Text', text: /change saved/ })).toBeFalsy()
@@ -567,33 +567,33 @@ test('a ~/.claude.json that fails to read mid-press is left whole', async ($, on
 })
 
 test('a settings.json with a byte order mark keeps its other keys', async ($, on) => {
-  on('command.list', () => ({ value: [GREG] }) as any)
+  on('command.list', () => ({ value: [GWEN] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   on('settings.read', (): any => ({ value: {} }))
-  const files = disk(on, { [SETTINGS]: '\uFEFF{ "model": "opus", "skillOverrides": { "greg": "name-only" } }' })
+  const files = disk(on, { [SETTINGS]: '\uFEFF{ "model": "opus", "skillOverrides": { "gwen": "name-only" } }' })
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
-  expect(await at(ui, 'skills:greg', FOUR)).toEqual(['name-only'])
-  await ui.press({ key: 'skills:greg:off' })
-  expect(JSON.parse(files[SETTINGS] ?? '{}')).toEqual({ model: 'opus', skillOverrides: { greg: 'off' } })
+  expect(await at(ui, 'skills:gwen', FOUR)).toEqual(['name-only'])
+  await ui.press({ key: 'skills:gwen:off' })
+  expect(JSON.parse(files[SETTINGS] ?? '{}')).toEqual({ model: 'opus', skillOverrides: { gwen: 'off' } })
   await ui.unmount()
 })
 
 test('without USERPROFILE the files are found under HOME', async ($, on) => {
-  on('command.list', () => ({ value: [GREG] }) as any)
+  on('command.list', () => ({ value: [GWEN] }) as any)
   on('env.get', env({ HOME: '/home/x' }))
   on('settings.read', (): any => ({ value: {} }))
   const files = disk(on, {})
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
-  await ui.press({ key: 'skills:greg:off' })
+  await ui.press({ key: 'skills:gwen:off' })
   // On Windows the kit puts a path from the root on the current drive.
   const written = Object.keys(files)
   expect(written).toHaveLength(1)
   expect(written[0]).toMatch(/^([A-Za-z]:)?\/home\/x\/\.claude\/settings\.json$/)
-  expect(JSON.parse(files[written[0] ?? ''] ?? '{}').skillOverrides).toEqual({ greg: 'off' })
+  expect(JSON.parse(files[written[0] ?? ''] ?? '{}').skillOverrides).toEqual({ gwen: 'off' })
   await ui.unmount()
 })
 
@@ -602,14 +602,14 @@ for (const [what, vars, home] of [
   ['a USERPROFILE WSL hands over gives way to HOME', { USERPROFILE: '/mnt/c/Users/x', HOME: '/home/x' }, /^([A-Za-z]:)?\/home\/x\//],
 ] as const)
   test(`${what}`, async ($, on) => {
-    on('command.list', () => ({ value: [GREG] }) as any)
+    on('command.list', () => ({ value: [GWEN] }) as any)
     on('env.get', env(vars))
     on('settings.read', (): any => ({ value: {} }))
     const files = disk(on, {})
 
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'tab-skills' })
-    await ui.press({ key: 'skills:greg:off' })
+    await ui.press({ key: 'skills:gwen:off' })
     const written = Object.keys(files)
     expect(written).toHaveLength(1)
     expect(written[0]).toMatch(home)
@@ -617,7 +617,7 @@ for (const [what, vars, home] of [
   })
 
 test('CLAUDE_CONFIG_DIR moves settings.json and ~/.claude.json with it', async ($, on) => {
-  on('command.list', () => ({ value: [GREG] }) as any)
+  on('command.list', () => ({ value: [GWEN] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x', CLAUDE_CONFIG_DIR: 'C:\\cfg' }))
   on('session.root', () => ({ value: 'C:/proj' }) as any)
   on('settings.read', (): any => ({ value: {} }))
@@ -628,11 +628,11 @@ test('CLAUDE_CONFIG_DIR moves settings.json and ~/.claude.json with it', async (
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
-  await ui.press({ key: 'skills:greg:off' })
+  await ui.press({ key: 'skills:gwen:off' })
   await ui.press({ key: 'tab-mcp' })
   await ui.press({ key: 'mcp:linear:off' })
   expect(Object.keys(files).sort()).toEqual(['C:/cfg/.claude.json', 'C:/cfg/settings.json'])
-  expect(JSON.parse(files['C:/cfg/settings.json'] ?? '{}').skillOverrides).toEqual({ greg: 'off' })
+  expect(JSON.parse(files['C:/cfg/settings.json'] ?? '{}').skillOverrides).toEqual({ gwen: 'off' })
   expect(JSON.parse(files['C:/cfg/.claude.json'] ?? '{}').projects['C:/proj'].disabledMcpServers).toEqual(['linear'])
   await ui.unmount()
 })
@@ -734,18 +734,18 @@ for (const [what, sources, says] of [
   ['managed settings over all', { project: 'on', local: 'off', policy: 'off' }, /managed settings/],
 ] as const)
   test(`a skill switch set higher up is not written, and the press names ${what}`, async ($, on) => {
-    on('command.list', () => ({ value: [GREG] }) as any)
+    on('command.list', () => ({ value: [GWEN] }) as any)
     on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
     on('settings.read', (_, e: any): any => {
       const mode = (sources as Record<string, string>)[e?.source]
-      return { value: mode ? { skillOverrides: { greg: mode } } : {} }
+      return { value: mode ? { skillOverrides: { gwen: mode } } : {} }
     })
     const files = disk(on, { [SETTINGS]: '{}' })
     const shown = toasts(on)
 
     const ui = await $.ui.mount(PANE)
     await ui.press({ key: 'tab-skills' })
-    await ui.press({ key: 'skills:greg:name-only' })
+    await ui.press({ key: 'skills:gwen:name-only' })
     expect(files[SETTINGS]).toBe('{}')
     expect(shown).toHaveLength(1)
     expect(shown[0]).toMatch(says)
@@ -969,19 +969,19 @@ test('Apply now does not reload while the engine still holds the old switches', 
 })
 
 test('a skill switched back On is not reloaded while the engine still holds it off', async ($, on) => {
-  on('command.list', () => ({ value: [{ name: 'reload-plugins', source: 'builtin' }, GREG] }) as any)
+  on('command.list', () => ({ value: [{ name: 'reload-plugins', source: 'builtin' }, GWEN] }) as any)
   on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
   const ran = runs(on)
-  disk(on, { [SETTINGS]: JSON.stringify({ skillOverrides: { greg: 'off' } }) })
+  disk(on, { [SETTINGS]: JSON.stringify({ skillOverrides: { gwen: 'off' } }) })
   on('settings.read', (_: unknown, e: any): any => ({
-    value: e?.source === 'user' ? { skillOverrides: { greg: 'off' } } : {},
+    value: e?.source === 'user' ? { skillOverrides: { gwen: 'off' } } : {},
   }))
   on('clock.sleep', (): any => ({ value: undefined }))
   toasts(on)
 
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-skills' })
-  await ui.press({ key: 'skills:greg:on' })
+  await ui.press({ key: 'skills:gwen:on' })
   await ui.press({ key: 'apply' })
   expect(ran).toEqual([])
   await ui.unmount()

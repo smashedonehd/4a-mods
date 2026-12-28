@@ -1206,7 +1206,7 @@ const COSTUMES: Record<string, (f: Fill, t: string) => void> = {
     stamp(f, 23, 6, ['dddddd', 'dsssdd', 'dddddd', 'dbdbdd', 'dddddd', 'dbdbdd', 'dddddd', '.dddd.'], { d: '#3A3A3C', b: '#BDBDB8', s: '#9FD8A8' })
     f(24, 7, 3, 1, '#E8FFE8', 'sc')
   },
-  // Marketing analyst: Watson's bowler; the chart's bars rise and fall.
+  // Marketing analyst: a bowler; the chart's bars rise and fall.
   analyst: (f, t) => {
     crabBody(f)
     stamp(f, 7, 3, ['....hhhhhhhh....', '...hbbbbbbbbb...', '...bbbbbbbbbb...', '...bbbbbbbbbb...', '...rrrrrrrrrr...', 'hbbbbbbbbbbbbbbh'], { b: '#56524D', h: '#7A756F', r: '#B03A3A' })
@@ -1259,18 +1259,54 @@ const COSTUMES: Record<string, (f: Fill, t: string) => void> = {
   other: f => crabBody(f),
 }
 
-// Which costume a run wears: a savvy tier; else a role read from the agent's
-// name (reviewer, writer, Plan, web-fetch, ...); else the tier its model and
-// effort match (Opus medium cooks, Opus high engineers, Sonnet races).
+// Who the person's own folders and agents are, from a file only they have:
+// `{ "<folder or agent name>": { "look": "analyst", "name": "Ada" } }`
+type Own = { look: string; name: string }
+let own: Map<string, Own> | undefined
+
+// Claude Code's own folder, as connector-trim finds it: CLAUDE_CONFIG_DIR when set, else
+// .claude at home; a USERPROFILE that is no Windows path (WSL hands one over) is not it.
+const configDir = async ($: EngineInterface): Promise<string> => {
+  const [profile = '', home = '', config = ''] = await Promise.all([$.env.get('USERPROFILE'), $.env.get('HOME'), $.env.get('CLAUDE_CONFIG_DIR')])
+  if (config) return config.replace(/\\/g, '/').replace(/\/+$/, '')
+  return `${(/^[A-Za-z]:[\\/]/.test(profile) ? profile : home || profile).replace(/\\/g, '/').replace(/\/+$/, '')}/.claude`
+}
+
+// Read once per load of the mod, at the pane's first drawing
+const loadOwn = async ($: EngineInterface): Promise<void> => {
+  if (own) return
+  const found = new Map<string, Own>()
+  try {
+    const text = await $.fs.read(`${await configDir($)}/mods-data/savvy-progress-personas.json`)
+    // PowerShell and Notepad can save it with a byte order mark
+    const raw = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, Partial<Own> | null>
+    for (const [key, v] of Object.entries(raw ?? {})) {
+      // The engine refuses a drawing whose alt text holds a control character
+      const name = typeof v?.name === 'string' ? v.name.replace(/\p{Cc}/gu, ' ').trim() : ''
+      if (name && typeof v?.look === 'string' && Object.hasOwn(PERSONAS, v.look)) {
+        found.set(key.toLowerCase(), { look: v.look, name: clip(name, MAX_TITLE) })
+      }
+    }
+  } catch {
+    // No such file, or no JSON in it: every chat is Claude's
+  }
+  own = found
+}
+
+// Which costume a run wears: a savvy tier; else the look the person's file gives it;
+// else a role read from the agent's name (reviewer, writer, Plan, web-fetch, ...); else
+// the tier its model and effort match (Opus medium cooks, Opus high engineers, Sonnet races).
 const roleOf = (type: string): string => {
   const n = String(type || '').replace(/^[^:]*:/, '').toLowerCase()
+  const look = own?.get(n)?.look
+  if (look && look !== 'claude') return look
   if (n === 'explore') return 'explore'
   if (/review|judge|critic/.test(n)) return 'judge'
   if (/fact.?check/.test(n)) return 'factcheck'
-  if (/lisa|stark|invoice|faktur|admin|account/.test(n)) return 'accountant'
-  if (/watson|john|marketing|analyst|\bads\b/.test(n)) return 'analyst'
-  if (/greg|publish|photo|video|film/.test(n)) return 'photographer'
-  if (/irene|writer|copywrit/.test(n)) return 'writer'
+  if (/invoice|faktur|admin|account/.test(n)) return 'accountant'
+  if (/marketing|analyst|\bads\b/.test(n)) return 'analyst'
+  if (/publish|photo|video|film/.test(n)) return 'photographer'
+  if (/writer|copywrit/.test(n)) return 'writer'
   if (/cave/.test(n)) return 'caveman'
   if (/^plan$|planner|architect/.test(n)) return 'architect'
   if (/fetch|courier/.test(n)) return 'courier'
@@ -1307,7 +1343,6 @@ const jacket = (f: Fill, coat: string, shirt: string, lapel = coat, buttons = ''
 }
 
 type Persona = {
-  name: string
   accent: string
   // Drawn behind the body (a cape)
   back?: (f: Fill) => void
@@ -1320,7 +1355,6 @@ type Persona = {
 const PERSONAS: Record<string, Persona> = {
   // Any main chat without a persona: crown, royal cape, a baton
   claude: {
-    name: 'Claude',
     accent: '#D4A017',
     back: f => {
       f(5, 13, 20, 11, '#9E2B2B')
@@ -1341,9 +1375,8 @@ const PERSONAS: Record<string, Persona> = {
       f(x, y - 1, 1, 1, '#F2EFE6')
     },
   },
-  // Performance marketing: hoodie with a growth arrow, a headset, the campaigns' chart
-  watson: {
-    name: 'John Watson',
+  // Marketing
+  analyst: {
     accent: '#3FB950',
     dress: f => {
       f(7, 8, 16, 3, '#2F3A33')
@@ -1363,10 +1396,8 @@ const PERSONAS: Record<string, Persona> = {
     },
     tool: (f, x, y) => stamp(f, x - 1, y, ['dddddd', 'dwwwwd', 'dwwwgd', 'dwgwgd', 'dggggd', 'dddddd'], { d: '#2B2A28', w: '#EAF2EE', g: '#3FB950' }),
   },
-  // Invoices and documents: a sleek bob, thin gold glasses, rose lips, an
-  // emerald blazer over a silk blouse, a gold chain, a gold-framed tablet
-  lisa: {
-    name: 'Lisa Stark',
+  // Paperwork
+  accountant: {
     accent: '#2E8B57',
     dress: f => {
       stamp(f, 6, 5, ['.....hhhhhhhh.....', '...hhhhhhhhhhhh...', '..hhhhhlhhhhhhhh..', '.hhhhhllhhhhhhhhh.', '.hhhhh.....hhhhhh.', 'hhh............hhh', 'hhh.............hh', 'hh..............hh', 'hh..............hh', 'hhh............hhh', '.hh............hh.'], { h: '#4A2C1E', l: '#7A4A30' })
@@ -1380,9 +1411,8 @@ const PERSONAS: Record<string, Persona> = {
     },
     tool: (f, x, y) => stamp(f, x - 1, y, ['gggggg', 'gwwwwg', 'gwrrwg', 'gwwwwg', 'gwkkwg', 'gggggg'], { g: '#E8C35A', w: '#FFF7F7', r: '#C25A6E', k: '#9a9a96' }),
   },
-  // Publishing and photos: a beanie, a scarf, a denim jacket, a camera on its strap
-  greg: {
-    name: 'Greg',
+  // Photos and video
+  photographer: {
     accent: '#8B2E3A',
     dress: f => {
       jacket(f, '#3E5A80', '#2B2A28', '#2F4766', '#C9A24A')
@@ -1395,9 +1425,8 @@ const PERSONAS: Record<string, Persona> = {
     },
     tool: (f, x, y) => stamp(f, x - 1, y, ['.kk...', 'kkkkkk', 'kglllk', 'kklllk', 'kkkkkk'], { k: '#2E2C2A', g: '#8E8B86', l: '#7FB6E0' }),
   },
-  // Writing: a wide hat with a feather, a lace collar, a plum dress, a brooch
-  irene: {
-    name: 'Irene Adler',
+  // Texts
+  writer: {
     accent: '#B04A8C',
     dress: f => {
       f(7, 16, 16, 6, '#6B2A5E')
@@ -1413,15 +1442,11 @@ const PERSONAS: Record<string, Persona> = {
   },
 }
 
-// Whose chat this is, by the folder it runs in: a persona's own project, or a
-// worktree under it; anything else is Claude's
-const personaOf = (root: string): string => {
+// Whose chat this is, by the folder it runs in: the innermost one the person's
+// file names, or a worktree under it; anything else is Claude's
+const personaOf = (root: string): Own => {
   const parts = String(root || '').toLowerCase().split(/[\\/]+/)
-  if (parts.includes('john-watson')) return 'watson'
-  if (parts.includes('lisa stark') || parts.includes('stark')) return 'lisa'
-  if (parts.includes('greg-publisher')) return 'greg'
-  if (parts.includes('irene-adler')) return 'irene'
-  return 'claude'
+  return own?.get(parts.findLast(p => own?.has(p)) ?? '') ?? { look: 'claude', name: 'Claude' }
 }
 
 // The pose a tool call of the main loop puts it in
@@ -1507,13 +1532,13 @@ const AVATAR_H = 74
 const AVATAR_SCALE = 2
 
 // The pane's top row: the main agent, its name and what it is doing
-const avatarSvg = (W: number, persona: string, pose: Pose): string => {
-  const p = PERSONAS[persona] ?? (PERSONAS.claude as Persona)
+const avatarSvg = (W: number, who: Own, pose: Pose): string => {
+  const p = PERSONAS[who.look] ?? (PERSONAS.claude as Persona)
   const boxW = AVATAR_BOX * AVATAR_SCALE
   const textX = boxW + 10
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${AVATAR_H}" viewBox="0 0 ${W} ${AVATAR_H}">${PANE_CSS}${CRAB_CSS}${AVATAR_CSS}
-${avatar(mx(W, 0, boxW), 2, persona, pose, AVATAR_SCALE, isRtl())}
-<text class="t" ${startText(W, textX, 32)} font-family="${FONT}" font-size="15" font-weight="600">${xml(p.name)}</text>
+${avatar(mx(W, 0, boxW), 2, who.look, pose, AVATAR_SCALE, isRtl())}
+<text class="t" ${startText(W, textX, 32)} font-family="${FONT}" font-size="15" font-weight="600">${xml(fitText(who.name, 15, W - textX))}</text>
 <text ${startText(W, textX, 51)} font-family="${FONT}" font-size="12"><tspan fill="${p.accent}">●</tspan><tspan class="s"> ${xml(tr().pose[pose])}</tspan></text>
 </svg>`
 }
@@ -2313,6 +2338,7 @@ export const register: Register = (on, options) => {
     const summary = `≈${fmtCost(t.cost)}, ${fmtTokens(t.tokens)} ${s.tokensWord}, ${fmtTime(t.time)}`
 
     if (e.surface === 'desktop' && 'Svg' in ui) {
+      await loadOwn($)
       const { Svg } = ui
       const W = Math.max(240, Math.min(900, (e.props.bodyColumns || 40) * 8 - 8))
       const section = (key: string, text: string) => (
@@ -2332,9 +2358,9 @@ export const register: Register = (on, options) => {
         )
       }
       // The main agent's avatar: whose chat this is and what it is doing
-      const persona = personaOf(await $.session.root().catch(() => ''))
+      const who = personaOf(await $.session.root().catch(() => ''))
       const bossPose = shownPose(await read($, mainPose), running.length)
-      const boss = `${(PERSONAS[persona] ?? (PERSONAS.claude as Persona)).name}: ${s.pose[bossPose]}`
+      const boss = `${who.name}: ${s.pose[bossPose]}`
       const shownDone = p.isDoneCollapsed ? 0 : finished.length
       const lines = 1 + (isEmpty ? 1 : 0) + (running.length > 0 ? 1 : 0) + (quiet.length > 0 ? 1 : 0) + (finished.length > 0 ? 1 : 0) + (planned.length > 0 ? 1 : 0)
       const buttons = cliRows(running) + cliRows(quiet) + (p.isDoneCollapsed ? 0 : cliRows(finished))
@@ -2347,7 +2373,7 @@ export const register: Register = (on, options) => {
             <Svg key={`grid-${i}`} source={gridSvg(W, tileH)} alt="dotted grid" width={W} height={tileH} />
           ))}
           <Box flexDirection="column" position="absolute" top={0} left={0} right={0} alignItems={align}>
-            <Svg key="boss" source={avatarSvg(W, persona, bossPose)} alt={boss} width={W} height={AVATAR_H} />
+            <Svg key="boss" source={avatarSvg(W, who, bossPose)} alt={boss} width={W} height={AVATAR_H} />
             <Svg source={headerSvg(W, title, t)} alt={title ? `${title}: ${summary}` : summary} width={W} height={headerHeight(title)} />
             {controls}
             {isEmpty && <Text dimColor>{s.empty}</Text>}
