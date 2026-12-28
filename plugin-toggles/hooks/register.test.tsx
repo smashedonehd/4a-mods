@@ -370,7 +370,7 @@ test('a skill of your own gets a four-way switch and costs what its position doe
   const boxes = await ui.findAll({ type: 'Box' })
   const cell = boxes.find((b: any) => b.props.key === 'skills:greg:off-pic')
   expect(cell?.props.overflow).toBe('hidden')
-  const over = (cell?.children ?? []).find((c: any) => c?.type === 'Box')
+  const over: any = (cell?.children ?? []).find((c: any) => c?.type === 'Box')
   expect([over?.props.position, over?.props.top, over?.props.bottom, over?.props.left]).toEqual(['absolute', 0, 0, 0])
   expect(over?.children?.[0]?.props.key).toBe('skills:greg:off')
   expect(await ui.find({ type: 'Text', text: /^Name$/ })).toBeTruthy()
@@ -1730,4 +1730,82 @@ test("from behind another mod's pane it is asked for with focus, and only from t
   const right = 'open open focus open'
   expect(seen).toEqual({ command: right, mod: right, button: right })
   await footer.unmount()
+})
+
+// The part of savvy-progress this mod meets. It names the chosen skin (a turn's text here), answers the open tab from beneath,
+// and stands above when it comes from a folder of mods: then it fills the place in what this mod drew
+const skins = (tier: 'prepend' | 'append') => ({ name: 'savvy-progress', tier, register(on: any) {
+  on('turn.start', async ($: any, e: any, next: any) => {
+    await $.state.set({ plugin: 'savvy-progress', key: 'skin' }, e.text)
+    return next(e)
+  })
+  on('ui.render', { plugin: '*', component: 'Pane', requestId: 'plugin-toggles' }, async ($: any, e: any, next: any) => {
+    const { Button } = $.ui.resolve(e)
+    const pane = await next(e)
+    const tile = <Button key="tile" label="A skin" onPress={() => $.state.set({ plugin: 'savvy-progress', key: 'skin' }, 'pressed')} />
+    if (pane.type === 'engine') return tile
+    const at = pane.children.findIndex((c: any) => c?.props?.key === 'skins-slot')
+    return at < 0 ? pane : { ...pane, children: pane.children.with(at, { ...pane.children[at], children: [tile] }) }
+  })
+} })
+
+for (const [where, tier] of [['beneath', 'append'], ['above', 'prepend']] as const)
+  test(`the tab Skins is there while savvy-progress names a skin, and that mod, ${where} this one, draws it`, { plugins: [skins(tier)] }, async ($, on) => {
+    const written: unknown[] = []
+    on('command.list', () => ({ value: [] }) as any)
+    on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
+    on('settings.read', () => ({ value: {} }))
+    on('turn.start', (_, e): any => ({ turnId: e.turnId }))
+    on('state.set', { key: 'skin' as any }, (_, e, next): any => { written.push(e.value); return next(e) })
+    const name = (skin: string) => $.turn.start({ text: skin, turnId: `t${Math.random()}` } as any)
+    const ui = await $.ui.mount(PANE)
+    // The tabs, the open one marked, and whether the place for the skins, the tile and the filter of the plugins are drawn
+    const seen = async (pane = ui) => {
+      const tabs = (await pane.findAll({ type: 'Button' })).filter(b => String(b.props.key).startsWith('tab-'))
+      const has = async (what: object) => Boolean(await pane.find(what as any))
+      return [tabs.map(b => `${b.props.label}${b.props.variant === 'primary' ? ' <' : ''}`).join(' '), await has({ key: 'tile' }), await has({ key: 'q' })]
+    }
+    const five = 'Profiles Plugins < Skills MCP Mods'
+    expect(await seen()).toEqual([five, false, true])
+    await name('none')
+    expect(await seen()).toEqual([`${five} Skins`, false, true])
+    await ui.press({ key: 'tab-skins' })
+    const open = 'Profiles Plugins Skills MCP Mods Skins <'
+    expect(await seen()).toEqual([open, true, false])
+    expect(drawable(await ui.find({ type: 'Box' }))).toBe('ok')
+    // A press in the tab is the other mod's
+    await ui.press({ plugin: 'savvy-progress', key: 'tile' })
+    expect([written, await seen()]).toEqual([['none', 'pressed'], [open, true, false]])
+    // Where that mod draws nothing there is no such tab, whatever is open here
+    const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' } as any)
+    expect((await seen(terminal as any)).slice(0, 2)).toEqual([five, false])
+    await terminal.unmount()
+    await ui.redraw({ ...PANE.props, placement: 'widget' } as any)
+    expect((await seen()).slice(0, 2)).toEqual([five, false])
+    await ui.redraw(PANE.props as any)
+    expect(await seen()).toEqual([open, true, false])
+    // That mod was turned off
+    await name('')
+    expect(await seen()).toEqual([five, false, true])
+    await ui.unmount()
+  })
+
+test('the open tab Skins says so when nobody draws it', { plugins: [{ name: 'savvy-progress', register(on: any) {
+  on('turn.start', async ($: any, e: any, next: any) => {
+    await $.state.set({ plugin: 'savvy-progress', key: 'skin' }, 'none')
+    await $.state.set({ plugin: 'savvy-progress', key: 'togglesTab' }, 'skins')
+    return next(e)
+  })
+} }] }, async ($, on) => {
+  const opened: string[] = []
+  on('command.list', () => ({ value: [] }) as any)
+  on('env.get', env({ USERPROFILE: 'C:/Users/x' }))
+  on('settings.read', () => ({ value: {} }))
+  on('turn.start', (_, e): any => ({ turnId: e.turnId }))
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', (_, e): any => { opened.push(e.id); return { value: { isPlaced: true } } })
+  const ui = await $.ui.mount(PANE)
+  await $.turn.start({ text: 'go', turnId: 't1' } as any)
+  expect([opened, await ui.find({ type: 'Text', text: /^Savvy Progress draws this tab, and it does not answer now\.$/ })]).toEqual([['plugin-toggles'], expect.anything()])
+  await ui.unmount()
 })
