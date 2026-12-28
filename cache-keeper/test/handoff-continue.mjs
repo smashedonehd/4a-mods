@@ -6723,6 +6723,31 @@ await check('a press that fails says so in a toast', async () => {
   store.set('settings', { ...OFF })
 })
 
+// ======================= a person's settings, stored for all chats =======================
+
+// None as the mod has them by itself
+const THEIRS = { bigTokens: 400000, guard: false, ttlMin: 60, alerts: false, keepWarmHours: 2, autoClear: false, autoHandoff: false, autoV: 1 }
+
+await check('a press before the settings are read goes on untouched, and the saved ones stay', async () => {
+  store.set('settings', { ...THEIRS })
+  const answers = []
+  const s = await boot('/w/st1', 'st000001-0', {
+    // The start looks for a saved handoff before it reads the settings
+    onList: async (fire) => {
+      if (answers.length) return
+      for (const value of ['auto:on', 'auto:off', 'warm:2', 'warm:off', 'handoff:']) answers.push([await pressIn({ fire }, value), { value, isSame: true }])
+      await settle()
+    },
+  })
+  assert.deepEqual(store.get('settings'), THEIRS)
+  assert.equal(answers.length, 5)
+  for (const [answer, untouched] of answers) assert.deepEqual(answer, untouched)
+  assert.deepEqual(s.prompts, [])
+  assert.equal((await pressIn(s, 'auto:on')).value, '', 'taken once they are read')
+  await settle()
+  store.set('settings', { ...OFF })
+})
+
 // ======================= the band, live git, pruning =======================
 
 await check('clear and continue sends the handoff and runs no skill used before the clear again', async () => {

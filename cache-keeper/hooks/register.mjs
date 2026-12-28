@@ -79,6 +79,7 @@ let mask = (s) => s
 let fleet = [] // heartbeats of every session, this one included
 const alerted = new Map() // sessionId -> state or warning key already announced
 let paneOpen = false
+let isUp = false // this session's start has read the settings and the keep warm before a reload
 let justCompacted = false
 
 // The handoff. Cache Keeper writes it itself, in six steps shown on a card
@@ -2738,6 +2739,7 @@ export function register(on, options) {
     names.handoff = (await registerCommand($, 'handoff', 'Write a session handoff, then clear this chat and continue with it (/handoff keep: keep the chat, /handoff continue)', '[continue|keep]')) || names.handoff
     $.clock.every(HEARTBEAT_EVERY, () => tick($).catch(() => {}))
     restoreKeepWarm(was)
+    isUp = true
     // The first figures for other mods, off the start: it does not wait for the other chats' heartbeats
     $.clock.after(0, () => void readFleet($).catch(() => {}))
     await heartbeat($, true)
@@ -3123,11 +3125,11 @@ export function register(on, options) {
   })
 
   // A press in Savvy Progress's display. A command waits for the end of a running turn and prints; this does neither.
-  // An empty value tells that mod that the press was taken
+  // An empty value tells that mod that the press was taken. None is taken before the start is through: that mod then runs the command
   on('state.set', { plugin: 'savvy-progress', key: 'press' }, async ($, e, next) => {
     // Written through an atom with a shape, the value lies one level deeper
     const work = pressWork($, e.value?.value || e.value)
-    if (!work) return next(e)
+    if (!work || !isUp) return next(e)
     const r = await next({ ...e, value: '' })
     // Not when the write was refused: then that mod runs the command
     if (r?.value?.isSet) {
