@@ -85,6 +85,7 @@ async function boot(cwd, id, opts = {}) {
   const commands = [] // $.command.run inputs
   const fills = [] // $.prompt.fill inputs
   const reads = [] // $.fs.read calls that named a part
+  const asked = [] // the questions about another chat's handoff
   const buttons = new Map()
   const selects = new Map()
   const forkFn = opts.fork || (async () => ({ isAnswered: true, text: GOOD, usage: {} }))
@@ -186,7 +187,12 @@ async function boot(cwd, id, opts = {}) {
     ui: {
       toast: (t) => void log.push('toast:' + t),
       invalidate: () => {},
-      ask: async () => 'Send anyway',
+      // opts.ask answers the question about another chat's handoff (its text and options); the first option without it
+      ask: async (question, o) => {
+        if (Array.isArray(o)) return 'Send anyway' // the cold-send guard's
+        asked.push({ question, options: o.options })
+        return opts.ask ? opts.ask(question, o.options) : o.options[0]
+      },
       resolve: (e) => ({
         Box: (p) => p,
         Text: (p) => p,
@@ -196,10 +202,10 @@ async function boot(cwd, id, opts = {}) {
       }),
     },
   }
-  // below: what the hooks beneath answer, or a promise of it
+  // below: what the hooks beneath answer, a promise of it, or a function of what they are handed
   const fire = async (name, e, pred = () => true, below = {}) => {
     let out
-    for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async () => below)
+    for (const h of hs.filter((x) => x.name === name && pred(x))) out = await h.fn($, e, async (x) => (typeof below === 'function' ? below(x) : below))
     return out
   }
   // As the host does, a start that throws is passed over
@@ -244,7 +250,7 @@ async function boot(cwd, id, opts = {}) {
     id = newId
     await fire('classic.SessionStart', { source: 'clear' })
   }
-  return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads }
+  return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
 }
 
 // Every string a drawn tree shows, joined
@@ -2356,13 +2362,13 @@ await check('a failed clearing handoff releases the held message', async () => {
 
 // ======================= continue across chats =======================
 
-await check('continue after a restart clears and sends once; the next restart finds it used', async () => {
+await check('continue in a new chat clears and sends the folder handoff once; the next new chat finds it used', async () => {
   await (await boot('/w/proj', 'a1000000-0', {})).run('handoff', 'keep')
   T += HOUR
   const s = await boot('/w/proj', 'b1000000-0', {})
   assert.ok(keys(await (async () => (await s.step(), s.render()))()).has('continue'), 'the band offers the earlier handoff')
   let r = await s.run('handoff', 'continue')
-  assert.match(r.text, /Clearing/)
+  assert.match(r.text, /pick another chat's/)
   assert.ok(cleared(r.log))
   r = await (await boot('/w/proj', 'b2000000-0', {})).run('handoff', 'go')
   assert.match(r.text, /already used/)
@@ -2393,7 +2399,7 @@ await check('latest handoffs are per chat: two chats in one folder each get thei
   assert.ok(sentText(b2).includes('chat B') && !sentText(b2).includes('chat A'), sentText(b2).slice(0, 200))
 })
 
-await check('a chat with a new id (rewind) takes the newest unused handoff of the folder, not a used or older one', async () => {
+await check('a new chat takes the newest unused handoff of the folder, not a used or older one', async () => {
   await (await boot('/w/rew', 'ra000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat RA') }) })).run('handoff', 'keep')
   T += 60e3
   await (await boot('/w/rew', 'rc000001-0', { fork: async () => ({ isAnswered: true, text: goodFor('chat RC') }) })).run('handoff', 'keep')
@@ -2514,6 +2520,7 @@ await check('a failed send of a fallback keeps it, though a newer handoff was sa
   o.submitFail = false
   await z.run('handoff', 'continue')
   assert.deepEqual(whoSent(z), ['chat WB'])
+  assert.equal(z.asked.length, 1, 'picked once: not asked again')
 })
 
 await check('after a successful send nothing is held: the next continue takes the newest, not the entry sent from', async () => {
@@ -2561,6 +2568,213 @@ await check('a held handoff older than the limit does not hide a fresh one', asy
   const r = await a.run('handoff', 'continue')
   assert.ok(!/older than/.test(r.text || ''), r.text)
   assert.deepEqual(whoSent(a), ['chat RB'])
+})
+
+// ======================= the question before another chat's handoff =======================
+
+// n chats of a folder, each with a handoff not sent yet, a minute apart (the last one the newest), and a
+// new chat there. opts.ask unset: the question waits, s.answer(label) answers it
+const waitingIn = async (id, n, opts = {}) => {
+  const cwd = '/w/' + id
+  for (let i = 1; i <= n; i++) {
+    await saveAs(cwd, `${id}${i}-0`, `chat ${id.toUpperCase()}${i}`)
+    T += 60e3
+  }
+  let give
+  const s = await boot(cwd, id + 'new-0', { ask: () => new Promise((r) => (give = r)), ...opts })
+  const unused = () => Array.from({ length: n }, (_, i) => i + 1).filter((i) => JSON.parse(files.get(latestFor(cwd, `${id}${i}-`))).at)
+  const answer = async (label) => {
+    give(label)
+    await settle()
+  }
+  return { ...s, cwd, unused, answer, clears: () => s.commands.filter((c) => c.command === 'clear').length }
+}
+
+await check('another chat\'s handoff is asked about first: the waiting ones newest first, with title and age; the picked one goes, the others wait on', async () => {
+  const s = await waitingIn('aska', 2)
+  await s.step()
+  await s.render()
+  assert.equal(s.buttons.get('continue').label, 'continue another chat')
+  const r = await s.run('handoff', 'continue')
+  assert.match(r.text, /no handoff of its own .*Nothing is cleared before that/)
+  assert.equal(s.asked.length, 1)
+  assert.deepEqual(s.asked[0].options, ['chat ASKA2 (1m ago)', 'chat ASKA1 (2m ago)', 'Keep this chat'])
+  assert.match(s.asked[0].question, /no handoff of its own .*2 other chats .*Clear this chat .*\?$/)
+  assert.equal(s.clears(), 0, 'not before the answer')
+  await s.answer('chat ASKA1 (2m ago)')
+  assert.equal(s.clears(), 1)
+  assert.deepEqual(whoSent(s), ['chat ASKA1'])
+  assert.deepEqual(s.unused(), [2])
+})
+
+await check('no pick clears nothing and uses nothing up: this chat kept, a text of one\'s own, a dismissed question; the next continue asks again', async () => {
+  let ask
+  const s = await waitingIn('askb', 2, { ask: (_q, options) => ask(options) })
+  for (ask of [(o) => o.at(-1), () => 'the parser one', () => Promise.reject(new Error('dismissed'))]) {
+    const r = await s.run('handoff', 'continue')
+    assert.ok(!cleared(r.log), r.log.join(' | '))
+    assert.ok(r.log.some((l) => l.startsWith('toast:Nothing was cleared: this chat stays as it is.')), r.log.join(' | '))
+  }
+  assert.deepEqual(s.unused(), [1, 2])
+  ask = (o) => o[0]
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 4)
+  assert.deepEqual(whoSent(s), ['chat ASKB2'])
+})
+
+await check('a chat\'s own handoff after a restart goes without a question, though another chat saved a newer one', async () => {
+  await saveAs('/w/askown', 'askown01-0', 'chat OWN')
+  T += 60e3
+  await saveAs('/w/askown', 'askown02-0', 'chat NEWER')
+  const s = await boot('/w/askown', 'askown01-0', {})
+  await s.step()
+  await s.render()
+  assert.equal(s.buttons.get('continue').label, 'clear and continue')
+  assert.match((await s.run('handoff', 'continue')).text, /^Clearing this chat/)
+  assert.deepEqual(s.asked, [])
+  assert.deepEqual(whoSent(s), ['chat OWN'])
+})
+
+await check('continue pressed again while the question is open, or twice at once: one question, one clear', async () => {
+  const s = await waitingIn('askc', 1)
+  await s.step()
+  await s.render()
+  const { onPress } = s.buttons.get('continue')
+  onPress()
+  onPress()
+  await settle()
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 1)
+  assert.match(s.asked[0].question, /but another chat of this folder left one\. Clear this chat and continue with it\?$/)
+  await s.answer(s.asked[0].options[0])
+  assert.equal(s.clears(), 1)
+  assert.deepEqual(whoSent(s), ['chat ASKC1'])
+})
+
+await check('a chat that went on while the question was open is not cleared: a turn runs, a handoff is written or in, /clear was typed, a reload', async () => {
+  let write
+  const wentOn = {
+    turn: (s) => s.fire('turn.start', { turnId: 't1' }),
+    writing: (s) => s.run('handoff', 'keep'),
+    written: async (s) => (await s.run('handoff', 'keep'), write(), await settle()),
+    clear: (s) => s.clearChat('askdother-0'),
+    reload: (s, id) => boot(s.cwd, id),
+  }
+  for (const [name, happens] of Object.entries(wentOn)) {
+    const s = await waitingIn('askd' + name, 1, { fork: async () => (await new Promise((r) => (write = r)), { isAnswered: true, text: GOOD }) })
+    await s.run('handoff', 'continue')
+    await happens(s, `askd${name}new-0`)
+    await s.answer(s.asked[0].options[0])
+    assert.equal(s.clears(), 0, name)
+    assert.deepEqual(s.sent, [], name)
+    assert.ok(s.log.some((l) => l.startsWith('toast:Nothing was cleared: this chat went on')), name + ': ' + s.log.join(' | '))
+    assert.deepEqual(s.unused(), [1], name)
+  }
+})
+
+await check('a reload while the question is open: the new module asks and clears once, the old one\'s answer clears nothing', async () => {
+  const old = await waitingIn('aske', 2)
+  await old.run('handoff', 'continue')
+  const s = await boot(old.cwd, 'askenew-0', {})
+  await s.run('handoff', 'continue')
+  assert.deepEqual(whoSent(s), ['chat ASKE2'])
+  await old.answer(old.asked[0].options[1])
+  assert.equal(old.clears(), 0)
+  assert.deepEqual(old.sent, [])
+  assert.deepEqual(old.unused(), [1])
+})
+
+await check('the picked handoff used by another chat meanwhile: nothing is cleared, and no other one goes in its place', async () => {
+  for (const [id, n, says] of [['askf', 2, /^toast:Nothing was cleared: the handoff you picked is used/], ['askg', 1, /^toast:The last handoff was already used/]]) {
+    const s = await waitingIn(id, n)
+    await s.run('handoff', 'continue')
+    await (await boot(s.cwd, id + 'z-0', {})).run('handoff', 'continue')
+    await s.answer(s.asked[0].options[0])
+    assert.equal(s.clears(), 0, id)
+    assert.ok(s.log.some((l) => says.test(l)), s.log.join(' | '))
+    assert.deepEqual(s.unused(), n === 2 ? [1] : [], id)
+  }
+  // Used just before the question: there is none to ask, and no dialog with nothing to pick
+  const s = await waitingIn('askh', 1)
+  let lists = 0 // the reply's look at the folder, the press's own, the question's
+  s.opts.onList = () => ++lists === 3 && files.set(latestFor('/w/askh', 'askh1'), '{"at":0}')
+  await s.run('handoff', 'continue')
+  assert.deepEqual(s.asked, [])
+  assert.equal(s.clears(), 0)
+})
+
+await check('the question takes four options: the 3 newest of 5, incomplete and expired ones left out, equal titles told apart, a long, a missing and a private one', async () => {
+  const put = (i, title, age, text = GOOD) => files.set(`/home/.claude/mods-data/cache-keeper/handoffs/latest-${folderHash('/w/many')}-many${i}-0.json`, JSON.stringify({ at: T - age * 60e3, fid: `many${i}-0:1`, path: '', text: text.replace(/^# Session Handoff.*/, '# Session Handoff' + title) + ` number ${i}` }))
+  const options = async (id) => {
+    const s = await boot('/w/many', id, { ask: () => 'Keep this chat' })
+    await s.run('handoff', 'continue')
+    return s
+  }
+  put(1, ': same', 90)
+  put(2, ': same', 3)
+  put(3, ': same', 3)
+  put(4, ': ' + 'long title '.repeat(20), 2)
+  put(5, ': older', 700)
+  put(6, ': expired', 721)
+  put(7, ': cut off', 1, '# Session Handoff')
+  let s = await options('manyA-0')
+  assert.match(s.asked[0].question, /5 other chats of this folder left one \(the 3 newest are listed\)/)
+  assert.deepEqual(s.asked[0].options, [`${'long title '.repeat(20).slice(0, 59)}… (2m ago)`, 'same (3m ago)', 'same (3m ago) #2', 'Keep this chat'])
+  // Each of the equal ones is its own handoff
+  s = await boot('/w/many', 'manyB-0', { ask: (_q, o) => o[2] })
+  await s.run('handoff', 'continue')
+  assert.match(sentText(s), /number 3$/)
+  files.set('/home/.claude/mods-data/recording.json', JSON.stringify({ on: true }))
+  put(1, '', 1)
+  put(2, ': mail to jan.novak@example.com', 1)
+  s = await options('manyC-0')
+  files.delete('/home/.claude/mods-data/recording.json')
+  assert.ok(s.asked[0].options.includes('no title (1m ago)'), s.asked[0].options.join(' | '))
+  assert.ok(!s.asked[0].options.join().includes('novak'), s.asked[0].options.join(' | '))
+})
+
+await check('the band pressed while the picked handoff is being sent does not bring it back', async () => {
+  const s = await waitingIn('askl', 1, { onSubmit: async () => (onPress(), await settle()) })
+  await s.step()
+  await s.render()
+  const { onPress } = s.buttons.get('continue')
+  onPress()
+  await settle()
+  await s.answer(s.asked[0].options[0])
+  await settle()
+  assert.deepEqual(whoSent(s), ['chat ASKL1'])
+  assert.ok(!keys(await s.render()).has('continue'))
+})
+
+await check('a clear that fails after the pick: the next continue sends the picked one without a second question', async () => {
+  const s = await waitingIn('aski', 1, { onClear: () => Promise.reject(new Error('refused')) })
+  await s.run('handoff', 'continue')
+  await s.answer(s.asked[0].options[0])
+  assert.ok(s.log.some((l) => l.startsWith('toast:This chat could not be cleared')), s.log.join(' | '))
+  assert.deepEqual(s.unused(), [1])
+  await saveAs(s.cwd, 'askinewer-0', 'chat NEWER')
+  s.opts.onClear = null
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 1)
+  assert.deepEqual(whoSent(s), ['chat ASKI1'])
+})
+
+await check('a prompt that comes while the question is open goes on: typed, or another chat\'s', async () => {
+  const s = await waitingIn('askj', 1)
+  await s.run('handoff', 'continue')
+  assert.equal((await s.fire('prompt.submit', { text: 'never mind', origin: { kind: 'composer' } })).drop, undefined)
+  assert.equal((await peer(s, 'done')).drop, undefined)
+})
+
+await check('the footer and the compact band say that the waiting handoff is another chat\'s', async () => {
+  const shown = async (s) => {
+    await s.step()
+    await s.fire('ui.render', { component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 40 } }, (h) => h.filter && h.filter.component === 'AbovePrompt')
+    const footer = await s.fire('ui.render', { component: 'SessionMode', props: { modes: [] } }, (h) => h.filter && h.filter.component === 'SessionMode', (e) => e.props.modes.join())
+    return [s.buttons.get('continue').label, footer]
+  }
+  assert.deepEqual(await shown(await waitingIn('askk', 1, { select: true })), ['other chat', "another chat's handoff waits · /handoff continue"])
+  assert.deepEqual(await shown(await boot('/w/askk', 'askk1-0', { select: true })), ['continue', 'handoff ready · /handoff continue'])
 })
 
 await check('pruning on start: a used latest file goes, an unreadable one only by age', async () => {
@@ -2968,7 +3182,7 @@ await check('a typed /clear and a report in the new chat: it has nothing of its 
   say([{ role: 'user', text: wrapped('done'), toolUses: [] }, { role: 'assistant', text: 'Noted.', toolUses: [] }])
   await turn('n1')
   assert.deepEqual(await goOn(), [])
-  assert.match(texts(await s.render()), /nothing of its own to hand off/)
+  assert.match(texts(await s.render()), /nothing of its own to hand off, and this folder's last handoff/)
   assert.deepEqual(await goOn(), ['write 1'])
 })
 
@@ -4112,7 +4326,7 @@ await check('an empty chat writes no handoff over one of its folder not sent yet
   await s.run('handoff')
   assert.equal(s.prompts.length, 0, 'the model is not asked')
   assert.ok(!cleared(s.log))
-  assert.match(texts(await s.render()), /nothing of its own .*\/handoff continue/)
+  assert.match(texts(await s.render()), /nothing of its own .*another chat's handoff waits .*\/handoff continue asks/)
   assert.ok(!latestFor('/w/empty', 'em000002'))
   await s.run('handoff', 'continue')
   assert.deepEqual(whoSent(s), ['chat EM'])
@@ -4877,7 +5091,7 @@ await check('clear and continue sends the handoff and runs no skill used before 
   const s = await boot('/w/rev', 'rev00001-0')
   await s.run('caveman:caveman', 'ultra')
   // Nothing about the skill is kept for the fresh chat
-  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && k !== 'rev00001-0:due'), [])
+  assert.deepEqual([...states.keys()].filter((k) => k.startsWith('rev00001-0:') && !/:(due|loaded)$/.test(k)), [])
   await s.run('handoff')
   assert.ok(s.log.includes('run:clear'), s.log.join(' | '))
   assert.ok(!s.log.some((l) => l.startsWith('run:') && l !== 'run:clear'), s.log.join(' | '))
@@ -5104,6 +5318,23 @@ await check('a handoff that could not be sent: no /goal into the empty chat, and
   assert.match(line, /not set in this chat yet/)
   assert.ok(!/Cache Keeper sets it again/.test(s.fills[0].text))
   assert.match(s.fills[0].text, /^Start your reply to this message/m, 'the first reply is asked there too')
+})
+
+await check('a goal of this chat stays behind when another chat\'s handoff goes in, and goes along with its own after a restart', async () => {
+  const goals = (s) => s.commands.filter((c) => c.command === 'goal')
+  await saveAs('/w/goal2', 'gf000001-0', 'chat GF')
+  files.set('/t/gf000002-0.jsonl', SET + '\n')
+  const b = await boot('/w/goal2', 'gf000002-0', { transcript: '/t/gf000002-0.jsonl' })
+  await b.run('handoff', 'continue')
+  assert.deepEqual(whoSent(b), ['chat GF'])
+  assert.equal(goalLine(b), undefined)
+  assert.deepEqual(goals(b), [])
+  await saveAs('/w/goal2', 'gf000003-0', 'chat GH')
+  const own = await boot('/w/goal2', 'gf000003-0', { transcript: '/t/gf000002-0.jsonl' })
+  await own.run('handoff', 'continue')
+  assert.deepEqual(whoSent(own), ['chat GH'])
+  assert.deepEqual(goals(own), [{ command: 'goal', args: COND }])
+  files.delete('/t/gf000002-0.jsonl')
 })
 
 await check('the desktop band keeps its auto clear tag and keep-warm Select, and no skill tags', async () => {

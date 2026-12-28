@@ -87,11 +87,12 @@ const H = {
   text: '',
   path: '',
   fid: '', // id of the latest-*.json entry this handoff came from or went to
-  mine: false, // this chat's own handoff (its file, one it wrote, one it started sending), not a folder fallback it merely loaded
+  mine: false, // this chat's own handoff (its file, one it wrote, one the person picked for it), not a folder fallback it merely loaded
   file: '', // that entry's file: it is marked used there, whatever id this chat has by then
   plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
   at: 0, // when it was made
   fromDisk: false, // loaded from latest-*.json, not made in this chat
+  asking: false, // the question which other chat's handoff to continue with is open
   continuing: false,
   // the handoff is in and this chat clears and continues next; 'stale': a turn
   // ran since, so that handoff is out of date
@@ -264,6 +265,18 @@ async function keepDue($, after = P.pending || (P.phase === 'working' ? P.after 
     return isMine && (was || after) && { by: me, id: S.id, after, inTurn: S.working && S.turnId !== overId, at }
   })
   return isMine
+}
+
+// The `me` of the module loaded last. DUE_REF names it only while something is due; a question open
+// across a reload has nothing due
+const LOADED_REF = { plugin: 'cache-keeper', key: 'loaded' }
+async function isReplaced($) {
+  try {
+    const { value } = await $.state.get(LOADED_REF)
+    return value !== undefined && value !== me
+  } catch {
+    return false // no state
+  }
 }
 
 // Takes over the record of what the module before this one had due, for takeDue to go on with
@@ -526,20 +539,29 @@ async function latestEntries($) {
   return out
 }
 
+// The unused ones among other chats' entries, newest first
+const unusedOf = (others) => others.filter((e) => e.saved && e.saved.at).sort((a, b) => b.saved.at - a.saved.at)
+const isComplete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
+const isFresh = (e) => now - e.saved.at <= LATEST_MAX_AGE
+
+// H holds another chat's handoff: it goes in only once the person picked it
+function isForeign() {
+  return H.fromDisk && !H.mine
+}
+
 // Makes H hold this chat's latest handoff when it made none of its own; a chat
-// without one (a restart, a rewind or /clear gave it a new id) takes the folder's
-// newest unused one. Resolves to '' when a handoff is ready, else to the reason,
-// as a sentence.
+// with no file under its id (a new chat, a fork, any chat since its last /clear)
+// takes the folder's newest unused one, another chat's (isForeign). Resolves to ''
+// when a handoff is ready, else to the reason, as a sentence.
 async function loadLatestHandoff($) {
   if (H.text && !H.fromDisk) return ''
   if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
   const { own, others, unreadable } = await latestEntries($)
-  const unused = others.filter((e) => e.saved && e.saved.at).sort((a, b) => b.saved.at - a.saved.at)
+  const unused = unusedOf(others)
   // The id changed since this chat took its handoff (/clear, a failed send): that one is still its own
   const held = H.mine ? H.file : ''
   // An incomplete newest one must not hide an older good one
-  const complete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
-  const pick = own || unused.find((e) => e.file === held && now - e.saved.at <= LATEST_MAX_AGE) || unused.find(complete) || unused[0] || null
+  const pick = own || unused.find((e) => e.file === held && isFresh(e)) || unused.find(isComplete) || unused[0] || null
   if (!pick && unreadable) return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
   const saved = pick && pick.saved
   H.text = ''
@@ -550,8 +572,8 @@ async function loadLatestHandoff($) {
   if (!pick) return others.length ? 'The last handoff was already used or is out of date.' : 'No handoff is saved for this folder.'
   if (!saved || !saved.at) return 'The last handoff was already used or is out of date.'
   const where = saved.path ? ` It is saved at ${saved.path}.` : ''
-  if (typeof saved.text !== 'string' || saved.text.length < HANDOFF_MIN) return 'The saved handoff is incomplete.' + where
-  if (now - saved.at > LATEST_MAX_AGE) return `The last handoff is older than ${LATEST_HOURS} hours.` + where
+  if (!isComplete(pick)) return 'The saved handoff is incomplete.' + where
+  if (!isFresh(pick)) return `The last handoff is older than ${LATEST_HOURS} hours.` + where
   H.text = saved.text
   H.path = saved.path || ''
   H.fid = saved.fid || ''
@@ -884,7 +906,7 @@ async function runPipeline($, after = 'ask') {
     const { messages, rows, hasGap } = read
     if (isEmptyChat(read) && !(await loadLatestHandoff($))) {
       wasTyped = false // that handoff lacks nothing of such a chat
-      throw new Error(`this chat has nothing of its own to hand off, and this folder's last handoff was not sent yet: /${names.handoff} continue sends it`)
+      throw new Error(`this chat has nothing of its own to hand off, and ${isForeign() ? `another chat's handoff waits in this folder: /${names.handoff} continue asks about it` : `this folder's last handoff was not sent yet: /${names.handoff} continue sends it`}`)
     }
     const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
     const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
@@ -1151,7 +1173,68 @@ async function handoffReady($) {
     $.ui.toast('Claude is still working. Clear and continue once this turn ends.', { timeoutMs: 8000 })
     return false
   }
+  // Not the one picked: that one was used or ran out meanwhile
+  if (isForeign()) {
+    $.ui.toast(`Nothing was cleared: the handoff you picked is used or out of date by now. Type /${names.handoff} continue to pick another.`, { timeoutMs: 8000 })
+    return false
+  }
   return true
+}
+
+const KEEP_CHAT = 'Keep this chat'
+const PICKS_MAX = 3 // the dialog takes four options, one of them keeps the chat
+
+// Asks which other chat's handoff to clear this chat for, and makes the picked one the held one, for
+// handoffReady to read again. False when nothing is to be cleared.
+async function pickForeign($) {
+  const { id } = S
+  const waiting = unusedOf((await latestEntries($)).others).filter((e) => isComplete(e) && isFresh(e))
+  if (!waiting.length) return true // used up meanwhile: handoffReady says so
+  const picks = new Map()
+  for (const e of waiting.slice(0, PICKS_MAX)) {
+    const title = clip(mask((/^# Session Handoff[: \t]*(.*)$/m.exec(e.saved.text) || [])[1] || ''), 60) || 'no title'
+    const label = `${title} (${minutes(now - e.saved.at)} ago)`
+    // The dialog takes no two equal labels
+    let unique = label
+    for (let i = 2; picks.has(unique); i++) unique = `${label} #${i}`
+    picks.set(unique, e)
+  }
+  const others = waiting.length === 1 ? 'another chat of this folder left one. Clear this chat and continue with it?' : `${waiting.length} other chats of this folder left one${waiting.length > PICKS_MAX ? ` (the ${PICKS_MAX} newest are listed)` : ''}. Clear this chat and continue with one of them?`
+  let answer = ''
+  try {
+    answer = await $.ui.ask(`This chat has no handoff of its own to continue with, but ${others}`, { header: 'Handoff', options: [...picks.keys(), KEEP_CHAT] })
+  } catch {
+    // dismissed, or nobody to ask (a -p run)
+  }
+  const picked = picks.get(answer)
+  if (!picked) {
+    $.ui.toast(`Nothing was cleared: this chat stays as it is. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 8000 })
+    return false
+  }
+  const isOut = await isReplaced($)
+  if (isOut || S.id !== id || S.working || handoffInFlight() || (H.text && !H.fromDisk)) {
+    $.ui.toast(`Nothing was cleared: this chat went on, or Cache Keeper reloaded, while the question was open. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 10000 })
+    return false
+  }
+  Object.assign(H, { file: picked.file, mine: true })
+  return true
+}
+
+// Clear and continue, as pressed: another chat's handoff is asked about first. Outside
+// H.continuing: a question nobody answers must not hold this chat's prompts.
+async function continueAsked($) {
+  if (H.continuing) return
+  now = await $.clock.now()
+  if (!(await loadLatestHandoff($)) && isForeign() && !S.working) {
+    if (H.asking) return
+    H.asking = true
+    try {
+      if (!(await pickForeign($))) return
+    } finally {
+      H.asking = false
+    }
+  }
+  return clearAndContinue($)
 }
 
 function setPhase($, phase) {
@@ -1196,8 +1279,9 @@ async function clearAndSend($) {
   if (!(await handoffReady($))) return !!H.clearDue && S.working
   // Taken before /clear empties H; git reads while the chat clears
   const live = liveState($).catch(() => '')
-  // Read before /clear takes the goal off and the chat gets a new transcript
-  const goal = await activeGoal($)
+  // Read before /clear takes the goal off and the chat gets a new transcript. Not for
+  // another chat's handoff: Claude would push that chat's work toward this one's goal
+  const goal = !H.fromDisk || H.file === latestPath() ? await activeGoal($) : ''
   // A handoff from disk carries its own plan, not the sender's
   const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
   const head = continuationHead(plan, goal)
@@ -1274,6 +1358,7 @@ async function continueRequest($) {
   if (why) return { text: `${why} Type /${names.handoff} to make one.` }
   if (S.working) return { text: 'Claude is still working. Run it again once this turn ends.' }
   clearAndContinueLater($, 50)
+  if (isForeign()) return { text: 'This chat has no handoff of its own to continue with: pick another chat\'s in the question. Nothing is cleared before that.' }
   return { text: 'Clearing this chat and continuing with the last handoff.' }
 }
 
@@ -1303,7 +1388,7 @@ function clearAndContinueLater($, ms, due = false) {
       due = true
       H.clearDue = 'stale'
     }
-    const go = due && H.clearDue === 'stale' ? refreshHandoff($) : clearAndContinue($)
+    const go = !due ? continueAsked($) : H.clearDue === 'stale' ? refreshHandoff($) : clearAndContinue($)
     go.catch((err) => $.ui.toast('Could not clear and continue: ' + errText(err), { timeoutMs: 8000 }))
   })
 }
@@ -1719,6 +1804,13 @@ function handoffLabel() {
   return P.pending ? 'handoff queued' : P.phase === 'working' ? 'handoff running' : 'handoff'
 }
 
+// Another chat's handoff says so: its press asks first
+function continueLabel(compact) {
+  if (H.continuing) return 'clearing'
+  if (isForeign()) return compact ? 'other chat' : 'continue another chat'
+  return compact ? 'continue' : 'clear and continue'
+}
+
 // The band's "clear and continue": a handoff loaded from an earlier chat, or
 // this chat's once its card is closed (the ready card has its own button).
 // After "Keep chat" it is gone: the person chose to stay, and /handoff continue
@@ -1726,7 +1818,7 @@ function handoffLabel() {
 function continueButton($, Button, extra = {}) {
   if (!H.continuing && (!H.text || H.kept || P.phase === 'ready')) return null
   // A press while it clears does nothing: clearAndContinue lets one run in
-  return Button({ key: 'continue', label: H.continuing ? 'clearing' : 'clear and continue', plain: true, ...extra, onPress: () => clearAndContinueLater($, 0) })
+  return Button({ key: 'continue', label: continueLabel(), plain: true, ...extra, onPress: () => clearAndContinueLater($, 0) })
 }
 
 // A card of the desktop band: a caption over one row of what it holds. Its
@@ -1901,7 +1993,7 @@ function deskCards($, els, { st, ttl, big }, level, squeeze) {
   // The handoff is the main action once the context is large or a send would
   // rewrite it; a plain Button would draw the same either way
   const urgent = !handoffInFlight() && (S.ctx >= CTX_URGENT || coldBig)
-  const contLabel = H.continuing ? 'clearing' : compact ? 'continue' : 'clear and continue'
+  const contLabel = continueLabel(compact)
   const cont = continueButton($, Button, { label: contLabel })
   const autoLabel = compact ? 'auto' : AUTO_CLEAR_LABEL
   card('card-next', 'Next chat', [
@@ -2456,6 +2548,11 @@ export function register(on, options) {
     me = now = await $.clock.now()
     // Above the last module's also once the clock was set back, or this one gives way to it for good
     await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
+    try {
+      await $.state.set(LOADED_REF, me)
+    } catch {
+      // no state
+    }
     // Before another hook of this module can write over it
     await claimDue($)
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
@@ -2788,8 +2885,8 @@ export function register(on, options) {
   })
 
   // /handoff runs the handoff and then clears and continues; /handoff continue does
-  // the second half, with this chat's handoff or the folder's last one (also
-  // after a restart).
+  // the second half, with this chat's handoff (also after a restart) or another
+  // chat's the person picks.
   // Both run off the hook: a command started inside a hook the session is
   // waiting on is refused.
   on('command.run', { command: ['handoff', 'ck-handoff'] }, async ($, e) => {
@@ -2953,7 +3050,7 @@ function footerLabel() {
   else if (st.kind === 'cold' && big) parts.push(`cache cold · rewrite ≈ ${money(rewriteCost(S.ctx, S.model, ttlMin()))}`)
   const high = S.rateLimits.filter((l) => (l.percentUsed || 0) >= 80)
   if (high.length) parts.push(limitsText(high))
-  if (H.text) parts.push(`handoff ready · /${names.handoff} continue`)
+  if (H.text) parts.push(`${isForeign() ? "another chat's handoff waits" : 'handoff ready'} · /${names.handoff} continue`)
   return parts.join(' · ')
 }
 
