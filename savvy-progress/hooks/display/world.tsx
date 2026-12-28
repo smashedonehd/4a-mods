@@ -44,6 +44,7 @@ export const world = (on: Parameters<TestBody>[1], o: Options = {}) => {
     offer: '250k' as string | undefined,
     // While one of these is held, what it stands before does not answer: a drawing, a command, the settings, the store, the usage
     stop: undefined as Promise<void> | undefined,
+    isHeld: false, // a drawing waits for `stop`
     gate: undefined as Promise<void> | undefined,
     slow: undefined as Promise<void> | undefined,
     slowStore: undefined as Promise<void> | undefined,
@@ -67,7 +68,10 @@ export const world = (on: Parameters<TestBody>[1], o: Options = {}) => {
     w.wrote.push([e.key, e.value])
     return next(e)
   })
-  on('fs.read', async (_$, e) => (e.path.endsWith('gate') && await w.stop, { deny: 'no file' }) as never)
+  on('fs.read', async (_$, e) => {
+    if (e.path.endsWith('gate')) { w.isHeld = Boolean(w.stop); await w.stop }
+    return { deny: 'no file' } as never
+  })
   on('fs.write', (_$, e) => ({ value: void (w.files[e.path.split(/[\\/]/).at(-1)!] = String((e as { text?: string }).text)) }) as never)
   on('store.get', async (_$, e) => { const value = w.store[e.key]; await w.slowStore; return { value } as never })
   on('store.set', (_$, e) => (o.isStoreFull ? { deny: 'full' } : { value: void (w.store[e.key] = e.value) }) as never)
@@ -140,15 +144,18 @@ export const click = async (ui: Ui, key: string, isFine = true) => {
 export const doubleClick = async (w: ReturnType<typeof world>, ui: Ui, key: string) => {
   const at = await middleOf(ui, await nameOf(ui, key))
   let go = () => {}
+  w.isHeld = false
   w.stop = new Promise<void>(done => { go = done })
-  const all: Promise<unknown>[] = []
-  for (const type of ['down', 'up', 'down', 'up'] as const) {
-    all.push(ui.pointer({ ...at, type, button: 'left' }))
-    await wait(40)
-  }
+  const press = (type: 'down' | 'up') => ui.pointer({ ...at, type, button: 'left' })
+  await press('down')
+  const first = press('up') // it ends with that drawing
+  for (let i = 0; i < 1000 && !w.isHeld; i++) await wait(1)
+  await press('down')
+  const second = press('up')
+  await Promise.race([second, wait(500)]) // one that counts would wait for the drawing too
   go()
   w.stop = undefined
-  await Promise.all(all)
+  await Promise.all([first, second])
   await w.clock.settle()
   await ui.redraw()
 }
