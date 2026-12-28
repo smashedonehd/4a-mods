@@ -64,8 +64,8 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
 // (reading a part of a file fails: true, or the one path that does), onRead (awaited with
-// the path of each part read), onList (awaited before a folder is listed, with fire and its
-// path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
+// the path of each part read), onEnv (awaited at each look at the environment, with fire), onList (awaited
+// before a folder is listed, with fire and its path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
@@ -126,7 +126,7 @@ async function boot(cwd, id, opts = {}) {
         ]
       },
     },
-    env: { get: async (k) => (k === 'USERPROFILE' ? home : '') },
+    env: { get: async (k) => (opts.onEnv && (await opts.onEnv(fire)), k === 'USERPROFILE' ? home : '') },
     session: {
       id: async () => id,
       cwd: async () => cwd,
@@ -3522,7 +3522,9 @@ await check('a turn started by a report leaves the chat\'s handoff out of date o
     const first = await boot(cwd, id, { fork: async () => (name === 'writing' && (await new Promise((r) => (write = r))), { isAnswered: true, text: goodFor('chat OLD') }) })
     if (name !== 'writing') await first.run('handoff', 'keep')
     await old(first, () => write(), id)
+    const marked = mtimes.get(latestFor(cwd, id))
     const s = await loadedIn(cwd, id)
+    assert.equal(mtimes.get(latestFor(cwd, id)), marked, 'not marked before, nor again')
     await now(s)
     assert.equal(await bandLabel(s), 'clear and continue', name)
     assert.match(latestOf(cwd, id).text, /chat OLD/, 'there for another chat still')
@@ -4050,6 +4052,42 @@ await check('a held message that did not go in leaves the handoff as good as it 
   }
 })
 
+await check('a prompt and its turn heard while the module still loads, before it has read the chat\'s handoff, leave that one out of date, also for the next module', async () => {
+  const events = [{ text: 'next thing', origin: { kind: 'composer' } }, { text: wrapped('done'), isMeta: true, origin: { kind: 'peer' } }]
+  for (const [i, [ev, on]] of events.flatMap((ev) => [[ev, 'onEnv'], [ev, 'onList']]).entries()) {
+    const id = `early00${i}-0`
+    await saveAs('/w/early', id, 'chat OLD')
+    let isHeard = false
+    const s = await loadedIn('/w/early', id, {
+      [on]: async (fire) => {
+        if (isHeard) return
+        isHeard = true
+        await fire('prompt.submit', { wait: false, ...ev })
+        await fire('turn.start', { turnId: 't1' })
+        await fire('turn.complete', { reason: 'answer', turnId: 't1' })
+      },
+    })
+    assert.equal(latestOf('/w/early', id).isStale, true, `${on} ${i}`)
+    await goOnIn(s)
+    assert.deepEqual([whoSent(s), s.asked], [['chat FRESH'], []], `${on} ${i}`)
+  }
+})
+
+await check('the old module\'s word that its handoff is out of date counts though the new one has read the entry before it', async () => {
+  const old = await saveAs('/w/lateword', 'lateword-0', 'chat OLD')
+  let go
+  const gate = new Promise((r) => (go = r))
+  const { write } = old.fs
+  old.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  const started = peer(old, 'done').then(() => old.fire('turn.start', { turnId: 't5' }))
+  const s = await loadedIn('/w/lateword', 'lateword-0', { status: 'busy' })
+  go()
+  await started
+  await s.end({ turnId: 't5' })
+  await goOnIn(s)
+  assert.deepEqual([whoSent(s), s.asked], [['chat FRESH'], []])
+})
+
 await check('the toast about the handoff of a chat you left promises no continue there when its latest copy could not be written, and names the draft when it was not written at all', async () => {
   const { s, write } = await waiting('/w/nocopy', 'nocopy01-0')
   const { write: put } = s.fs
@@ -4090,6 +4128,32 @@ await check('the toast about the handoff of a chat you left promises no continue
   const failed = texts(await c.render())
   assert.match(failed, /nodraft2\.draft\.md/)
   assert.ok(!failed.includes('nodraft1'), failed)
+})
+
+await check('the start of a resumed session heard while the module still loads leaves the chat\'s handoff good', async () => {
+  // Before the module has read the session's id, and as it reads the folder
+  for (const on of ['onEnv', 'onList']) {
+    const id = `start${on.toLowerCase()}-0`
+    await saveAs('/w/start', id, 'chat OLD')
+    let isHeard = false
+    const s = await loadedIn('/w/start', id, { [on]: async (fire) => !isHeard && ((isHeard = true), await fire('classic.SessionStart', { source: 'resume', session_id: id })) })
+    assert.ok(isHeard)
+    await goOnIn(s)
+    assert.deepEqual([whoSent(s), s.asked, s.prompts.length], [['chat OLD'], [], 0], on)
+    assert.ok(!latestOf('/w/start', id).isStale)
+  }
+})
+
+await check('a chat after /clear puts no mark on the file of the chat before it when it reads the folder again', async () => {
+  await saveAs('/w/nomark', 'nomark01-0', 'chat OLD')
+  const s = await loadedIn('/w/nomark', 'nomark01-0')
+  await s.clearChat('nomark02-0')
+  await peer(s, 'done')
+  await ranTurn(s)
+  s.opts.onClear = refuse
+  await goOnIn(s)
+  assert.equal(s.prompts.length, 1, 'read again, and a fresh one first')
+  assert.deepEqual([!!latestOf('/w/nomark', 'nomark01').at, latestOf('/w/nomark', 'nomark01').isStale], [true, undefined])
 })
 
 await check('a reload while what was held is being sent loses and doubles none of it', async () => {

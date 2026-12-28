@@ -595,7 +595,8 @@ async function wentOn($) {
 // with no file under its id (a new chat, a fork, any chat since its last /clear)
 // takes the folder's newest unused one, another chat's (isForeign). Resolves to ''
 // when a handoff is ready, else to the reason, as a sentence.
-async function loadLatestHandoff($) {
+// ran: the chat's as this read began.
+async function loadLatestHandoff($, ran = S.chat.ran) {
   if (H.text && !H.fromDisk && isOwn()) return ''
   if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
   const { chat } = S
@@ -623,11 +624,14 @@ async function loadLatestHandoff($) {
   H.path = saved.path || ''
   H.fid = saved.fid || ''
   H.file = pick.file
-  if (!isHeld(pick)) Object.assign(H, pick === own ? { chat: S.chat, ran: saved.isStale ? -1 : S.chat.ran } : { chat: null, ran: -1 })
+  if (!isHeld(pick)) Object.assign(H, pick === own ? { chat: S.chat, ran } : { chat: null, ran: -1 })
+  if (pick === own && saved.isStale) H.ran = -1 // also when the module before this one marked it only now
   H.plan = typeof saved.plan === 'string' ? saved.plan : null
   H.at = saved.at
   H.fromDisk = true
   H.kept = false
+  // Something ran while it was read
+  if (pick === own && !saved.isStale && !isGood()) await dropLatestHandoff($, H.fid, H.file, true)
   return ''
 }
 
@@ -2614,6 +2618,7 @@ export function register(on, options) {
   if (options && offerTokens(options.handoffOfferAt) !== null) offerChoice = options.handoffOfferAt
 
   on('session.start', async ($, e, next) => {
+    const { chat } = S
     me = now = await $.clock.now()
     // Above the last module's also once the clock was set back, or this one gives way to it for good
     await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
@@ -2634,7 +2639,8 @@ export function register(on, options) {
     S.label = basename(S.cwd)
     S.model = await $.session.model()
     // A handoff saved before a restart shows up on the band and in /handoff continue
-    await loadLatestHandoff($)
+    // What ran here before this read is not in it. The start of a resumed session, if heard first, has put another chat in S
+    await loadLatestHandoff($, S.chat === chat ? 0 : S.chat.ran)
     try {
       await loadSettings($)
     } catch (err) {
