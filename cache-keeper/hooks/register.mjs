@@ -309,6 +309,8 @@ async function takeDue($) {
   await readUsage($)
   claimed = null
   P.pending = due.after
+  // The old module knew of no turn, and nothing of one was heard here
+  if (due.inTurn === false && !S.turnId) S.working = false
   if (S.working) return startLanding()
   offHook($, () => {
     const after = P.pending
@@ -2825,6 +2827,11 @@ export function register(on, options) {
   // Each main-loop request: did it read the cache, or rewrite it?
   on('turn.step', async function* ($, e, next) {
     const startedAt = await $.clock.now()
+    // A turn let go though it runs (its Stop hooks sent Claude back): the handoff waits for its end after all
+    if (!e.agentId && !S.turnId && (handoffInFlight() || H.clearDue)) {
+      S.working = true
+      await wentOn($)
+    }
     if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
     const result = yield* next(e)
     if (e.agentId || !result) return result

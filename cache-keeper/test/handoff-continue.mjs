@@ -5803,6 +5803,67 @@ await check('a turn that runs on over the reload is waited for, agents at work o
   assert.equal(timers.length, 0)
 })
 
+await check('a fresh handoff taken over at a tick while agents work is written in a session that draws no band too: the old module said that no turn runs', async () => {
+  const ticks = []
+  const writes = [gated(), gated()]
+  let n = 0
+  const r = await reloaded('rl000084-0', async (s, oldTimers) => {
+    await s.end({ turnId: 'busy' })
+    await s.run('handoff')
+    await flush(oldTimers)
+    await s.fire('turn.start', { turnId: 't1' })
+    await writes[0].open()
+    await flush(oldTimers)
+  }, { fork: () => writes[n++].fork() }, { status: 'busy', ticks })
+  await r.old.end({ turnId: 't1' })
+  await flush(r.oldTimers)
+  await ticks[0]()
+  // The agents' own steps are no turn of the chat, before it is written or while it is
+  await r.next.step('sub', 1000, 'agent-1')
+  while (r.timers.length && !r.next.prompts.length) await (r.timers.shift()(), await r.next.step('sub', 1000, 'agent-1'), settle())
+  await flush(r.timers)
+  assert.deepEqual([r.next.prompts.length, r.clears()], [1, 1])
+  // A turn heard here since runs, whatever the record says
+  const later = []
+  const on = await reloaded('rl000085-0', (s) => s.end({ turnId: 'busy' }), {}, { status: 'busy', ticks: later })
+  await on.next.fire('turn.start', { turnId: 't2' })
+  states.set('rl000085-0:due', { version: 9, value: { by: 1, id: 'rl000085-0', after: 'clear', inTurn: false, at: T } })
+  await later[0]()
+  await flush(on.timers)
+  assert.equal(on.forks(), 0)
+  await on.next.end({ turnId: 't2' })
+  await flush(on.timers)
+  assert.deepEqual([on.forks(), on.clears()], [1, 1])
+})
+
+await check('a turn let go in its Stop hooks that goes on after all: its next step says so, nothing is cleared in it, and a fresh handoff goes at its end', async () => {
+  // The step comes while the handoff is written, or once it is in and the clear is next
+  for (const [id, isIn] of [['rl000086-0', false], ['rl000087-0', true]]) {
+    const g = gated()
+    let n = 0
+    const r = await reloaded(id, (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: false, fork: () => (++n === 1 ? g.fork() : Promise.resolve({ isAnswered: true, text: goodFor('chat FRESH') })) })
+    while (r.timers.length && !r.next.prompts.length) await (r.timers.shift()(), settle())
+    assert.equal(r.next.prompts.length, 1, 'the band said that no turn runs')
+    if (isIn) await g.open()
+    r.next.opts.isWorking = true
+    await r.next.step('sub', 1000, 'agent-1') // an agent's is not this turn's
+    await r.next.step('busy')
+    if (!isIn) await g.open()
+    await flush(r.timers)
+    assert.deepEqual([r.clears(), r.next.prompts.length], [0, 1], id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.clears(), whoSent(r.next)], [1, ['chat FRESH']], id)
+  }
+  // Only a turn not heard of: a step told late, of one that ended here, holds nothing up
+  const { s, write, clears } = await waiting('/w/rl88', 'rl000088-0')
+  await ranTurn(s)
+  await s.run('handoff')
+  await s.step('t1')
+  await write()
+  assert.deepEqual([clears(), s.prompts.length], [1, 1])
+})
+
 await check('a reload in the save starts no second handoff', async () => {
   const id = 'rl000075-0'
   const oldTimers = []
