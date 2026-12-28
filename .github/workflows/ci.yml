@@ -55,10 +55,8 @@ jobs:
           exit $fail
 
   # The mods are modules loaded by Claude Code's hooks engine (no package.json). This job checks
-  # the syntax of the .mjs files and runs their plain node tests, checks that every marketplace
-  # entry points at a plugin with a manifest and the hooks modules it names, and then has the
-  # Claude Code CLI load every mod's modules (`plugin validate`) and run its *.test.ts and
-  # *.test.tsx files (`plugin test`). Neither needs a login.
+  # the syntax of the .mjs files, runs their plain node tests, and checks that every marketplace
+  # entry points at a plugin with a manifest and the hooks modules it names.
   mods:
     name: mods
     runs-on: ubuntu-latest
@@ -110,6 +108,15 @@ jobs:
           print("\n".join(bad) or f"{len(m['plugins'])} plugins resolve")
           sys.exit(1 if bad else 0)
           PY
+
+  # The Claude Code CLI loads every mod's modules (`plugin validate`) and runs its *.test.ts and
+  # *.test.tsx files (`plugin test`). Neither needs a login. On Windows, because many tests act out
+  # a Windows home (C:/Users/...), which the CLI on Linux takes for a relative path.
+  plugins:
+    name: plugins
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
       - name: Install the Claude Code CLI
         run: npm install -g @anthropic-ai/claude-code@2.1.358
       - name: Every mod in the marketplace loads and passes its tests
@@ -118,7 +125,7 @@ jobs:
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: |
           failed=''
-          mods=$(jq -er '.plugins[].source' .claude-plugin/marketplace.json)
+          mods=$(node -p "require('./.claude-plugin/marketplace.json').plugins.map(p => p.source).join(' ')")
           for mod in $mods; do
             echo "::group::$mod"
             claude plugin validate "$mod" || failed+=" $mod (validate)"
