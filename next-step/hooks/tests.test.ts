@@ -27,17 +27,13 @@ test('the project folder of a file is the nearest one above it, up to the top', 
 })
 
 test('a folder gets a run only when no shell can read a command in its name', () => {
-  for (const name of ['.', 'web/app-1.2_b', 'two words', 'příliš žluťoučký', 'pr\u030ci\u0301lis\u030c', '日本', '@org/a+b,c=d', '-x']) expect(isPlain(name), name).toBe(true)
-  for (const c of '&|;<>()[]{}$`\'"%^!*?~#\\\n\u2019\u202e') expect(isPlain(`a${c}b`), JSON.stringify(c)).toBe(false)
+  for (const name of ['.', 'web/app-1.2_b', 'příliš', 'pr\u030ci\u0301lis\u030c', '日本', '@org/a+b,c', '-x']) expect(isPlain(name), name).toBe(true)
+  for (const c of ' =&|;<>()[]{}$`\'"%^!*?~#\\\n\u2019\u202e') expect(isPlain(`a${c}b`), JSON.stringify(c)).toBe(false)
 })
 
-test('the name of a folder stays one word, in quotes only where it needs its own', () => {
+test('the name of a folder stands wherever the command has {dir}, and is no option', () => {
   expect(commandFor('t {dir} .\\{dir} "{dir}"/x', 'one')).toBe('t one .\\one "one"/x')
-  // Inside a longer quoted word, between two of them, behind an escaped quote
-  expect(commandFor('t "$A/{dir}/x" "a" {dir} "b"', 'a b')).toBe('t "$A/a b/x" "a" "a b" "b"')
-  expect(commandFor("t '{dir}/x' \"it's\" {dir}/y", 'a b')).toBe("t 'a b/x' \"it's\" \"a b\"/y")
-  expect(commandFor('bash -c "t \\"{dir}\\" \'{dir}\'"', 'a b')).toBe('bash -c "t \\"a b\\" \'a b\'"')
-  expect(commandFor('t {dir}', '-x'), 'no option').toBe('t ./-x')
+  expect(commandFor('t {dir}', '-x')).toBe('t ./-x')
 })
 
 test('the shell gets the command as it is; on Windows it also says when a command is missing', () => {

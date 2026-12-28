@@ -32,17 +32,13 @@ export const projectOf = async (file: string, exists: (path: string) => Promise<
 
 /**
  * Whether a folder's name, which comes from the repository, says nothing to a shell. Quotes would not keep the others apart:
- * a command may hand the name on to a second shell (`bash -c "npm test --prefix {dir}"`).
+ * a command may hand the name on to a second shell (`bash -c "P={dir} npm test"`). There a space ends the word, and
+ * `{dir}/run` with a `=` in the name only sets a variable, which counts as green.
  */
-export const isPlain = (name: string) => /^[\p{L}\p{M}\p{N} _.,+@=\/-]*$/u.test(name)
+export const isPlain = (name: string) => /^[\p{L}\p{M}\p{N}_.,+@\/-]*$/u.test(name)
 
-/** The command for one folder with a plain name. One with a space is put in quotes where it stands in none; any other is not, as `.\"one"` is no path on Windows. */
-export const commandFor = (command: string, name: string): string => {
-  const dir = name.startsWith('-') ? `./${name}` : name
-  const word = dir.includes(' ') ? `"${dir}"` : dir
-  // What stands in quotes and what does not
-  return command.replace(/"(?:\\[^]|[^"\\])*"?|'[^']*'?|(?:\\[^]|[^"'\\])+/g, part => part.replaceAll('{dir}', /^["']/.test(part) ? dir : word))
-}
+/** The command for one folder with a plain name, which is no option either. */
+export const commandFor = (command: string, name: string): string => command.replaceAll('{dir}', name.startsWith('-') ? `./${name}` : name)
 
 /**
  * The program that runs a typed command line. `cmd` gets it in a variable, as quotes in an argument would be changed on

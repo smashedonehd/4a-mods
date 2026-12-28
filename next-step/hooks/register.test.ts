@@ -2759,14 +2759,14 @@ test('tests: without a command nothing runs, and what changed is not forgotten w
 
 test('tests: with {dir} one run for each touched project folder, and only the red one again', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, { 'tests /w/x/.git': 'claude plugin test {dir}' })
-  for (const f of ['one/.claude-plugin/plugin.json', 'its two/package.json', 'three/pyproject.toml']) w.files.add(`/w/x/${f}`)
+  for (const f of ['one/.claude-plugin/plugin.json', 'two/package.json', 'three/pyproject.toml']) w.files.add(`/w/x/${f}`)
   await start($)
-  for (const f of ['one/hooks/a.ts', 'one/b.ts', 'its two/src/deep/c.ts', 'scripts/d.ts']) await edit($, `/w/x/${f}`)
+  for (const f of ['one/hooks/a.ts', 'one/b.ts', 'two/src/deep/c.ts', 'scripts/d.ts']) await edit($, `/w/x/${f}`)
   w.suite = c => (c.includes('one') ? red() : GREEN)
   const text = await stop($)
-  expect(w.suites).toEqual(['/w/x: claude plugin test one', '/w/x: claude plugin test "its two"'])
+  expect(w.suites).toEqual(['/w/x: claude plugin test one', '/w/x: claude plugin test two'])
   expect(text).toContain('`claude plugin test one`')
-  expect(text).not.toContain('its two')
+  expect(text).not.toContain('test two')
   await edit($, '/w/x/one/b.ts')
   await stop($)
   expect(w.suites.slice(2)).toEqual(['/w/x: claude plugin test one'])
@@ -2787,7 +2787,7 @@ test('tests: with {dir} a changed file in no project folder starts no run', asyn
 
 test('tests: a folder in whose name a shell could read a command gets no run, and the person is told of it once', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, { 'tests /w/x/.git': 'npm test --prefix {dir}' })
-  const names = ['one', 'R & D', 'web/(old)']
+  const names = ['one', 'R & D', 'web/my app']
   for (const d of names) w.files.add(`/w/x/${d}/package.json`)
   await start($)
   for (let n = 0; n < 2; n++) {
@@ -2796,7 +2796,7 @@ test('tests: a folder in whose name a shell could read a command gets no run, an
   }
   expect(w.suites).toEqual(['/w/x: npm test --prefix one', '/w/x: npm test --prefix one'])
   const why = (name: string) => `\`npm test --prefix {dir}\` in /w/x was not started for the folder "${name}", as a shell could read a command in that name. That counts as no result, and holds nothing up.`
-  expect(said(w).map(l => JSON.parse(l).text)).toEqual([why('R & D'), why('web/(old)')])
+  expect(said(w).map(l => JSON.parse(l).text)).toEqual([why('R & D'), why('web/my app')])
   await type($, 'tests npm test')
   await stop($)
   expect(w.suites.slice(2), 'a command without {dir} runs for what waits').toEqual([RAN])
@@ -3037,11 +3037,11 @@ test('tests: files that a script wrote and Claude committed wait for a command t
 
 test('tests: on Windows they run in cmd', async ($, on) => {
   const w = world(on, { '/w/x': solo({ drive: 'C:' }) }, { 'tests /w/x/.git': 'npm test --prefix {dir}' })
-  w.files.add('/w/x/its own/package.json')
+  w.files.add('/w/x/own/package.json')
   await start($)
-  await edit($, 'C:\\w\\x\\its own\\a.ts')
+  await edit($, 'C:\\w\\x\\own\\a.ts')
   await stop($)
-  expect(w.suites).toEqual(['/w/x: cmd npm test --prefix "its own" & call exit %ERRORLEVEL%'])
+  expect(w.suites).toEqual(['/w/x: cmd npm test --prefix own & call exit %ERRORLEVEL%'])
 })
 
 test('tests: what is edited while they run is tested at the next stop', async ($, on) => {
