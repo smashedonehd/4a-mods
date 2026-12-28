@@ -115,6 +115,7 @@ jobs:
   plugins:
     name: plugins
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - name: Install the Claude Code CLI

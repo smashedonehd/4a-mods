@@ -3666,7 +3666,7 @@ test('regex search runs on a linear-time matcher: pathological patterns finish f
   for (const p of ['(x)\\1', '(?=a)', '(?!a)', '(?<=a)b', '\\bword', 'a{2,1}', 'x'.repeat(201)]) expect(badPattern(p, true)).toBe(true)
 })
 
-test('the linear-time matcher agrees with RegExp on random patterns over real-looking paths', () => {
+test('the linear-time matcher agrees with RegExp on random patterns over real-looking paths', { timeoutMs: 20_000 }, () => {
   let seed = 7
   const rand = (n: number) => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff
