@@ -1566,14 +1566,18 @@ async function startAutoHandoff($) {
 }
 
 // Stores one setting over what stands there now. This chat's copy of the others may be old, as another chat changes
-// them too, or the mod's own, when its start could not read them. In turn: two at once would each miss the other's
+// them too, or the mod's own, when its start could not read them. In turn: two at once would each miss the other's.
+// One the store never answers holds up the next for LIVE_TIMEOUT only
+const changed = {} // the settings changed here: a start that read the saved ones just before keeps these
 let storing = Promise.resolve()
 function storeSetting($, key) {
-  const store = async () => {
+  changed[key] = settings[key]
+  const store = async (before) => {
+    await soon($, before)
     const saved = await $.store.get('settings')
     await $.store.set('settings', { ...(saved && typeof saved === 'object' ? saved : settings), [key]: settings[key] })
   }
-  return (storing = storing.then(store, store))
+  return (storing = store(storing))
 }
 
 // Auto clear or the auto handoff turned on or off: a countdown that no longer
@@ -2655,11 +2659,9 @@ async function healStore($, err) {
 async function loadSettings($) {
   const saved = await $.store.get('settings')
   if (saved && typeof saved === 'object') {
-    Object.assign(settings, saved)
-    if (!(saved.autoV >= AUTO_V)) {
-      Object.assign(settings, { autoClear: true, autoHandoff: true, autoV: AUTO_V })
-      await $.store.set('settings', settings).catch(() => {})
-    }
+    const isOld = !(saved.autoV >= AUTO_V)
+    Object.assign(settings, saved, isOld && { autoClear: true, autoHandoff: true, autoV: AUTO_V }, changed)
+    if (isOld) await $.store.set('settings', settings).catch(() => {})
   }
   const rates = await $.store.get(CAL_KEY)
   if (rates && typeof rates === 'object') cal = { ...rates }

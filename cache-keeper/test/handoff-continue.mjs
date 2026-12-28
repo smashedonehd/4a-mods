@@ -6804,7 +6804,7 @@ await check('a press before the settings are read goes on untouched, and the sav
 
 await check('one setting stored is one setting changed: what another chat stored since stays', async () => {
   store.set('settings', { ...OFF })
-  const s = await boot('/w/st3', 'st000003-0')
+  const s = await boot('/w/st3', 'st000003-0', { pace: 100 })
   for (const [args, change] of [
     ['ttl 5', { ttlMin: 5 }],
     ['guard on', { guard: true }],
@@ -6832,6 +6832,39 @@ await check('one setting stored is one setting changed: what another chat stored
   await (await boot('/w/st4', 'st000004-0')).run('cache', 'autoclear off')
   const { autoClear, autoHandoff, autoV } = store.get('settings')
   assert.deepEqual([autoClear, autoHandoff, autoV], [false, true, 1])
+  store.set('settings', { ...OFF })
+})
+
+// The next read of the settings answers with what `answer` gives, when that is in
+const holdRead = (answer) => (store.get = (k) => (k === 'settings' ? (delete store.get, answer) : Map.prototype.get.call(store, k)))
+
+await check('a command run while the start reads the settings holds in this chat too, over old ones as well', async () => {
+  for (const [id, was, args, word] of [
+    ['st000005-0', THEIRS, 'guard on', /Cold-send guard: on/],
+    ['st000006-0', { ...THEIRS, autoV: undefined }, 'autoclear off', /Auto clear: off/],
+  ]) {
+    store.set('settings', { ...was })
+    let letGo
+    let fire
+    holdRead(new Promise((r) => (letGo = r)))
+    const starting = boot('/w/' + id, id, { onList: async (f) => void (fire ||= f) })
+    while (Object.hasOwn(store, 'get')) await settle()
+    await fire('command.run', { command: 'cache', args }, (h) => h.filter && [].concat(h.filter.command).includes('cache'))
+    letGo({ ...was })
+    assert.match((await (await starting).run('cache')).text, word)
+    const { guard, autoClear, bigTokens } = store.get('settings')
+    assert.deepEqual([guard, autoClear, bigTokens], [args === 'guard on', false, 400000])
+  }
+  store.set('settings', { ...OFF })
+})
+
+await check('a read of the settings that never answers holds up no later setting', async () => {
+  store.set('settings', { ...THEIRS })
+  const s = await boot('/w/st7', 'st000007-0', { pace: 100 })
+  holdRead(new Promise(() => {}))
+  s.run('cache', 'guard on')
+  await inTime('the next one', s.run('cache', 'alerts on'))
+  assert.deepEqual(store.get('settings'), { ...THEIRS, alerts: true })
   store.set('settings', { ...OFF })
 })
 
