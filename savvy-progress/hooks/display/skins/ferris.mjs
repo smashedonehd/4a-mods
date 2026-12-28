@@ -1,7 +1,7 @@
 // 20: a Ferris wheel at night by the water. It turns while the work goes on; when it is his turn it stands, a cabin is open at the
 // bottom, and the ring of its bulbs floods the evening over the words. The plan is the light in the wheel, a sector for each step
 import { at, flat, line, many, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, glow, grad, H, rowOf, text, widthOf } from '../kit.mjs'
+import { f1, figuresOf, glow, grad, rowOf, text, widthOf } from '../kit.mjs'
 
 const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const FAIR = {

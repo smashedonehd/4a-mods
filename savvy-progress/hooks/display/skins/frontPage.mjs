@@ -43,7 +43,7 @@ const press = (p, x, y, wide, foot) => {
 }
 
 const scene = p => {
-  const { s, w, high, face, low, mode, c, isSmall, url } = p
+  const { w, high, face, low, mode, c, isSmall, url } = p
   const isMain = face === 'main' && !low
   // The page ends 8 px above the buttons
   const TALL = low ? 66 : (p.words?.high ?? 184) - 8

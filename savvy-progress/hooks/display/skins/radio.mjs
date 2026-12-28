@@ -55,7 +55,7 @@ const knobDefs = glow(`${u}o`, [[0, '#000', 0.75], [0.7, '#000', 0.55], [1, '#00
   grad(`${u}l`, [[0, '#fff', 0.3], [0.35, '#fff', 0], [1, '#000', 0.45]], { x1: 0.3, x2: 0.7 })
 
 // The glass G with its brass frame: `lit` light around the pointer at `start`, `dy` down
-const glassOf = ({ c, mode, url }, G, inside) => {
+const glassOf = ({ mode, url }, G, inside) => {
   const box = (d, more) => `<rect x="${f1(G.x - d)}" y="${f1(G.y - d)}" width="${f1(G.w + d * 2)}" height="${f1(G.h + d * 2)}" rx="${f1(G.r + d)}" ${more}/>`
   return `<clipPath id="${u}x">${box(0, '')}</clipPath>` + box(5, 'fill="#000" fill-opacity=".4"') + `<path d="M${f1(G.x + 8)} ${f1(G.y + G.h + 5.5)}H${f1(G.x + G.w - 8)}" stroke="#fff" stroke-opacity=".16"/>` + box(3, `fill="${url('b')}"`) + box(0.8, 'fill="#1a0f06"') +
     `<g clip-path="${url('x')}">${rect(G.x, G.y, G.w, G.h, url(mode === 'work' ? 'g' : 'p'))}${inside}${rect(G.x, G.y, G.w, 16, url('k'))}${rect(G.x, G.y + G.h - 22, G.w, 22, url('e'))}` +

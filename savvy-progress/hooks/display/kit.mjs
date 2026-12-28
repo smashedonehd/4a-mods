@@ -4,7 +4,7 @@ import { EM } from './metrics.mjs'
 
 export const H = 184
 // Below this width a display draws its narrow form
-export const NARROW = 520
+const NARROW = 520
 export const isNarrow = w => w < NARROW
 
 export const f1 = v => +v.toFixed(1)

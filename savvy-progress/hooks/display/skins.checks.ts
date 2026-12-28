@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { State } from './facts'
-import { SKINS, skinOf, THUMB } from './skins.mjs'
+import { SKINS, THUMB } from './skins.mjs'
 import type { Draw, Face, Settings, Skin } from './skins.mjs'
 import { HARD, PAGE } from './states.mjs'
 

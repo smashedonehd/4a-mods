@@ -40,7 +40,7 @@ export const marksOf = ({ n, done, now }, wide, least) => {
 // Before every id and class. The app draws each picture alone, so its names need not differ from another's
 export const u = 'd'
 // Redraws a second while something moves: the wheel's rim goes about one screen pixel a step, 60 looked the same and cost four times as much
-export const FPS = 8
+const FPS = 8
 
 // The words from `top` down over `height` px: the small line, the big one, and what follows from it.
 // A long question of his turn takes up to three lines, one that waits after "All done" two, and so does the name of a stuck agent.

@@ -1,5 +1,6 @@
 import type { State } from './facts'
-import type { Zone } from './zones'
+// What can be clicked, in the units of the drawing
+type Zone = { key: string; label: string; x: number; y: number; w: number; h: number }
 
 export type Face = 'main' | 'handoff' | 'cache' | 'more' | 'ask'
 // What the faces show as set now. `until`: the end of the warm time, '' when it is off; `hours`: how many were asked for, 0 when not known

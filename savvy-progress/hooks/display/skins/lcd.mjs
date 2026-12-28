@@ -64,7 +64,7 @@ const symbol = ({ mode, c, move }, isPlain) => {
 
 // The glass under its bezel, which throws a shadow on it from above and from the left. `swell`: what moves the light behind it
 const glassOf = (p, x, y, wide, tall, rx, swell = '') => {
-  const { c, url } = p, box = (fill, more = '') => rect(x, y, wide, tall, fill, `rx="${rx}" ${more}`)
+  const { url } = p, box = (fill, more = '') => rect(x, y, wide, tall, fill, `rx="${rx}" ${more}`)
   return box(url('m')) + (swell ? box('#ff9a86', `fill-opacity=".35" ${swell}`) : '') + box(url('r')) + box(url('s')) + rect(x, y, 16, tall, url('i'), 'rx="8"') +
     rect(x + 0.5, y + 0.5, wide - 1, tall - 1, 'none', `rx="${rx - 0.5}" stroke="#000" stroke-opacity=".45"`) + line(`M${x + 12} ${y + tall + 0.5}H${f1(x + wide - 12)}`, '#fff', 1, 'stroke-opacity=".16"')
 }

@@ -110,7 +110,7 @@ export type PaneUi = Awaited<ReturnType<typeof pane>>
 declare const setTimeout: (run: () => void, ms: number) => unknown
 export const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms))
 
-export type Raw = { type: string; key?: string; props: Record<string, unknown>; hover?: { scope?: string; display?: string; top?: number }; children?: Raw[] }
+type Raw = { type: string; key?: string; props: Record<string, unknown>; hover?: { scope?: string; display?: string; top?: number }; children?: Raw[] }
 const keyOf = (n: { key?: unknown; props: Record<string, unknown> }) => String(n.key ?? n.props.key)
 // The names of the things that can be clicked
 export const namesOf = async (ui: Ui) => (await ui.findAll({ type: 'Client' })).map(c => keyOf(c as never)).filter(n => n.startsWith('z-'))

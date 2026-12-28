@@ -39,7 +39,7 @@ const fieldsOf = (c, n, x, G, top, foot, isStorm) => {
     [x, x + G - 3].map(v => rect(v, top - 4, 3, foot - top + 24, c.staff)).join('') + rect(x - 3, top - 7, G + 6, 5, c.staff, 'rx="1.500"') + rect(x - 3, top - 7, G + 6, 1, '#fff', 'fill-opacity=".45"')
 }
 // What of it stands in the water, down to `end`
-const sunkOf = (c, n, done, x, G, top, foot, level, end, rail, fill = rail) => {
+const sunkOf = (n, done, x, G, top, foot, level, end, rail, fill = rail) => {
   const mark = k => foot - (foot - top) * k, each = (foot - top) / n
   return [x, x + G - 3].map(v => rect(v, level, 3, Math.max(0, end - level), rail, 'fill-opacity=".45"')).join('') +
     (n > 12 ? rect(x + 5, level + 1, G - 10, Math.max(0, end - level - 1), done ? fill : 'none') : many(done, i => { const y = mark((i + 1) / n) + 1.3; return y > end - 3 ? '' : rect(x + 5, y, G - 10, Math.min(each - 2.6, end - y), fill, 'rx="1.500"') }))
@@ -76,7 +76,7 @@ const scene = p => {
   const lap = now < 0 ? '' : isFine || low || each < 7 ? `<rect ${move('n', 3, 8, k => `opacity:${(0.6 + 0.4 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)} x="${f1(gx + 6)}" y="${f1(foot - each * (now + 1) + (isFine ? 0 : 1.6))}" width="${G - 12}" height="${f1(isFine ? each : each - 3.2)}" fill="${isFine ? c.staff : 'none'}" stroke="${c.staff}" stroke-width="${isFine ? 0 : 1.2}"/>`
     : `<rect ${move('n', 4, 16, k => `transform:translateY(${f1((each - 4) * (0.5 * Math.cos(2 * Math.PI * k) - 0.5))}px)`)} x="${gx + 6}" y="${f1(foot - each * now - 1)}" width="${G - 12}" height="${f1(each - 4)}" fill="${c.board}" fill-opacity=".8"/>` + rect(gx + 6, foot - each * (now + 1) + 3, G - 12, each - 6, 'none', `stroke="${c.staff}" stroke-opacity=".6" stroke-width="1.400"`)
   const board = n ? fieldsOf(c, n, gx, G, top, foot, isStorm) + lap : ''
-  const sunk = n ? (low ? many(isFine ? 1 : done, i => rect(gx + 5, foot - each * (isFine ? done : i + 1) + (isFine ? 0 : 1), G - 10, isFine ? each * done : each - 2, isStorm ? c.board : c.b[1], 'rx="1"')) : sunkOf(c, n, done, gx, G, top, foot, level, Math.min(foot, 172), url('e'), isMain ? c.board : url('e'))) : ''
+  const sunk = n ? (low ? many(isFine ? 1 : done, i => rect(gx + 5, foot - each * (isFine ? done : i + 1) + (isFine ? 0 : 1), G - 10, isFine ? each * done : each - 2, isStorm ? c.board : c.b[1], 'rx="1"')) : sunkOf(n, done, gx, G, top, foot, level, Math.min(foot, 172), url('e'), isMain ? c.board : url('e'))) : ''
 
   // The count floats on the horizon beside the gauge
   const plan = isMain && n ? figuresOf(s)[0] : null
@@ -149,7 +149,7 @@ const thumb = p => {
   return '<defs>' + flat(`${u}s`, [[0, c.sky[0]], [0.6, c.sky[1]], [1, c.sky[2]]], 0, horizon) + flat(`${u}b`, c.b.map((q, i) => [i, q]), level - 4, level + 22) + flat(`${u}c`, c.c.map((q, i) => [i, q]), level + 10, 78) + glow(`${u}l`, [[0, c.light, 0.95], [0.4, c.light, 0.45], [1, c.light, 0]]) + '</defs>' +
     rect(0, 0, 160, 72, url('s')) + (isStorm ? '' : oval(44, horizon, mode === 'ask' ? 80 : 60, mode === 'ask' ? 56 : 26, url('l'))) + (mode === 'ask' ? oval(44, horizon - 3, 18, 18, '#fffdf0') : '') +
     rect(0, horizon, 160, 12, c.far[1]) + (n ? fieldsOf(c, steps, x, G, top, foot, isStorm) : '') + wave('b', level, isStorm ? 12 : isFlat ? 0.5 : 3.4, isStorm ? 104 : 92, 14, 2.6) + wave('c', level + 17, isStorm ? 9 : isFlat ? 0.4 : 3.2, isStorm ? 88 : 110, 50, 2.6) +
-    (isFlat ? many(9, i => oval(44 + (rnd(i) - 0.5) * 34, mix(horizon + 3, 70, i / 8), 7 + rnd(i + 40) * 12, 0.9, c.light, 'opacity=".75"')) : '') + (n ? sunkOf(c, steps, Math.round((done / n) * steps), x, G, top, foot, level, 72, c.board) : '')
+    (isFlat ? many(9, i => oval(44 + (rnd(i) - 0.5) * 34, mix(horizon + 3, 70, i / 8), 7 + rnd(i + 40) * 12, 0.9, c.light, 'opacity=".75"')) : '') + (n ? sunkOf(steps, Math.round((done / n) * steps), x, G, top, foot, level, 72, c.board) : '')
 }
 
 export const tide = skin({ look: TIDE, scene, thumb, place: p => ({ x: p.edge, end: p.w - p.edge - (p.isSmall ? 24 : 34) - 22, drop: 4 }) })

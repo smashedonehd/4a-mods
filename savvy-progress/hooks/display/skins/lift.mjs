@@ -1,6 +1,6 @@
 // 16: the lift. The cabin climbs with the tasks; when it is his turn its door stands open and the light falls on the question
 import { at, ease, feather, many, marksOf, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, fit, glow, grad, isLongAsk, rowOf, text, widthOf } from '../kit.mjs'
+import { f1, figuresOf, fit, glow, grad, isLongAsk, rowOf, text } from '../kit.mjs'
 
 const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const LIFT = {

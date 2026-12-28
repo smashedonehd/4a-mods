@@ -93,7 +93,7 @@ const scene = p => {
 
   // The opening at the height of the headline; the small line above it has less room, for there the halves come nearer
   const room = w - (isOpen ? 2 * (0.355 * size[0] + 0.648 * size[1] + 9) : isSmall ? 44 : 84)
-  const { label, head } = wordsOf(s)
+  const { label } = wordsOf(s)
   const told = mode === 'alert' && s.ask ? { ...s, ask: fit(label, 'georgia400', { width: room - (isSmall ? 64 : 124), max: 16, min: 15, lines: 1 }).lines[0].replace('Your turn: ', '') } : s
   const words = p.words ?? say(told, cx, isOpen ? 25 : 27, room, 78, { font: p.font, max: isSmall ? 34 : 46, ink: c.ink, soft: c.soft, anchor: 'middle', rows: 3 })
   const things = p.things ?? inline(p, { x: isSmall ? 16 : 22, y: 162, room: w - (isSmall ? 32 : 44), size: 19, first: isSmall ? 22 : 25, gap: [isSmall && figuresOf(s).some(i => i.isHot) ? 13 : 20, 46], pad: isSmall ? 6 : 8, anchor: 'middle' })
