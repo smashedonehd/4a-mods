@@ -60,12 +60,14 @@ test('many blank lines in an output take no time', () => {
 })
 
 test('a missing command and a crash are no red tests; a failure without a name is one', () => {
-  // 49 is what the host passes on of cmd's 9009; 134 and 137 are what sh says of a signal
-  for (const code of [49, 126, 127, 134, 137]) expect(isBroken(code, 'x'), String(code)).toBe(true)
+  // 134 and 137 are what sh says of a signal
+  for (const code of [126, 127, 134, 137]) expect(isBroken(code, 'x', false), String(code)).toBe(true)
+  // What the host passes on of cmd's 9009; elsewhere a runner's own code, as of one that counts its failures
+  for (const isWindows of [true, false]) expect(isBroken(49, 'x', isWindows)).toBe(isWindows)
   // 5 and 9 are all that the host passes on of the crashes 3221225477 and -1073740791
-  for (const code of [1, 2, 5, 9, 128, 255]) expect(isBroken(code, 'SyntaxError: Unexpected token'), String(code)).toBe(false)
-  expect(isBroken(1, NO_RUNNER), 'npm says 1 on Windows').toBe(true)
-  for (const code of [1, 127, 134]) expect(isBroken(code, MOD + NO_RUNNER), 'a runner may count its failures').toBe(false)
+  for (const code of [1, 2, 5, 9, 128, 255]) expect(isBroken(code, 'SyntaxError: Unexpected token', true), String(code)).toBe(false)
+  expect(isBroken(1, NO_RUNNER, true), 'npm says 1 on Windows').toBe(true)
+  for (const code of [1, 127, 134]) expect(isBroken(code, MOD + NO_RUNNER, true), 'a runner may count its failures').toBe(false)
   expect(reasonOf({ stdout: 'a\n', stderr: `${NO_RUNNER}later\n` })).toBe("'vitest' is not recognized as an internal or external command")
   // As cmd breaks its sentence, in the words of another language
   expect(reasonOf({ stdout: 'a\n', stderr: 'Der Befehl "vitest" ist entweder falsch geschrieben oder\r\nkonnte nicht gefunden werden.\r\n\r\n' })).toBe('Der Befehl "vitest" ist entweder falsch geschrieben oder konnte nicht gefunden werden')

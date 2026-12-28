@@ -3055,6 +3055,9 @@ test('tests: on Windows they run in cmd', async ($, on) => {
   await edit($, 'C:\\w\\x\\own\\a.ts')
   await stop($)
   expect(w.suites).toEqual(['/w/x: cmd npm test --prefix own & call exit %ERRORLEVEL%'])
+  w.suite = () => ({ exitCode: 49, stdout: '', stderr: 'Der Befehl "npm" ist entweder falsch geschrieben oder\r\nkonnte nicht gefunden werden.\r\n\r\n' })
+  await edit($, 'C:\\w\\x\\own\\a.ts')
+  expect(await stop($), 'what is left there of 9009, which cmd says of a missing command').toBeUndefined()
 })
 
 test('tests: what is edited while they run is tested at the next stop', async ($, on) => {

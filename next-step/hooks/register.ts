@@ -669,7 +669,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
       else if (r.exitCode === 0) {
         greens++
         for (const f of files) done.get(top)?.add(f)
-      } else if (isBroken(r.exitCode, outputOf(r))) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${reasonOf(r)}`)
+      } else if (isBroken(r.exitCode, outputOf(r), isWindows(top))) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${reasonOf(r)}`)
       else reds.push({ ...r, command, top })
     }
   } finally {
