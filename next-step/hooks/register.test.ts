@@ -2682,6 +2682,19 @@ test('tests: a green run in between counts the red ones anew', async ($, on) => 
   expect(await stop($), 'it was green since, so it is told in full').toContain('Received')
 })
 
+test('tests: a folder that gets no run is neither red nor green: beside it green counts the red ones anew, alone it does not', async ($, on) => {
+  const w = world(on, { '/w/x': solo(), '/w/t': solo({ branch: 'fix', git: '/w/x/.git' }) }, { 'tests /w/x/.git': 'npm test --prefix {dir}' })
+  for (const d of ['x/one', 'x/R & D', 't/R & D']) w.files.add(`/w/${d}/package.json`)
+  await start($)
+  await edit($, '/w/x/R & D/a.ts')
+  const turn = async (r: Ran) => (await edit($, '/w/x/one/a.ts'), (w.suite = () => r), stop($))
+  for (const r of [red(), GREEN, red(), GREEN]) expect(await turn(r))[r === GREEN ? 'toBeUndefined' : 'toContain']('are red')
+  expect(await turn(red()), 'the third, but the first in a row').toContain('are red')
+  await edit($, '/w/t/R & D/a.ts')
+  expect(await stop($), 'only that folder is new').toBeUndefined()
+  expect(await turn(red())).toMatch(/still red, with the same failure[^]*not held for this again/)
+})
+
 test('tests: the same failure as last time is told in a few words, whatever the times in its output', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, SET)
   await start($)

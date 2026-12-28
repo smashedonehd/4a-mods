@@ -682,7 +682,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   const looks = new Map<string, string>()
   for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await lookOf($, top, commands.get(top) ?? ''))
   const failure = reds.length ? failureKey(reds) : undefined
-  const isGreen = greens > 0 && greens === runs.length
+  const isGreen = greens > 0 && greens === runs.filter(r => r.refused === undefined).length
   const { reds: count } = await noteTests($, t => ({
     changed: Object.fromEntries(
       Object.entries(t.changed).flatMap(([top, c]) => {
