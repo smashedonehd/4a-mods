@@ -100,11 +100,11 @@ export const world = (on: Parameters<TestBody>[1], o: Options = {}) => {
   on('turn.complete', () => ({ text: '' }) as never)
   return w
 }
-// The events as Claude Code 2.1.358 sent them, with values made up. The app runs it without a terminal, so a start tells of no surface yet and of nobody
-// at the prompt. It comes once for a process and once for each load of the mod
+// The events as Claude Code 2.1.358 sent them, with values made up: a start of `claude -p`, which draws nowhere yet, as one from the app does. It comes
+// once for a process and once for each load of the mod
 const CWD = 'C:/work/app', OLD = '11111111-1111-4111-8111-111111111111', NEW = '22222222-2222-4222-8222-222222222222'
 export const start = ($: Engine) => $.session.start({ cwd: CWD, surface: null, isInteractive: false })
-// Another chat takes the place of this one in the same process: by a /clear, a /resume, or a /branch, which is a fork
+// Another chat takes the place of this one in the same process, in a terminal: by a /clear, a /resume, or a /branch, which is a fork
 export const SOURCES = ['clear', 'resume', 'fork'] as const
 type Source = (typeof SOURCES)[number]
 export const leave = ($: Engine, source: Source) => $.session.end({ reason: source === 'clear' ? 'clear' : 'resume', sessionId: OLD, resume: { id: OLD } } as never)

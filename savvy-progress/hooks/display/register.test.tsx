@@ -516,8 +516,9 @@ const quick = async (skin: string, isWorking: boolean, { plan = PLAN, columns = 
 for (const skin of ['ferris', 'metro', 'neon', 'numbers']) test(`${skin}: the rest of a double click does nothing, whatever stands under the pointer by then, on every thing of every face`, { timeoutMs: 60_000 }, async () => {
   const bad: string[] = []
   let tried = 0
-  for (const isWorking of [true, false]) {
-    const d = await quick(skin, isWorking)
+  // In a band wider than the largest drawing too, whose pictures are of another scale than those beside a pane
+  for (const [isWorking, columns] of [[true, 94], [false, 94], [true, 180]] as const) {
+    const d = await quick(skin, isWorking, { columns })
     for (const open of ['', 'size', 'offerAt', 'cache', 'wheel', ...(isWorking ? [] : ['ask'])]) {
       await d.reach(open)
       for (const { name } of d.things()) {
