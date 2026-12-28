@@ -69,7 +69,8 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
-// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read)
+// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
+// isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   T++ // no two modules load at the same moment
@@ -186,7 +187,9 @@ async function boot(cwd, id, opts = {}) {
     process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
     ui: {
       toast: (t) => void log.push('toast:' + t),
-      invalidate: () => {},
+      invalidate: () => {
+        if (opts.isWorking !== undefined) queueMicrotask(() => fire('ui.render', { component: 'AbovePrompt', surface: 'terminal', props: { isWorking: opts.isWorking } }, (h) => h.filter && h.filter.component === 'AbovePrompt'))
+      },
       // opts.ask answers the question about another chat's handoff (its text and options); the first option without it
       ask: async (question, o) => {
         if (Array.isArray(o)) return 'Send anyway' // the cold-send guard's
@@ -5509,6 +5512,61 @@ await check('a Stop hook that sends Claude back does not end the turn: no write 
     await flush(r.timers)
     assert.deepEqual([r.files(), r.forks(), r.clears(), r.sent().length], [1, 1, 1, 1], id)
   }
+})
+
+// In these three background agents are at work all the while, so the host calls the session busy with no turn running
+await check('a turn that ended as the mod reloads, its end heard by the old module alone: the handoff queued behind it, taken over at the load, is written while the agents work on, and holds no message for long', async () => {
+  const queued = await reloaded('rl000080-0', (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: false })
+  assert.ok((await type(queued.next, 'and the colour'))?.drop, 'held for the handoff that comes now')
+  assert.ok((await peer(queued.next, 'done'))?.drop)
+  await queued.old.end({ turnId: 'busy' })
+  await flush(queued.timers) // at once, not at the next tick
+  assert.deepEqual([queued.files(), queued.forks(), queued.clears()], [1, 1, 1])
+  assert.ok(queued.sent()[0].endsWith('\n- and the colour'))
+  assert.deepEqual(queued.sent().slice(1), [wrapped('done')])
+})
+
+await check('such a turn with the clear waiting for it, so the fresh handoff is due only after the load and taken over at a tick: written and cleared once, though the agents work on', async () => {
+  const ticks = []
+  const writes = [gated(), gated()]
+  let n = 0
+  const stale = await reloaded('rl000081-0', async (s, oldTimers) => {
+    await s.end({ turnId: 'busy' })
+    await s.run('handoff')
+    await flush(oldTimers)
+    await s.fire('turn.start', { turnId: 't1' }) // a report starts it while the first one is written
+    await writes[0].open()
+    await flush(oldTimers)
+  }, { fork: () => writes[n++].fork() }, { status: 'busy', isWorking: false, ticks })
+  await stale.old.end({ turnId: 't1' })
+  await flush(stale.oldTimers)
+  assert.equal(stale.old.prompts.length, 2, 'the fresh one, begun by the old module')
+  await ticks[0]()
+  await flush(stale.timers)
+  assert.deepEqual([stale.next.prompts.length, stale.clears(), stale.sent().length], [1, 1, 1])
+  assert.ok(!(await type(stale.next, 'go on'))?.drop, 'nothing is held any more')
+  await writes[1].open()
+  await flush(stale.oldTimers)
+  assert.equal(stale.clears(), 1)
+})
+
+await check('a turn that runs on over the reload is waited for, agents at work or not: known by what the host says of it, then by its own steps', async () => {
+  const ticks = []
+  const r = await reloaded('rl000082-0', (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: true, ticks })
+  const waits = async (why) => {
+    await ticks[0]()
+    await flush(r.timers)
+    assert.equal(r.forks(), 0, why)
+    assert.ok((await type(r.next, 'later'))?.drop, why)
+  }
+  await waits('a long tool call: nothing heard of the turn')
+  await r.next.step('busy')
+  // Its Stop hooks run, and one sends Claude back
+  r.next.opts.isWorking = false
+  await waits('a turn heard here ends with its own end')
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
 })
 
 await check('a reload in the save starts no second handoff', async () => {

@@ -1551,6 +1551,12 @@ function startQueued($, ms) {
   offHook($, () => P.pending && runPipeline($, P.pending), ms)
 }
 
+// The turn that ran as this module loaded ended then too, heard by the old one alone
+function turnIsOver($) {
+  S.working = false
+  startQueued($, 0)
+}
+
 // "stop now" on the card: the person ends the turn the handoff waits for
 async function stopLanding($) {
   if (!landing()) return
@@ -2484,11 +2490,7 @@ async function tick($) {
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
-  // The turn that ran as this module loaded ended then too, heard by the old one alone
-  if (S.working && !(await turnRuns($))) {
-    S.working = false
-    startQueued($, 0)
-  }
+  if (S.working && !(await turnRuns($))) turnIsOver($)
   if (P.pending || P.phase) await keepDue($)
   else {
     await claimDue($)
@@ -2606,7 +2608,10 @@ export function register(on, options) {
     // heartbeat or, sooner, the record (not an auto handoff's: no turn's start writes that anew).
     // Its end may have come here during this hook
     const inTurn = claimed && claimed.after !== 'auto' ? claimed.inTurn : was && was.state !== 'idle'
-    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
+    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) {
+      S.working = true
+      $.ui.invalidate('ui.render') // the band's drawing says whether one runs
+    }
     await takeDue($)
     await loadHeld($)
     await readRecording($)
@@ -2990,6 +2995,9 @@ export function register(on, options) {
   // Claude Code's own placeholder ({ type: 'engine' }) is never nested, only handed on: the desktop drops
   // a band that nests it. Same rule in cache-keeper, plan-keeper, prompt-translate and savvy-progress: change all four.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // A turn known from the old module's word alone, nothing of it heard here: the host says that none runs. Its
+    // status does not (turnRuns): a background agent at work is `busy` too
+    if (S.working && !S.turnId && e.props && e.props.isWorking === false) turnIsOver($)
     const drawn = await Promise.resolve(next(e)).catch(() => null)
     const below = drawn && typeof drawn === 'object' && drawn.type !== 'engine' ? drawn : null
     if (e.props && e.props.hasSurvey) return drawn
