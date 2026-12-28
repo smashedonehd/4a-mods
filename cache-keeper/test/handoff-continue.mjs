@@ -7,7 +7,7 @@ import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
-import { firstReply, planFacts, withLate } from '../hooks/register.mjs'
+import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -64,12 +64,14 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // (array, or a function that throws), transcript ($.session.info's path),
 // goalRun (what /goal does), submitFail (prompts are refused), readFail
 // (reading a part of a file fails: true, or the one path that does), onRead (awaited with
-// the path of each part read), onList (awaited before a folder is listed, with fire and its
-// path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
+// the path of each part read), onEnv (awaited at each look at the environment, with fire), onList (awaited
+// before a folder is listed, with fire and its path), tick (ms the clock goes on at every look at it), box (the prompt box: true for an empty one that
 // takes a fill, or its draft), onSubmit (awaited with a sent prompt; its answer is the submit's), select (desktop surface), proc
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
-// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read)
+// the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
+// onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
+// isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
   const { working = false, select = false, timers, proc, options, configDeny = false, home = '/home' } = opts
   T++ // no two modules load at the same moment
@@ -86,6 +88,14 @@ async function boot(cwd, id, opts = {}) {
   const fills = [] // $.prompt.fill inputs
   const reads = [] // $.fs.read calls that named a part
   const asked = [] // the questions about another chat's handoff
+  const clearedIn = [] // the chats a /clear of the mod ran in
+  const sentIn = [] // the chats its prompts went into
+  // The host's queue: while the person's /resume is open or waits its turn, a command or a prompt of the mod waits
+  // too, and then goes into the chat that is there
+  let resume = null
+  const inQueue = async () => {
+    while (resume) await resume
+  }
   const buttons = new Map()
   const selects = new Map()
   const forkFn = opts.fork || (async () => ({ isAnswered: true, text: GOOD, usage: {} }))
@@ -93,8 +103,8 @@ async function boot(cwd, id, opts = {}) {
   const $ = {
     clock: {
       now: async () => (T += opts.tick || 0),
-      after: (_ms, f) => (timers ? timers.push(f) : queueMicrotask(f), { cancel() {} }),
-      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel() {} }),
+      after: (ms, f) => (timers ? timers.push(f) : opts.pace ? setTimeout(f, ms / opts.pace) : queueMicrotask(f), { cancel() {} }),
+      every: (_ms, f) => (opts.ticks && opts.ticks.push(f), { cancel: () => opts.ticks && opts.ticks.includes(f) && opts.ticks.splice(opts.ticks.indexOf(f), 1) }),
     },
     fs: {
       exists: async (p) => files.has(p) || [...files.keys()].some((k) => k.startsWith(p + '/')),
@@ -125,7 +135,7 @@ async function boot(cwd, id, opts = {}) {
         ]
       },
     },
-    env: { get: async (k) => (k === 'USERPROFILE' ? home : '') },
+    env: { get: async (k) => (opts.onEnv && (await opts.onEnv(fire)), k === 'USERPROFILE' ? home : '') },
     session: {
       id: async () => id,
       cwd: async () => cwd,
@@ -165,28 +175,35 @@ async function boot(cwd, id, opts = {}) {
       register: async () => {},
       // opts.goalRun: what running /goal does (rejects, or never settles)
       run: async (c) => {
+        if (resume) await inQueue()
+        if (c.command === 'clear') clearedIn.push(id)
         log.push('run:' + c.command)
         commands.push(c)
         if (c.command === 'goal') return opts.goalRun ? opts.goalRun(c) : { text: 'Goal set: ' + c.args }
         // opts.idAfterClear: /clear gives the chat a new session id, as the engine does
         if (c.command === 'clear' && opts.idAfterClear) {
           id = opts.idAfterClear
-          await fire('classic.SessionStart', { source: 'clear' })
+          await fire('classic.SessionStart', { source: 'clear', session_id: id })
         }
         if (c.command === 'clear' && opts.onClear) await opts.onClear()
       },
     },
     turn: { abort: async (x) => void log.push('abort:' + x.turnId) },
     prompt: { submit: async (p) => {
+      if (resume) await inQueue()
       if (opts.submitFail) throw new Error('not sent')
       log.push('submit')
       sent.push(p)
+      sentIn.push(id)
       if (opts.onSubmit) return opts.onSubmit(p)
     }, fill: async (f) => (fills.push(f), { isFilled: !!opts.box }), read: async () => ({ text: opts.box === true ? '' : opts.box || '', cursor: 0 }) },
     process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
     ui: {
       toast: (t) => void log.push('toast:' + t),
-      invalidate: () => {},
+      invalidate: () => {
+        if (opts.onDraw) opts.onDraw()
+        if (opts.isWorking !== undefined) queueMicrotask(() => fire('ui.render', { component: 'AbovePrompt', surface: 'terminal', props: { isWorking: opts.isWorking } }, (h) => h.filter && h.filter.component === 'AbovePrompt'))
+      },
       // opts.ask answers the question about another chat's handoff (its text and options); the first option without it
       ask: async (question, o) => {
         if (Array.isArray(o)) return 'Send anyway' // the cold-send guard's
@@ -245,12 +262,44 @@ async function boot(cwd, id, opts = {}) {
     await fire('turn.complete', { reason: 'answer', ...e })
     await settle()
   }
-  // The person types /clear (or /resume): the chat gets a new session id
+  // The person types /clear (or /resume, /branch): the event names the new session. $.session.id() gives it
+  // at once after /clear alone; after the others it is still the old one while the hooks run (seen live)
   const clearChat = async (newId, source = 'clear') => {
+    if (source === 'clear') id = newId
+    await fire('classic.SessionStart', { source, session_id: newId })
     id = newId
-    await fire('classic.SessionStart', { source })
   }
-  return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
+  // The person's /resume in the order seen live: command.run is heard as it starts, bare with its list of chats
+  // open; SessionStart as one is picked; the command is over after that, or after Esc, and only then the queue goes on.
+  // startsIn: typed while something ran, it waits its turn and starts that many ms after
+  const openResume = (startsIn = 0) => {
+    let settled
+    let goOn
+    const run = new Promise((res, rej) => (settled = { res, rej }))
+    resume = new Promise((r) => (goOn = r))
+    const heard = hs.filter((h) => h.name === 'command.run' && (!h.filter || [].concat(h.filter.command).includes('resume')))
+    const from = (i) => async (e) => (i < heard.length ? heard[i].fn($, e, from(i + 1)) : run)
+    const start = () => from(0)({ command: 'resume', args: '', origin: { kind: 'composer' } }).catch(() => {})
+    const started = startsIn ? new Promise((r) => setTimeout(r, startsIn)) : null
+    const over = started ? started.then(start) : start()
+    const end = async (settle) => {
+      settle()
+      await over
+      resume = null
+      goOn()
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    return {
+      pick: async (to) => {
+        await started
+        await clearChat(to, 'resume')
+        await end(settled.res)
+      },
+      esc: () => end(settled.res),
+      fail: () => end(() => settled.rej(new Error('no such chat'))),
+    }
+  }
+  return { openResume, clearedIn, sentIn, state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
 }
 
 // Every string a drawn tree shows, joined
@@ -1857,6 +1906,7 @@ await check('the line about the first reply is never read: words, open items, a 
   const forms = [
     (t) => typed(t, byKeeper),
     (t) => typed(withLate(t, 2), byKeeper),
+    (t) => typed(withReports(withLate(t, 1), ['tester', 'aa65143aff5b53bf3']), byKeeper),
     (t) => typed(t + '\n\nstart with the tests'),
     (t) => joined('make it green', t),
     (t) => typed(`what is open?${pasted(t)}`),
@@ -2052,8 +2102,16 @@ await check('the plan travels with the handoff: recorded at save, used on pickup
   states.set('pw000005-0:plan', { value: { path: p2, why: 'generated' }, version: 2 })
   await own.press('ck-ho-clear')
   assert.match(own.sent[0].text.split('\n\n')[0], new RegExp('\\nPlan: ' + p2.replace(/[.]/g, '\\.') + '$', 'm'))
+  // A chat that went on from one on the disk, then writes and sends its own: each with its plan
+  files.set(record, saved)
+  const both = await boot('/w/pw', 'pw000006-0', {})
+  await both.run('handoff', 'continue')
+  states.set('pw000006-0:plan', { value: { path: p2, why: 'generated' }, version: 1 })
+  await both.run('handoff', 'keep')
+  await both.press('ck-ho-clear')
+  assert.deepEqual(both.sent.map((p) => /^Plan: (.*)$/m.exec(p.text.split('\n\n')[0])?.[1]), [p1, p2])
   for (const k of [p1, p2]) files.delete(k)
-  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0']) states.delete(k + ':plan')
+  for (const k of ['pw000001-0', 'pw000002-0', 'pw000005-0', 'pw000006-0']) states.delete(k + ':plan')
 })
 
 await check('planFacts counts items outside code blocks and lists at most 8 open ones; the draft names the plan first', async () => {
@@ -2644,9 +2702,7 @@ await check('a chat\'s own handoff after a restart goes without a question, thou
   T += 60e3
   await saveAs('/w/askown', 'askown02-0', 'chat NEWER')
   const s = await boot('/w/askown', 'askown01-0', {})
-  await s.fire('turn.start', { turnId: 't1' })
-  await s.step('t1')
-  await s.end({ turnId: 't1' })
+  await s.step()
   await s.render()
   assert.equal(s.buttons.get('continue').label, 'clear and continue')
   assert.match((await s.run('handoff', 'continue')).text, /^Clearing this chat/)
@@ -2980,6 +3036,30 @@ await check('held messages go with the handoff: named in its first line, each a 
   assert.deepEqual(nextWords(...s.sent), [...OWN_WORDS, ...words])
 })
 
+await check('reports held for the clear are named in the first line of the handoff, how many and from whom, and follow it one by one', async () => {
+  const lines = []
+  for (const from of [[], ['tester'], ['tester', 'aa65143aff5b53bf3', 'tester']]) {
+    let release
+    const gate = new Promise((r) => (release = r))
+    const s = await boot('/w/withr', `withr00${from.length}-0`, { fork: async () => (await gate, { isAnswered: true, text: GOOD }) })
+    await s.run('handoff')
+    const reports = from.map((name, i) => wrapped('report ' + i).replace('tester', name))
+    reports.push('a prompt of a schedule') // held too, but it reports nothing
+    for (const text of reports) assert.ok((await s.fire('prompt.submit', { text, ...(text.startsWith('<') && { isMeta: true }), wait: false, origin: { kind: text.startsWith('<') ? 'peer' : 'scheduled-trigger' } }))?.drop)
+    release()
+    await settle()
+    await settle()
+    assert.deepEqual(s.sent.slice(1).map((p) => p.text), reports)
+    lines.push((/ (A report|\d+ reports) that came .*/.exec(s.sent[0].text.split('\n')[0]) || [''])[0].trim())
+    assert.deepEqual(nextWords(...s.sent), OWN_WORDS)
+  }
+  assert.deepEqual(lines, [
+    '',
+    'A report that came while this chat was cleared follows right after this turn, from tester: do not do that work again.',
+    '3 reports that came while this chat was cleared follow right after this turn, from tester, aa65143aff5b53bf3: do not do that work again.',
+  ])
+})
+
 await check('a held message and a handoff without the user\'s words: it brings their section along', async () => {
   let release
   const gate = new Promise((r) => (release = r))
@@ -3097,6 +3177,28 @@ const holdGoalRead = (s) => {
   const { stat } = s.fs
   s.fs.stat = async (p) => (p.endsWith('.jsonl') && (await gate), stat(p))
   return open
+}
+
+// The same for the writes of a handoff's latest copy
+const holdLatestWrite = (s) => {
+  let open
+  const gate = new Promise((r) => (open = r))
+  const { write } = s.fs
+  s.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  return open
+}
+
+// Calls go once, right after the next write of what is held, as when a message is taken out of it
+const afterHeldWrite = (s, go) => {
+  const { set } = s.state
+  s.state.set = async (ref, v, o) => {
+    const r = await set(ref, v, o)
+    if (ref.key === 'held') {
+      s.state.set = set
+      go()
+    }
+    return r
+  }
 }
 
 await check('/handoff: a turn that runs while it is written is in the handoff the chat clears with, whenever it ends', async () => {
@@ -3311,6 +3413,37 @@ await check('a typed /clear and a report in the new chat: it has nothing of its 
   assert.deepEqual(await goOn(), ['write 1'])
 })
 
+await check('the same with the /clear typed while it is written and a reload after it: the next continue sends it, with the plan of the chat it is from', async () => {
+  const plan = 'C:/Users/u/.claude/mods-data/plan-keeper/plans/late/one.md'
+  files.set(plan, '# One\n\n- [ ] Step A\n')
+  states.set('late0170-0:plan', { value: { path: plan, why: 'generated' }, version: 1 })
+  let messages = MESSAGES
+  const opts = { messages: () => messages }
+  const { s, write } = await waiting('/w/late14', 'late0170-0', opts)
+  await s.run('handoff', 'keep')
+  await s.clearChat('late0171-0')
+  messages = [{ role: 'user', text: wrapped('done'), toolUses: [] }, { role: 'assistant', text: 'Noted.', toolUses: [] }]
+  await peer(s, 'done')
+  await s.fire('turn.start', { turnId: 'n1' })
+  await s.end({ turnId: 'n1' })
+  await write()
+  const { isStale, plan: recorded } = JSON.parse(files.get(latestFor('/w/late14', 'late0171')))
+  assert.deepEqual([isStale, recorded], [true, plan])
+  const next = await boot('/w/late14', 'late0171-0', opts)
+  await next.run('handoff', 'continue')
+  await settle()
+  assert.deepEqual(next.sent, [])
+  assert.match(texts(await next.render()), /nothing of its own to hand off, and this folder's last handoff/)
+  await next.run('handoff', 'continue')
+  await settle()
+  assert.equal(next.sent.length, 1)
+  assert.match(next.sent[0].text, /write 1/)
+  assert.ok(next.sent[0].text.split('\n\n')[0].includes('\nPlan: ' + plan), next.sent[0].text.split('\n\n')[0])
+  assert.deepEqual(next.asked, [])
+  files.delete(plan)
+  states.delete('late0170-0:plan')
+})
+
 await check('clear and continue pressed while a handoff is written joins that write: one clear, with the handoff that has the last turn', async () => {
   const presses = {
     band: async (s) => {
@@ -3437,6 +3570,722 @@ await check('a new hold in the middle of sending what was held keeps the rest, i
   assert.deepEqual(writes(), ['write 1', wrapped('one'), 'write 2', wrapped('two'), wrapped('three'), wrapped('four')])
 })
 
+// ======================= one rule before /clear: a handoff is for one chat, as it stood =======================
+
+// A module that loads in a chat whose handoff ('chat OLD') is on the disk; the one it writes itself is 'chat FRESH'
+const loadedIn = (cwd, id, opts = {}) => boot(cwd, id, { fork: async () => ({ isAnswered: true, text: goodFor('chat FRESH') }), ...opts })
+const typeIn = (s, text) => s.fire('prompt.submit', { text, wait: false, origin: { kind: 'composer' } })
+const notice = (s) => s.fire('prompt.submit', { text: 'a notice', isMeta: true, wait: false, origin: { kind: 'task-notification' } })
+const clearsOf = (s) => s.commands.filter((c) => c.command === 'clear').length
+const latestOf = (cwd, id8) => JSON.parse(files.get(latestFor(cwd, id8)))
+const says = (s, re) => assert.ok(s.log.some((l) => re.test(l)), s.log.join(' | '))
+const bandLabel = async (s) => (await s.step(), await s.render(), s.buttons.get('continue')?.label)
+// /handoff continue, and the fresh handoff it may write first
+const goOnIn = async (s) => {
+  const r = await s.run('handoff', 'continue')
+  await settle()
+  return r
+}
+
+await check('after a reload a typed message discards the chat\'s own handoff, as without one: no clear for it, and no other chat is offered it', async () => {
+  const s = await saveAs('/w/rulea', 'rulea001-0', 'chat OLD').then(() => loadedIn('/w/rulea', 'rulea001-0'))
+  // A command is no such message
+  await s.fire('prompt.submit', { text: '/cost', command: { name: 'cost', args: '' }, origin: { kind: 'composer' } })
+  assert.equal(await bandLabel(s), 'clear and continue')
+  await typeIn(s, 'next thing')
+  await ranTurn(s)
+  assert.equal(await bandLabel(s), undefined)
+  assert.match((await goOnIn(s)).text, /already used/)
+  assert.deepEqual([clearsOf(s), s.sent], [0, []])
+  const other = await boot('/w/rulea', 'rulea002-0', {})
+  assert.match((await goOnIn(other)).text, /already used/)
+  assert.deepEqual([other.asked, clearsOf(other)], [[], 0])
+})
+
+await check('a turn started by a report leaves the chat\'s handoff out of date over a reload, whether it ran before it, during the write or after it: a fresh one goes first', async () => {
+  const cwd = '/w/ruleb'
+  const report = async (s) => (await peer(s, 'done'), await ranTurn(s))
+  const ran = {
+    before: { old: report },
+    writing: { old: async (s, write) => (await s.run('handoff', 'keep'), await report(s), write(), await settle()) },
+    after: { now: report },
+    twice: { old: async (s, _write, id) => (await report(s), await loadedIn(cwd, id)) },
+    // The entry is written once for it, not at each turn
+    often: { old: async (s, _write, id) => {
+      await report(s)
+      const at = mtimes.get(latestFor(cwd, id))
+      T += 60e3
+      await report(s)
+      assert.equal(mtimes.get(latestFor(cwd, id)), at)
+    } },
+    none: {},
+  }
+  for (const [name, { old = () => {}, now = () => {} }] of Object.entries(ran)) {
+    const id = `ruleb${name}-0`
+    let write
+    const first = await boot(cwd, id, { fork: async () => (name === 'writing' && (await new Promise((r) => (write = r))), { isAnswered: true, text: goodFor('chat OLD') }) })
+    if (name !== 'writing') await first.run('handoff', 'keep')
+    await old(first, () => write(), id)
+    const marked = mtimes.get(latestFor(cwd, id))
+    const s = await loadedIn(cwd, id)
+    assert.equal(mtimes.get(latestFor(cwd, id)), marked, 'not marked before, nor again')
+    await now(s)
+    assert.equal(await bandLabel(s), 'clear and continue', name)
+    assert.match(latestOf(cwd, id).text, /chat OLD/, 'there for another chat still')
+    const { text } = await goOnIn(s)
+    assert.match(text, name === 'none' ? /^Clearing this chat/ : /a fresh one is written first/, name)
+    assert.deepEqual([whoSent(s), s.prompts.length, s.asked], name === 'none' ? [['chat OLD'], 0, []] : [['chat FRESH'], 1, []], name)
+  }
+})
+
+await check('a prompt that went on counts at once, not only when its turn starts: the chat\'s own handoff is written anew first', async () => {
+  for (const [i, ask] of [notice, (s) => peer(s, 'done')].entries()) {
+    const { s, write, clears, writes } = await waiting('/w/rulec', `rulec00${i}-0`)
+    await s.run('handoff', 'keep')
+    await write()
+    await ask(s)
+    await s.run('handoff', 'continue')
+    assert.deepEqual([clears(), s.prompts.length], [0, 2])
+    await write()
+    assert.deepEqual([clears(), writes()], [1, ['write 2']])
+  }
+})
+
+await check('/resume to a chat with a handoff of its own: that one goes, not the one of the chat before', async () => {
+  await saveAs('/w/ruled', 'ruled002-0', 'chat B')
+  T += 60e3
+  const s = await saveAs('/w/ruled', 'ruled001-0', 'chat A')
+  await s.clearChat('ruled002-0', 'resume')
+  assert.equal(await bandLabel(s), 'clear and continue')
+  await goOnIn(s)
+  assert.deepEqual([s.asked, whoSent(s)], [[], ['chat B']])
+  assert.ok(latestOf('/w/ruled', 'ruled001').at, 'chat A keeps its own')
+})
+
+await check('/resume draws the footer anew once it knows what the chat gone to has', async () => {
+  const s = await saveAs('/w/rulez', 'rulez001-0', 'chat A')
+  let footer
+  s.opts.onDraw = () => (footer = s.fire('ui.render', { component: 'SessionMode', props: { modes: [] } }, (h) => h.filter && h.filter.component === 'SessionMode', (e) => (e.props.modes || []).join()))
+  await s.clearChat('rulez002-0', 'resume')
+  assert.match(await footer, /^another chat's handoff waits/)
+  await s.clearChat('rulez001-0', 'resume')
+  assert.match(await footer, /^handoff ready/)
+})
+
+await check('/resume to a chat without one: the question first, and what is typed there discards nothing; back in the chat it is of, it goes without a question', async () => {
+  const s = await saveAs('/w/rulee', 'rulee001-0', 'chat A')
+  await s.clearChat('rulee002-0', 'resume')
+  await typeIn(s, 'go on here')
+  await ranTurn(s)
+  assert.equal(await bandLabel(s), 'continue another chat')
+  s.opts.ask = () => 'Keep this chat'
+  await goOnIn(s)
+  assert.deepEqual([s.asked.length, clearsOf(s)], [1, 0])
+  await s.clearChat('rulee001-0', 'resume')
+  assert.equal(await bandLabel(s), 'clear and continue')
+  await goOnIn(s)
+  assert.deepEqual([s.asked.length, whoSent(s), s.prompts.length], [1, ['chat A'], 1])
+})
+
+await check('/resume to the same chat, /branch and a typed /clear leave the handoff the chat\'s own: no question, no fresh one', async () => {
+  for (const [source, to] of [['resume', 'same'], ['fork', 'next'], ['clear', 'next']]) {
+    const s = await saveAs('/w/rulef', `rulef${source}-0`, 'chat A')
+    await s.clearChat(to === 'same' ? `rulef${source}-0` : `rulef${source}2-0`, source)
+    assert.equal(await bandLabel(s), 'clear and continue', source)
+    await goOnIn(s)
+    assert.deepEqual([s.asked, whoSent(s), s.prompts.length], [[], ['chat A'], 1], source)
+  }
+})
+
+await check('a /clear typed, a /branch or a /resume to the same chat while the handoff is written carry it on: the chat clears with it, also after a turn that went with the old chat', async () => {
+  for (const [source, isTurn] of [['clear', false], ['clear', true], ['fork', false], ['resume', false]]) {
+    const id = `ruleg${source}${isTurn}`
+    const { s, write, slipIn, clears, writes } = await waiting('/w/ruleg', id + '-0')
+    await s.run('handoff')
+    if (isTurn) await slipIn('t1').then(() => s.end({ turnId: 't1' }))
+    await s.clearChat(id + (source === 'resume' ? '-0' : '2-0'), source)
+    await write()
+    assert.deepEqual([clears(), writes(), s.asked], [1, ['write 1'], []], id)
+  }
+})
+
+await check('/resume to another chat while the handoff is written: it is saved for the chat it is of, a toast says where, and the other chat is neither held nor cleared', async () => {
+  for (const args of ['', 'keep']) {
+    const cwd = '/w/ruleh' + args
+    const { s, write, clears } = await waiting(cwd, 'ruleh001-0')
+    await s.run('handoff', args)
+    await s.clearChat('ruleh002-0', 'resume')
+    for (const r of [await typeIn(s, 'go on here'), await peer(s, 'done')]) assert.equal(r?.drop, undefined, 'not held')
+    await write()
+    assert.deepEqual([clears(), s.sent], [0, []])
+    const saved = latestOf(cwd, 'ruleh001')
+    assert.match(saved.text, /write 1/)
+    assert.ok(files.has(saved.path))
+    assert.equal(latestFor(cwd, 'ruleh002'), undefined, 'not filed as the other chat\'s')
+    says(s, new RegExp('^toast:The handoff of the chat you left is saved at ' + saved.path))
+    assert.ok(!keys(await s.render()).has('ck-ho-card'))
+    // Nothing ran in that chat since: it is good there
+    await s.clearChat('ruleh001-0', 'resume')
+    await goOnIn(s)
+    assert.deepEqual([s.asked, clears(), s.prompts.length], [[], 1, 1])
+    assert.match(sentText(s), /write 1/)
+  }
+})
+
+await check('/resume to another chat before Claude writes the handoff: it stops and says so, and no word of the other chat goes under the first one\'s name, nor the other way round', async () => {
+  for (const when of ['reading', 'listing', 'draft']) {
+    const [one, other] = [1, 2].map((i) => `i${when[0]}${i}rule-0`)
+    let cur = MESSAGES
+    let s
+    const leave = async (now) => {
+      if (now !== when || !s || cur !== MESSAGES) return
+      cur = [{ role: 'user', text: 'words of the other chat', toolUses: [] }]
+      await s.clearChat(other, 'resume')
+    }
+    s = await boot('/w/rulei', one, { messages: async () => (await leave('reading'), cur), agentList: async () => (await leave('listing'), []) })
+    const { write } = s.fs
+    s.fs.write = async (p, t) => (p.endsWith('.draft.md') && (await leave('draft')), write(p, t))
+    await s.run('handoff')
+    assert.notEqual(cur, MESSAGES)
+    assert.deepEqual([s.prompts, clearsOf(s), s.sent], [[], 0, []], when)
+    says(s, /^toast:The handoff of the chat you left was not written: /)
+    for (const id of [one, other]) assert.equal(latestFor('/w/rulei', id), undefined, when)
+    assert.ok(![...files].some(([p, t]) => p.includes('/handoffs/') && t.includes('words of the other chat')), when)
+    assert.ok(![...files.keys()].some((p) => p.includes('/handoffs/') && p.includes(other.slice(0, 8))), when)
+    assert.ok(!keys(await s.render()).has('ck-ho-card'), when)
+  }
+})
+
+await check('a reload in the chat gone to with /resume starts no handoff there', async () => {
+  const ticks = []
+  const { s } = await waiting('/w/rulej', 'rulej001-0', { ticks })
+  await s.run('handoff')
+  await s.clearChat('rulej002-0', 'resume')
+  await ticks[0]() // what is due is kept anew at each
+  const b = await loadedIn('/w/rulej', 'rulej002-0')
+  await settle()
+  assert.deepEqual([b.prompts.length, clearsOf(b)], [0, 0])
+})
+
+await check('the chat gone to with /resume can write its own handoff while the first one\'s is still written: each has its own', async () => {
+  const open = []
+  const ticks = [] // the mod's own, and the card's while a step runs
+  const s = await boot('/w/rulek', 'rulek001-0', { ticks, fork: () => new Promise((r) => open.push((who) => r({ isAnswered: true, text: goodFor(who) }))) })
+  await s.run('handoff')
+  await s.clearChat('rulek002-0', 'resume')
+  assert.equal(ticks.length, 1, 'no card here yet')
+  await s.run('handoff')
+  assert.equal(open.length, 2)
+  // Its own stays due all the while, for a module a reload puts in place
+  const { set } = s.state
+  const due = []
+  s.state.set = async (ref, v, o) => (ref.key === 'due' && due.push(v.after), set(ref, v, o))
+  open[0]('chat A')
+  await settle()
+  s.state.set = set
+  assert.deepEqual([...due, (await s.state.get({ key: 'due' })).value.after].filter((after) => after !== 'clear'), [])
+  assert.equal(clearsOf(s), 0)
+  assert.equal(ticks.length, 2, 'its seconds go on')
+  assert.match(texts(await s.render()), /Writing the handoff/, 'the card of the second one goes on')
+  assert.ok((await typeIn(s, 'and this'))?.drop, 'and holds')
+  open[1]('chat B')
+  await settle()
+  await settle()
+  assert.deepEqual([clearsOf(s), whoSent(s)], [1, ['chat B']])
+  assert.match(latestOf('/w/rulek', 'rulek001').text, /chat A/)
+})
+
+await check('/resume to another chat between the press and /clear clears neither chat, though that one has a good handoff of its own', async () => {
+  let n = 0
+  // onDisk: this module loaded after the handoff, so it reads the folder again on the way. at: when the person goes
+  for (const [onDisk, at] of [[false, 'press'], [false, 'goal'], [true, 'press'], [true, 'list1'], [true, 'list2'], [true, 'goal']]) {
+    const id = `rulel${++n}`
+    const cwd = '/w/' + id
+    await saveAs(cwd, id + '2-0', 'chat B')
+    const opts = { transcript: `/t/${id}.jsonl`, fork: async () => ({ isAnswered: true, text: goodFor('chat A') }) }
+    let s = await boot(cwd, id + '1-0', opts)
+    await s.run('handoff', 'keep')
+    await s.press('ck-ho-close') // the band's button then
+    if (onDisk) s = await boot(cwd, id + '1-0', { ...opts })
+    await bandLabel(s)
+    const leave = () => s.clearChat(id + '2-0', 'resume')
+    const readOn = holdGoalRead(s)
+    let lists = 0
+    s.opts.onList = async () => { if (at === 'list' + ++lists) await leave() }
+    s.buttons.get('continue').onPress()
+    if (at === 'press') await leave()
+    await settle()
+    if (at === 'goal') await leave()
+    readOn()
+    await settle()
+    assert.deepEqual([clearsOf(s), s.sent, s.asked], [0, [], []], `${onDisk} ${at}`)
+    for (const i of [1, 2]) assert.ok(latestOf(cwd, id + i).at, `${onDisk} ${at}`)
+    if (at !== 'press') says(s, /^toast:Nothing was cleared: you went to another chat/)
+    // What is typed there is about that chat's own
+    await typeIn(s, 'go on here')
+    assert.deepEqual([1, 2].map((i) => !!latestOf(cwd, id + i).at), [true, false], `${onDisk} ${at}`)
+  }
+})
+
+await check('a newer handoff that came in while the clear read the goal is the one that goes, without a third', async () => {
+  const { s, write, slipIn, clears, writes } = await waiting('/w/rulem', 'rulem001-0', { transcript: '/t/rulem001-0.jsonl' })
+  await s.run('handoff')
+  let readOn
+  const { stat } = s.fs
+  // Only the clear's own look at the transcript waits, not the second handoff's
+  s.fs.stat = async (p) => (p.endsWith('.jsonl') && !readOn && (await new Promise((r) => (readOn = r))), stat(p))
+  await write()
+  await slipIn('t1')
+  await s.fire('tool.call', { tool: 'Skill', skill: 'cache-keeper:session-handoff' })
+  await s.end({ turnId: 't1' })
+  assert.equal(s.prompts.length, 2)
+  await write()
+  readOn()
+  await settle()
+  await settle()
+  assert.deepEqual([clears(), writes(), s.prompts.length], [1, ['write 2'], 2])
+})
+
+await check('a prompt that went on ends the pick though its turn has not started: on the way to /clear, after a refused one, let go by a handoff that failed', async () => {
+  // Before the first /clear
+  let s = await waitingIn('rulen', 1, { proc: () => (notice(s), { exitCode: 1, stdout: '', stderr: '' }) })
+  await s.run('handoff', 'continue')
+  await s.answer(s.asked[0].options[0])
+  assert.equal(s.clears(), 0)
+  says(s, /^toast:Nothing was cleared/)
+  // The host refuses /clear, and a prompt goes on
+  s = await waitingIn('ruleo', 1, { onClear: refuse })
+  await s.run('handoff', 'continue')
+  await s.answer(s.asked[0].options[0])
+  await notice(s)
+  s.opts.onClear = null
+  await s.run('handoff', 'continue')
+  assert.deepEqual([s.asked.length, s.clears()], [2, 1])
+  // Typed while a handoff was written, with the question open; the write fails and lets it go
+  let fail
+  s = await waitingIn('rulep', 1, { onSubmit: () => s.fire('turn.start', { turnId: 't1' }), fork: () => new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error' }))) })
+  await s.run('handoff', 'continue')
+  await s.run('handoff')
+  assert.ok((await typeIn(s, 'and this'))?.drop, 'held')
+  fail()
+  await settle()
+  assert.deepEqual(s.sent.map((p) => p.text), ['and this'])
+  await s.answer(s.asked[0].options[0])
+  assert.equal(s.clears(), 0)
+  assert.deepEqual(s.unused(), [1])
+})
+
+await check('the pick is the handoff named, not its file: a newer one saved there while the question was open does not go in its place', async () => {
+  const s = await waitingIn('ruleq', 1)
+  await s.run('handoff', 'continue')
+  await saveAs(s.cwd, 'ruleq1-0', 'chat NEWER')
+  await s.answer(s.asked[0].options[0])
+  assert.deepEqual([s.clears(), s.sent, s.unused()], [0, [], [1]])
+  says(s, /^toast:Nothing was cleared: the handoff you picked is used/)
+})
+
+await check('one question a chat: back with /resume where one is open, or in a session without an id', async () => {
+  const s = await waitingIn('ruler', 1)
+  await s.run('handoff', 'continue')
+  await s.clearChat('ruler2-0')
+  await s.run('handoff', 'continue')
+  await s.clearChat('rulernew-0', 'resume')
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 2)
+  const none = await boot(s.cwd, null, {})
+  await none.run('handoff', 'continue')
+  assert.deepEqual([none.asked.length, whoSent(none)], [1, ['chat RULER1']])
+})
+
+await check('a chat cleared for its handoff that could not be sent goes on without it: the next continue asks, and writes no handoff of that chat', async () => {
+  for (const [i, run] of [(s) => ranTurn(s), (s) => notice(s)].entries()) {
+    const s = await boot('/w/rules', `rules00${i}-0`, { idAfterClear: `rules01${i}-0`, submitFail: true, fork: async () => ({ isAnswered: true, text: goodFor(`chat S${i}`) }) })
+    await s.run('handoff')
+    assert.equal(clearsOf(s), 1)
+    s.opts.submitFail = false
+    await run(s)
+    await goOnIn(s)
+    assert.deepEqual([s.asked.length, whoSent(s), s.prompts.length], [1, [`chat S${i}`], 1])
+  }
+})
+
+await check('a turn or a prompt puts no mark on the handoff of another chat: the one picked, or the one of the chat before a /clear', async () => {
+  // Picked, /clear refused, and the chat goes on
+  const s = await waitingIn('rulet', 1, { onClear: refuse })
+  await s.run('handoff', 'continue')
+  await s.answer(s.asked[0].options[0])
+  await ranTurn(s)
+  // A /clear typed, and a report in the new chat
+  const c = await saveAs('/w/ruleu', 'ruleu1-0', 'chat RULEU1')
+  await c.clearChat('ruleu2-0')
+  await peer(c, 'done')
+  await ranTurn(c)
+  for (const id of ['rulet', 'ruleu']) {
+    const own = await loadedIn('/w/' + id, id + '1-0')
+    await goOnIn(own)
+    assert.deepEqual([own.prompts.length, whoSent(own)], [0, [`chat ${id.toUpperCase()}1`]], id)
+  }
+})
+
+await check('clear and continue pressed in a turn, from the band or the card, waits for its end, then a fresh handoff and one clear', async () => {
+  for (const from of ['band', 'card']) {
+    const { s, write, clears, writes } = await waiting('/w/rulev', `rulev${from}-0`)
+    await s.run('handoff', 'keep')
+    await write()
+    if (from === 'band') await s.press('ck-ho-close')
+    await bandLabel(s)
+    await s.fire('turn.start', { turnId: 't1' })
+    if (from === 'card') await s.press('ck-ho-clear')
+    else {
+      s.buttons.get('continue').onPress()
+      await settle()
+    }
+    says(s, /^toast:Clear and continue waits for this turn to end/)
+    await s.end({ turnId: 't1' })
+    assert.deepEqual([clears(), s.prompts.length], [0, 2], from)
+    await write()
+    assert.deepEqual([clears(), writes()], [1, ['write 2']], from)
+  }
+})
+
+await check('a band button drawn before a typed message discarded the handoff clears nothing when pressed after it, and one pressed while the chat clears starts nothing', async () => {
+  const s = await saveAs('/w/rulew', 'rulew001-0', 'chat W')
+  await s.press('ck-ho-close')
+  await bandLabel(s)
+  const { onPress } = s.buttons.get('continue')
+  await typeIn(s, 'next thing')
+  await ranTurn(s)
+  onPress()
+  await settle()
+  assert.deepEqual([clearsOf(s), s.prompts.length], [0, 1])
+  says(s, /^toast:The last handoff was already used/)
+  // While it clears, a turn slips in and the button is pressed again
+  const { s: c, write, slipIn } = await waiting('/w/rulew', 'rulew002-0', { transcript: '/t/rulew002-0.jsonl' })
+  await c.run('handoff', 'keep')
+  await write()
+  await c.press('ck-ho-close')
+  await bandLabel(c)
+  const readOn = holdGoalRead(c)
+  const again = c.buttons.get('continue').onPress
+  again()
+  await settle()
+  await slipIn('t1')
+  await c.end({ turnId: 't1' })
+  again()
+  await settle()
+  assert.ok(!c.log.some((l) => /Writing a fresh one/.test(l)), c.log.join(' | '))
+  readOn()
+  await settle()
+  await write()
+  assert.equal(clearsOf(c), 1)
+})
+
+await check('a turn in the write of a handoff that clears: no toast says that the chat clears with it, and /handoff in that turn is queued, not refused', async () => {
+  const { s, write, slipIn, clears } = await waiting('/w/rulex', 'rulex001-0')
+  await s.run('handoff')
+  await slipIn('t1')
+  await write()
+  assert.ok(!s.log.some((l) => /Clearing this chat and continuing/.test(l)), s.log.join(' | '))
+  assert.match((await s.run('handoff')).text, /starts when Claude finishes this turn/)
+  await s.end({ turnId: 't1' })
+  await write()
+  assert.deepEqual([clears(), s.prompts.length], [1, 2])
+})
+
+await check('a handoff that ages out on the way to /clear clears nothing', async () => {
+  const ticks = []
+  await saveAs('/w/ruley', 'ruley001-0', 'chat Y')
+  const s = await loadedIn('/w/ruley', 'ruley001-0', { transcript: '/t/ruley001-0.jsonl', ticks })
+  const readOn = holdGoalRead(s)
+  await s.run('handoff', 'continue')
+  T += 13 * HOUR
+  await ticks[0]()
+  readOn()
+  await settle()
+  assert.deepEqual([clearsOf(s), s.sent], [0, []])
+  says(s, /^toast:The last handoff is older than 12 hours/)
+})
+
+await check('back with /resume in the chat whose handoff is still written: it is that chat\'s own once it is in, and what ran there meanwhile makes it out of date', async () => {
+  const works = { typed: async (s) => (await typeIn(s, 'new work'), await ranTurn(s)), report: async (s) => (await peer(s, 'done'), await ranTurn(s)) }
+  const ways = {
+    nothing: async (_s, go) => (await go('b'), await go('a')),
+    typed: async (s, go) => (await go('b'), await go('a'), await works.typed(s)),
+    report: async (s, go) => (await go('b'), await go('a'), await works.report(s)),
+    inB: async (s, go) => (await go('b'), await works.typed(s), await go('a')),
+    gone: async (s, go) => (await go('b'), await go('a'), await works.typed(s), await go('b')), // and back only once it is in
+  }
+  for (const [args, [name, way]] of ['', 'keep'].flatMap((a) => Object.entries(ways).map((w) => [a, w]))) {
+    const id = `back${args}${name}`
+    const { s, write, clears, writes } = await waiting('/w/' + id, id + 'a-0')
+    await s.run('handoff', args)
+    const go = (chat) => s.clearChat(`${id}${chat}-0`, 'resume')
+    await way(s, go)
+    s.log.length = 0
+    await write()
+    assert.equal(clears(), 0, id)
+    says(s, name === 'gone' ? /^toast:The handoff of the chat you left is saved at .*continue in that chat clears it and goes on with it\.$/ : /^toast:The handoff is saved at .*continue clears this chat and goes on with it\.$/)
+    if (name === 'gone') await go('a')
+    assert.equal(await bandLabel(s), 'clear and continue', id)
+    // The handoff's file knows it too
+    const isFresh = ['nothing', 'inB'].includes(name)
+    assert.equal(!!latestOf('/w/' + id, id + 'a').isStale, !isFresh, id)
+    await goOnIn(s)
+    if (!isFresh) await write()
+    assert.deepEqual([clears(), writes(), s.asked], [1, [isFresh ? 'write 1' : 'write 2'], []], id)
+  }
+})
+
+await check('a chat gone to and come back from, cleared, then its old self resumed: each files its handoff under its own id', async () => {
+  const cwd = '/w/backid'
+  const s = await saveAs(cwd, 'backid01-0', 'chat A')
+  for (const [id, source] of [['backid02-0', 'resume'], ['backid01-0', 'resume'], ['backid03-0', 'clear'], ['backid01-0', 'resume']]) await s.clearChat(id, source)
+  await goOnIn(s)
+  assert.deepEqual([s.asked, whoSent(s), s.prompts.length], [[], ['chat A'], 1], 'its own, no question')
+  await s.run('handoff', 'keep')
+  assert.match(latestOf(cwd, 'backid01').fid, /^backid01-0:/)
+  assert.equal(latestFor(cwd, 'backid03'), undefined)
+})
+
+await check('what was typed for a chat is not sent in another one gone to with /resume: it waits in the prompt box, all of it in order, and the toast says which chat it was for; a report goes on', async () => {
+  for (const box of [true, false]) {
+    const cwd = '/w/typed' + box
+    const { s, write, clears } = await waiting(cwd, 'typed001-0', { box })
+    await typeIn(s, 'Fix the parser')
+    await ranTurn(s)
+    await s.run('handoff')
+    for (const text of ['words one', 'words two']) assert.ok((await typeIn(s, text))?.drop)
+    assert.ok((await peer(s, 'done'))?.drop)
+    s.log.length = 0
+    await s.clearChat('typed002-0', 'resume')
+    await settle()
+    assert.deepEqual(s.sent.map((p) => p.text), [wrapped('done')])
+    assert.deepEqual(s.fills, [{ text: 'words one\n\nwords two', mode: 'append' }])
+    says(s, box ? /^toast:What you typed for "typedtrue · Fix the parser" is in the prompt box, not sent: this is another chat/ : /^toast:What you typed for "typedfalse · Fix the parser" was not sent, this is another chat: words one \| words two/)
+    // Nor later: with the handoff of the chat gone to, or back in the one it was for
+    await write()
+    await s.run('handoff')
+    await write()
+    assert.ok(!sentText({ sent: s.sent.slice(1) }).includes('words two'))
+    await s.clearChat('typed001-0', 'resume')
+    await settle()
+    assert.deepEqual([clears(), s.sent.filter((p) => /words (one|two)/.test(p.text)), s.fills.length], [1, [], 1])
+  }
+})
+
+await check('a typed message on its way out as the person goes to another chat with /resume does not follow there, a report does', async () => {
+  for (const first of ['words one', wrapped('done')]) {
+    let fail
+    const s = await boot('/w/onway', `onway${first.length}-0`, { box: true, fork: () => new Promise((r) => (fail = () => r({ isAnswered: false, reason: 'api-error' }))) })
+    await s.run('handoff')
+    assert.ok((await (first === 'words one' ? typeIn(s, first) : peer(s, 'done')))?.drop)
+    assert.ok((await typeIn(s, 'words two'))?.drop)
+    // The write fails and lets them go; the person goes just as the first is taken out
+    let isGone = false
+    afterHeldWrite(s, () => {
+      isGone = true
+      void s.clearChat('onwayto-0', 'resume')
+    })
+    fail()
+    await settle()
+    assert.ok(isGone)
+    assert.deepEqual([s.sent.map((p) => p.text), s.fills.map((f) => f.text).sort()], first === 'words one' ? [[], ['words one', 'words two']] : [[first], ['words two']])
+  }
+})
+
+await check('/resume to another chat between /clear and the send: nothing is sent there, the handoff stays unused and a toast says where it is', async () => {
+  // at: while git is read, or as the held words are taken for the send
+  for (const [n, [isHeld, at]] of [[false, 'git'], [true, 'git'], [true, 'take']].entries()) {
+    const id = 'midway' + n
+    const cwd = '/w/' + id
+    let goGit
+    const git = new Promise((r) => (goGit = r))
+    const { s, write, clears } = await waiting(cwd, id + 'a-0', { box: true, idAfterClear: id + 'n-0', proc: async () => (await git, { exitCode: 1, stdout: '', stderr: '' }) })
+    await typeIn(s, 'Fix the parser')
+    await ranTurn(s)
+    await s.run('handoff')
+    if (isHeld) assert.ok((await typeIn(s, 'typed in A'))?.drop)
+    await write()
+    assert.equal(clears(), 1)
+    const leave = () => s.clearChat(id + 'b-0', 'resume')
+    let here
+    if (at === 'git') {
+      await leave()
+      // Typed in that chat meanwhile: held as long as the clear is not through, then sent there
+      here = await typeIn(s, 'typed in B')
+      assert.ok(here?.drop)
+    } else afterHeldWrite(s, () => void leave())
+    s.log.length = 0
+    goGit()
+    await settle()
+    await settle()
+    assert.deepEqual(s.sent.map((p) => p.text), here ? ['typed in B'] : [], at)
+    assert.deepEqual(s.fills.map((f) => f.text), isHeld ? ['typed in A'] : [], at)
+    if (at === 'take') says(s, new RegExp(`^toast:What you typed for "${id} · Fix the parser" is in the prompt box`))
+    assert.ok(latestOf(cwd, id + 'a').at, 'not marked as used')
+    says(s, new RegExp('^toast:The handoff was not sent: you went to another chat\\. It is saved at ' + latestOf(cwd, id + 'a').path))
+  }
+})
+
+await check('a held message that did not go in leaves the handoff as good as it was; one that did makes it out of date', async () => {
+  for (const isRefused of [true, false]) {
+    // As the host does, a prompt that goes in starts its turn before the submit answers
+    const { s, write, clears } = await waiting('/w/heldout', `heldou${+isRefused}1-0`, { box: true, onClear: refuse, onSubmit: (p) => p.text === 'typed meanwhile' && ranTurn(s) })
+    await s.run('handoff')
+    assert.ok((await typeIn(s, 'typed meanwhile'))?.drop)
+    s.opts.submitFail = isRefused // as after a Stop: the host refuses /clear and a mod's prompts
+    await write()
+    assert.equal(clears(), 1)
+    assert.equal(!!latestOf('/w/heldout', `heldou${+isRefused}1`).isStale, !isRefused)
+    Object.assign(s.opts, { submitFail: false, onClear: null })
+    await s.run('handoff', 'continue')
+    assert.deepEqual([clears(), s.prompts.length], isRefused ? [2, 1] : [1, 2])
+  }
+})
+
+await check('a prompt and its turn heard while the module still loads, before it has read the chat\'s handoff, leave that one out of date, also for the next module', async () => {
+  const events = [{ text: 'next thing', origin: { kind: 'composer' } }, { text: wrapped('done'), isMeta: true, origin: { kind: 'peer' } }]
+  for (const [i, [ev, on]] of events.flatMap((ev) => [[ev, 'onEnv'], [ev, 'onList']]).entries()) {
+    const id = `early00${i}-0`
+    await saveAs('/w/early', id, 'chat OLD')
+    let isHeard = false
+    const s = await loadedIn('/w/early', id, {
+      [on]: async (fire) => {
+        if (isHeard) return
+        isHeard = true
+        await fire('prompt.submit', { wait: false, ...ev })
+        await fire('turn.start', { turnId: 't1' })
+        await fire('turn.complete', { reason: 'answer', turnId: 't1' })
+      },
+    })
+    assert.equal(latestOf('/w/early', id).isStale, true, `${on} ${i}`)
+    await goOnIn(s)
+    assert.deepEqual([whoSent(s), s.asked], [['chat FRESH'], []], `${on} ${i}`)
+  }
+})
+
+await check('the old module\'s word that its handoff is out of date counts though the new one has read the entry before it', async () => {
+  const old = await saveAs('/w/lateword', 'lateword-0', 'chat OLD')
+  const go = holdLatestWrite(old)
+  const started = peer(old, 'done').then(() => old.fire('turn.start', { turnId: 't5' }))
+  const s = await loadedIn('/w/lateword', 'lateword-0', { status: 'busy' })
+  go()
+  await started
+  await s.end({ turnId: 't5' })
+  await goOnIn(s)
+  assert.deepEqual([whoSent(s), s.asked], [['chat FRESH'], []])
+})
+
+await check('the toast about the handoff of a chat you left promises no continue there when its latest copy could not be written, and names the draft when it was not written at all', async () => {
+  const { s, write } = await waiting('/w/nocopy', 'nocopy01-0')
+  const { write: put } = s.fs
+  s.fs.write = async (p, t) => {
+    if (p.includes('/latest-')) throw new Error('EPERM')
+    return put(p, t)
+  }
+  await s.run('handoff')
+  await s.clearChat('nocopy02-0', 'resume')
+  await write()
+  says(s, /^toast:The handoff of the chat you left is saved at \S+\.md\. Its latest copy could not be written/)
+  assert.ok(!s.log.some((l) => /continue in that chat/.test(l)), s.log.join(' | '))
+  // Back in that chat it is at hand all the same, and the toast says so
+  await s.run('handoff', 'keep')
+  await s.clearChat('nocopy03-0', 'resume')
+  await s.clearChat('nocopy02-0', 'resume')
+  s.log.length = 0
+  await write()
+  says(s, /^toast:The handoff is saved at \S+\.md\. \/handoff continue clears this chat/)
+  await goOnIn(s)
+  assert.deepEqual([clearsOf(s), s.asked], [1, []])
+  // Failed at the end: the draft is the other chat's no more than its card is
+  const open = []
+  const c = await boot('/w/nodraft', 'nodraft1-0', { fork: () => new Promise((r) => open.push(r)) })
+  await c.run('handoff')
+  await c.clearChat('nodraft2-0', 'resume')
+  await c.run('handoff', 'keep')
+  T += 7e3
+  open[0]({ isAnswered: true, text: '# Session Handoff\nno sections' })
+  await settle()
+  says(c, /^toast:The handoff of the chat you left was not written: the handoff lacks .* A draft is at \S+nodraft1\.draft\.md\./)
+  const card = texts(await c.render())
+  assert.match(card, /5\. Writing the handoff +[━─ ]*7 s/, 'its own step goes on, with its own seconds')
+  assert.match(card, /✓ +4\./)
+  assert.doesNotMatch(card, /✓ +[56]\./)
+  open[1]({ isAnswered: false, reason: 'api-error' })
+  await settle()
+  const failed = texts(await c.render())
+  assert.match(failed, /nodraft2\.draft\.md/)
+  assert.ok(!failed.includes('nodraft1'), failed)
+})
+
+await check('a pick made in one chat is no pick in another, however much ran in each', async () => {
+  for (const turns of [0, 1, 2, 3]) {
+    const s = await waitingIn('picked' + turns, 1, { onClear: refuse })
+    for (let i = 0; i < turns; i++) await ranTurn(s)
+    await s.run('handoff', 'continue')
+    await s.answer(s.asked[0].options[0])
+    s.opts.onClear = null
+    await s.clearChat(`picked${turns}to-0`, 'resume')
+    await s.run('handoff', 'continue')
+    assert.deepEqual([s.asked.length, s.clears()], [2, 1], `asked anew, ${turns}`)
+  }
+})
+
+await check('a turn counts from its start, not only once the file of the handoff says so', async () => {
+  const s = await boot('/w/counts', 'counts01-0', { transcript: '/t/counts01-0.jsonl', fork: async () => ({ isAnswered: true, text: goodFor('chat OLD') }) })
+  await s.run('handoff', 'keep')
+  const readOn = holdGoalRead(s)
+  await s.press('ck-ho-clear')
+  const go = holdLatestWrite(s)
+  const turn = s.fire('turn.start', { turnId: 't1' })
+  await settle()
+  readOn()
+  await settle()
+  assert.equal(clearsOf(s), 0)
+  go()
+  await turn
+})
+
+await check('a sender\'s name goes into the handoff\'s first line as it is, on that line', () => {
+  assert.match(withReports('Head.\nBody', ['$& $1', 'two\nlines']), /^Head\. 2 reports .*, from \$& \$1, two lines: do not do that work again\.\nBody$/)
+})
+
+await check('the start of a resumed session heard while the module still loads leaves the chat\'s handoff good', async () => {
+  // Before the module has read the session's id, and as it reads the folder
+  for (const on of ['onEnv', 'onList']) {
+    const id = `start${on.toLowerCase()}-0`
+    await saveAs('/w/start', id, 'chat OLD')
+    let isHeard = false
+    const s = await loadedIn('/w/start', id, { [on]: async (fire) => !isHeard && ((isHeard = true), await fire('classic.SessionStart', { source: 'resume', session_id: id })) })
+    assert.ok(isHeard)
+    await goOnIn(s)
+    assert.deepEqual([whoSent(s), s.asked, s.prompts.length], [['chat OLD'], [], 0], on)
+    assert.ok(!latestOf('/w/start', id).isStale)
+  }
+})
+
+await check('a chat after /clear puts no mark on the file of the chat before it when it reads the folder again', async () => {
+  await saveAs('/w/nomark', 'nomark01-0', 'chat OLD')
+  const s = await loadedIn('/w/nomark', 'nomark01-0')
+  await s.clearChat('nomark02-0')
+  await peer(s, 'done')
+  await ranTurn(s)
+  s.opts.onClear = refuse
+  await goOnIn(s)
+  assert.equal(s.prompts.length, 1, 'read again, and a fresh one first')
+  assert.deepEqual([!!latestOf('/w/nomark', 'nomark01').at, latestOf('/w/nomark', 'nomark01').isStale], [true, undefined])
+})
+
+await check('a handoff out of date for its own chat still goes to another one that picks it, as it is', async () => {
+  const s = await saveAs('/w/staleto', 'stale001-0', 'chat OLD')
+  await peer(s, 'done')
+  await ranTurn(s)
+  assert.equal(latestOf('/w/staleto', 'stale001').isStale, true)
+  const other = await loadedIn('/w/staleto', 'stale002-0')
+  await goOnIn(other)
+  assert.deepEqual([other.asked.length, whoSent(other), other.prompts.length], [1, ['chat OLD'], 0])
+})
+
 await check('a reload while what was held is being sent loses and doubles none of it', async () => {
   const { s, write, writes } = await waiting('/w/late7', 'late0080-0')
   await s.run('handoff')
@@ -3531,6 +4380,206 @@ const startFromCard = async (s, timers) => {
   await settle()
   await settle()
 }
+
+// ----- the person's /resume and the host's queue: what the mod runs meanwhile waits, and would run in the chat picked -----
+
+// A chat with its handoff ready to clear it ('write 1'), in the ways that come to that, and the person's /resume open
+// just before the /clear: r. words: typed and held before that
+const atTheClear = {
+  // Typed /handoff: the list opens while it is written
+  handoff: async (cwd, id) => {
+    const w = await waiting(cwd, id, { box: true })
+    await w.s.run('handoff')
+    assert.ok((await typeIn(w.s, 'typed before'))?.drop)
+    const r = w.s.openResume()
+    await w.write()
+    return { ...w, r, words: ['typed before'] }
+  },
+  // Pressed on the band: the list opens while the transcript is read for a goal
+  band: async (cwd, id) => {
+    const w = await waiting(cwd, id, { box: true, transcript: `/t/${id}.jsonl` })
+    await w.s.run('handoff', 'keep')
+    await w.write()
+    await w.s.press('ck-ho-close')
+    await bandLabel(w.s)
+    const readOn = holdGoalRead(w.s)
+    w.s.buttons.get('continue').onPress()
+    await settle()
+    const r = w.s.openResume()
+    readOn()
+    await settle()
+    return { ...w, r, words: [] }
+  },
+  // Auto clear: the list opens in the countdown
+  countdown: async (cwd, id) => {
+    store.set('settings', { ...OFF, autoClear: true })
+    const timers = []
+    const w = await waiting(cwd, id, { box: true, timers })
+    await startFromCard(w.s, timers)
+    await w.write()
+    assert.match(texts(await w.s.render()), /Clearing in 5 s/)
+    const r = w.s.openResume()
+    await flush(timers)
+    store.set('settings', { ...OFF })
+    return { ...w, r, words: [], rest: () => flush(timers) }
+  },
+}
+
+await check('the person\'s list of /resume is open as the chat is about to clear, and another chat is picked: that one is not cleared, nothing is sent, the handoff stays for the chat it is of', async () => {
+  for (const [way, come] of Object.entries(atTheClear)) {
+    const cwd = '/w/open' + way
+    // The chat picked has a good handoff of its own
+    await saveAs(cwd, `open${way}2-0`, 'chat X')
+    const { s, r, words, rest = settle } = await come(cwd, `open${way}1-0`)
+    assert.deepEqual(s.clearedIn, [], way + ': it waits')
+    // What it waits for is said, and closing that list is the way on
+    if (way === 'band') assert.equal(await bandLabel(s), 'waiting for /resume')
+    else assert.match(texts(await s.render()), /Handoff ready .* waiting for \/resume to close/)
+    s.log.length = 0
+    await r.pick(`open${way}2-0`)
+    await rest()
+    await settle()
+    assert.deepEqual([s.clearedIn, s.sentIn], [[], []], way)
+    assert.deepEqual(s.fills.map((f) => f.text), words, way)
+    const { at, path } = latestOf(cwd, `open${way}1`)
+    assert.ok(at && latestOf(cwd, `open${way}2`).at, way)
+    says(s, new RegExp(`^toast:Nothing was cleared: you went to another chat\\. The handoff is saved at ${path}`))
+    assert.ok(!(await typeIn(s, 'go on here'))?.drop, 'nothing is held there')
+  }
+})
+
+await check('the list of /resume closed with Esc, or a /resume that failed: the chat clears and goes on as asked', async () => {
+  for (const [way, come] of Object.entries(atTheClear)) {
+    for (const how of ['esc', 'fail']) {
+      const id = `shut${way}${how}-0`
+      const { s, r, writes, rest = settle } = await come('/w/shut' + way, id)
+      const gits = () => s.ran.filter(([cmd]) => cmd === 'git').length
+      const before = gits()
+      let said
+      s.opts.onClear = async () => (await s.render(), (said = s.buttons.get('continue')?.label))
+      await r[how]()
+      await rest()
+      await settle()
+      assert.deepEqual([s.clearedIn, writes()], [[id], ['write 1']], `${way} ${how}`)
+      assert.ok(gits() > before, 'the folder as it is now, not as the list was opened')
+      if (way === 'band') assert.equal(said, 'clearing')
+      assert.ok(!(await typeIn(s, 'go on here'))?.drop, 'nothing is held any more')
+    }
+  }
+})
+
+// Waits, 25 ms at a time, for what comes with $.clock's times (opts.pace)
+const until = async (cond) => {
+  for (let i = 0; i < 40 && !cond(); i++) await settle()
+  await settle()
+}
+
+await check('a /resume typed while the chat clears starts right after it: nothing is sent into the chat it goes to, and the handoff stays unused', async () => {
+  let r
+  // As seen live the /resume starts 37 ms after the /clear is over; a tenth of all times here
+  const { s, write, clears } = await waiting('/w/queued', 'queued01-0', { pace: 10, box: true, idAfterClear: 'queued02-0', onClear: () => void (r = s.openResume(4)) })
+  await s.run('handoff')
+  assert.ok((await typeIn(s, 'typed before'))?.drop)
+  await write()
+  await until(() => clears())
+  s.log.length = 0
+  await r.pick('queued03-0')
+  await until(() => s.fills.length)
+  assert.deepEqual([s.clearedIn, s.sentIn], [['queued01-0'], []])
+  assert.deepEqual(s.fills.map((f) => f.text), ['typed before'])
+  const { at, path } = latestOf('/w/queued', 'queued01')
+  assert.ok(at)
+  says(s, new RegExp(`^toast:The handoff was not sent: you went to another chat\\. It is saved at ${path}`))
+})
+
+await check('held messages let go while a /resume is open or about to start wait for it: into the chat they were typed in after Esc, never into another one', async () => {
+  // open: the list is open as the write fails; taken: it opens as the first is taken out; queued: typed while a /clear
+  // ran that the host refuses, so it starts a moment later
+  for (const when of ['open', 'taken', 'queued']) {
+    for (const how of ['pick', 'esc']) {
+      const id = `letgo${when}${how}`
+      let r
+      let answer
+      const s = await boot('/w/letgo', id + '1-0', { pace: 10, box: true, fork: () => new Promise((go) => (answer = go)) })
+      s.opts.onClear = () => ((r = s.openResume(4)), refuse())
+      await s.run('handoff')
+      for (const text of ['words one', 'words two']) assert.ok((await typeIn(s, text))?.drop, id)
+      if (when === 'open') r = s.openResume()
+      if (when === 'taken') afterHeldWrite(s, () => (r = s.openResume()))
+      answer(when === 'queued' ? { isAnswered: true, text: GOOD } : { isAnswered: false, reason: 'api-error' })
+      await until(() => r)
+      await until(() => s.sent.length)
+      assert.deepEqual(s.sent, [], id)
+      await r[how](id + '2-0')
+      await until(() => s.sent.length + s.fills.length > 1)
+      if (how === 'esc') assert.deepEqual([s.sent.map((p) => p.text), s.sentIn], [['words one', 'words two'], [id + '1-0', id + '1-0']], id)
+      else {
+        assert.deepEqual(s.sentIn, [], id)
+        assert.deepEqual(s.fills.flatMap((f) => f.text.split('\n\n')).sort(), ['words one', 'words two'], id)
+      }
+    }
+  }
+})
+
+await check('a message typed and held in the chat gone to is sent there, also when a send of the chat before ends only then', async () => {
+  const forks = []
+  const submits = []
+  const s = await boot('/w/twoloops', 'loops001-0', { box: true, fork: () => new Promise((r) => forks.push(() => r({ isAnswered: false, reason: 'api-error' }))), onSubmit: () => new Promise((r) => submits.push(r)) })
+  await s.run('handoff')
+  assert.ok((await peer(s, 'one'))?.drop)
+  forks[0]()
+  await settle()
+  await s.clearChat('loops002-0', 'resume')
+  await s.run('handoff')
+  assert.ok((await peer(s, 'two'))?.drop)
+  assert.ok((await typeIn(s, 'typed here'))?.drop)
+  forks[1]()
+  await settle()
+  assert.deepEqual(s.sent.map((p) => p.text), [wrapped('one'), wrapped('two')], 'both still on their way in')
+  while (submits.length) {
+    submits.shift()()
+    await settle()
+  }
+  assert.deepEqual(s.sent.map((p) => p.text), [wrapped('one'), wrapped('two'), 'typed here'])
+  assert.deepEqual(s.fills, [])
+})
+
+await check('typed words still held as a send ends in the middle of a /resume do not slip into the chat gone to', async () => {
+  let answer
+  const submits = []
+  const s = await boot('/w/slip', 'slip0001-0', { box: true, fork: () => new Promise((r) => (answer = r)), onSubmit: () => new Promise((r) => submits.push(r)) })
+  await s.run('handoff')
+  assert.ok((await peer(s, 'one'))?.drop)
+  assert.ok((await typeIn(s, 'words two'))?.drop)
+  answer({ isAnswered: false, reason: 'api-error' })
+  await settle()
+  assert.equal(submits.length, 1)
+  const r = s.openResume()
+  // The words are taken out for the box, and that send ends just before they are
+  const { set } = s.state
+  s.state.set = async (ref, v, o) => {
+    if (ref.key !== 'held') return set(ref, v, o)
+    s.state.set = set
+    submits[0]()
+    await settle()
+    return set(ref, v, o)
+  }
+  await r.pick('slip0002-0')
+  await settle()
+  assert.deepEqual([s.sent.map((p) => p.text), s.fills.map((f) => f.text)], [[wrapped('one')], ['words two']])
+})
+
+await check('a send that fails after the person has gone to another chat leaves nothing of it there: the handoff in no prompt box, the words with their chat\'s name', async () => {
+  const { s, write } = await waiting('/w/lostsend', 'lostsd01-0', { box: true, idAfterClear: 'lostsd02-0', onSubmit: async (p) => p.text.startsWith(HANDOFF_LEAD) && (await s.clearChat('lostsd03-0', 'resume'), { drop: 'refused' }) })
+  await s.run('handoff')
+  assert.ok((await typeIn(s, 'typed before'))?.drop)
+  await write()
+  await settle()
+  assert.equal(s.sent.length, 1, 'only the handoff was tried')
+  assert.deepEqual(s.fills.map((f) => f.text), ['typed before'])
+  says(s, /^toast:What you typed for "lostsend" is in the prompt box, not sent: this is another chat/)
+  says(s, new RegExp(`^toast:The handoff was not sent: you went to another chat\\. It is saved at ${latestOf('/w/lostsend', 'lostsd01').path}`))
+})
 
 await check('auto clear off: the ready card waits for a press, no countdown', async () => {
   store.set('settings', { ...OFF })
@@ -5087,6 +6136,128 @@ await check('a Stop hook that sends Claude back does not end the turn: no write 
   }
 })
 
+// In these three background agents are at work all the while, so the host calls the session busy with no turn running
+await check('a turn that ended as the mod reloads, its end heard by the old module alone: the handoff queued behind it, taken over at the load, is written while the agents work on, and holds no message for long', async () => {
+  const queued = await reloaded('rl000080-0', (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: false })
+  assert.ok((await type(queued.next, 'and the colour'))?.drop, 'held for the handoff that comes now')
+  assert.ok((await peer(queued.next, 'done'))?.drop)
+  await queued.old.end({ turnId: 'busy' })
+  await flush(queued.timers) // at once, not at the next tick
+  assert.deepEqual([queued.files(), queued.forks(), queued.clears()], [1, 1, 1])
+  assert.ok(queued.sent()[0].endsWith('\n- and the colour'))
+  assert.deepEqual(queued.sent().slice(1), [wrapped('done')])
+})
+
+await check('such a turn with the clear waiting for it, so the fresh handoff is due only after the load and taken over at a tick: written and cleared once, though the agents work on', async () => {
+  const ticks = []
+  const writes = [gated(), gated()]
+  let n = 0
+  const stale = await reloaded('rl000081-0', async (s, oldTimers) => {
+    await s.end({ turnId: 'busy' })
+    await s.run('handoff')
+    await flush(oldTimers)
+    await s.fire('turn.start', { turnId: 't1' }) // a report starts it while the first one is written
+    await writes[0].open()
+    await flush(oldTimers)
+  }, { fork: () => writes[n++].fork() }, { status: 'busy', isWorking: false, ticks })
+  await stale.old.end({ turnId: 't1' })
+  await flush(stale.oldTimers)
+  assert.equal(stale.old.prompts.length, 2, 'the fresh one, begun by the old module')
+  await ticks[0]()
+  await flush(stale.timers)
+  assert.deepEqual([stale.next.prompts.length, stale.clears(), stale.sent().length], [1, 1, 1])
+  assert.ok(!(await type(stale.next, 'go on'))?.drop, 'nothing is held any more')
+  await writes[1].open()
+  await flush(stale.oldTimers)
+  assert.equal(stale.clears(), 1)
+})
+
+await check('a turn that runs on over the reload is waited for, agents at work or not: known by what the host says of it, then by its own steps', async () => {
+  const ticks = []
+  const r = await reloaded('rl000082-0', (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: true, ticks })
+  const waits = async (why) => {
+    await ticks[0]()
+    await flush(r.timers)
+    assert.equal(r.forks(), 0, why)
+    assert.ok((await type(r.next, 'later'))?.drop, why)
+  }
+  await waits('a long tool call: nothing heard of the turn')
+  await r.next.step('busy')
+  // Its Stop hooks run, and one sends Claude back
+  r.next.opts.isWorking = false
+  await waits('a turn heard here ends with its own end')
+  await r.next.end({ turnId: 'busy' })
+  await flush(r.timers)
+  assert.deepEqual([r.files(), r.forks(), r.clears()], [1, 1, 1])
+  // With no turn to let go a drawing starts nothing
+  const timers = []
+  const idle = await boot('/w/rl83', 'rl000083-0', { timers })
+  timers.length = 0
+  await idle.fire('ui.render', { component: 'AbovePrompt', surface: 'terminal', props: { isWorking: false } }, (h) => h.filter && h.filter.component === 'AbovePrompt')
+  assert.equal(timers.length, 0)
+})
+
+await check('a fresh handoff taken over at a tick while agents work is written in a session that draws no band too: the old module said that no turn runs', async () => {
+  const ticks = []
+  const writes = [gated(), gated()]
+  let n = 0
+  const r = await reloaded('rl000084-0', async (s, oldTimers) => {
+    await s.end({ turnId: 'busy' })
+    await s.run('handoff')
+    await flush(oldTimers)
+    await s.fire('turn.start', { turnId: 't1' })
+    await writes[0].open()
+    await flush(oldTimers)
+  }, { fork: () => writes[n++].fork() }, { status: 'busy', ticks })
+  await r.old.end({ turnId: 't1' })
+  await flush(r.oldTimers)
+  await ticks[0]()
+  // The agents' own steps are no turn of the chat, before it is written or while it is
+  await r.next.step('sub', 1000, 'agent-1')
+  while (r.timers.length && !r.next.prompts.length) await (r.timers.shift()(), await r.next.step('sub', 1000, 'agent-1'), settle())
+  await flush(r.timers)
+  assert.deepEqual([r.next.prompts.length, r.clears()], [1, 1])
+  // A turn heard here since runs, whatever the record says
+  const later = []
+  const on = await reloaded('rl000085-0', (s) => s.end({ turnId: 'busy' }), {}, { status: 'busy', ticks: later })
+  await on.next.fire('turn.start', { turnId: 't2' })
+  states.set('rl000085-0:due', { version: 9, value: { by: 1, id: 'rl000085-0', after: 'clear', inTurn: false, at: T } })
+  await later[0]()
+  await flush(on.timers)
+  assert.equal(on.forks(), 0)
+  await on.next.end({ turnId: 't2' })
+  await flush(on.timers)
+  assert.deepEqual([on.forks(), on.clears()], [1, 1])
+})
+
+await check('a turn let go in its Stop hooks that goes on after all: its next step says so, nothing is cleared in it, and a fresh handoff goes at its end', async () => {
+  // The step comes while the handoff is written, or once it is in and the clear is next
+  for (const [id, isIn] of [['rl000086-0', false], ['rl000087-0', true]]) {
+    const g = gated()
+    let n = 0
+    const r = await reloaded(id, (s) => s.fire('tool.call', SKILL), {}, { status: 'busy', isWorking: false, fork: () => (++n === 1 ? g.fork() : Promise.resolve({ isAnswered: true, text: goodFor('chat FRESH') })) })
+    while (r.timers.length && !r.next.prompts.length) await (r.timers.shift()(), settle())
+    assert.equal(r.next.prompts.length, 1, 'the band said that no turn runs')
+    if (isIn) await g.open()
+    r.next.opts.isWorking = true
+    await r.next.step('sub', 1000, 'agent-1') // an agent's is not this turn's
+    await r.next.step('busy')
+    if (!isIn) await g.open()
+    await flush(r.timers)
+    assert.deepEqual([r.clears(), r.next.prompts.length], [0, 1], id)
+    await r.next.end({ turnId: 'busy' })
+    await flush(r.timers)
+    assert.deepEqual([r.clears(), whoSent(r.next)], [1, ['chat FRESH']], id)
+  }
+  // Only a turn not heard of: a step told late, of one that ended here, holds nothing up
+  const { s, write, clears } = await waiting('/w/rl88', 'rl000088-0')
+  await ranTurn(s)
+  await s.run('handoff')
+  await s.step('t1')
+  await write()
+  assert.deepEqual([clears(), s.prompts.length], [1, 1])
+})
+
 await check('a reload in the save starts no second handoff', async () => {
   const id = 'rl000075-0'
   const oldTimers = []
@@ -5303,6 +6474,23 @@ await check('clear and continue sets an active goal again: /goal with the same t
   assert.match(goalLine(s), /Cache Keeper sets it again/)
   assert.ok(s.sent[0].text.includes('\n\n' + GOOD.trim()))
   assert.ok(!s.log.some((l) => l.includes('may not be set')))
+})
+
+await check('a goal is not set in another chat: a /resume open as the handoff went in is waited for', async () => {
+  for (const how of ['pick', 'esc']) {
+    const id = `goalres${how}-0`
+    files.set(`/t/${id}.jsonl`, SET + '\n')
+    const s = await boot('/w/goalres', id, { box: true, transcript: `/t/${id}.jsonl` })
+    await s.run('handoff', 'keep')
+    let r
+    s.opts.onSubmit = () => void (r = s.openResume())
+    await s.press('ck-ho-clear')
+    assert.deepEqual(s.commands.map((c) => c.command), ['clear'], how)
+    await r[how](`goalres${how}2-0`)
+    assert.deepEqual(s.commands.map((c) => c.command), how === 'esc' ? ['clear', 'goal'] : ['clear'], how)
+    assert.deepEqual(s.fills, [], how)
+    if (how === 'pick') says(s, /^toast:The goal of the chat you left is not set again/)
+  }
 })
 
 await check('no goal, a met goal, a cleared goal or no transcript: /goal is not run and the handoff names none', async () => {

@@ -23,9 +23,17 @@ function errText(err, max = 100) {
   return clip(String((err && err.message) || err), max)
 }
 
+let runs = 0 // the last number given out for S.chat.ran
+const chats = new Map() // the chats left with /resume, by id: back in one, it stands as it was left
+
 // This session
 const S = {
-  id: '',
+  // The chat as it stands. /clear and /branch carry it on under a new id, /resume to another chat puts
+  // that one here. ran: a new number each time something ran in it (wentOn), no two chats share one
+  chat: { id: '', ran: 0 },
+  get id() {
+    return this.chat.id
+  },
   cwd: '',
   label: '',
   model: '',
@@ -38,7 +46,6 @@ const S = {
   coldRestarts: [],
   working: false,
   turnId: '', // the main loop's running (or last) turn
-  prompts: 0, // prompts gone on to the chat, not commands: the last one's turn may not have started yet
   waitingSince: 0,
   waitingFor: '',
   tool: '',
@@ -88,16 +95,15 @@ const H = {
   text: '',
   path: '',
   fid: '', // id of the latest-*.json entry this handoff came from or went to
-  mine: false, // this chat's own handoff (its file, one it wrote, one the person picked for it), not a folder fallback it merely loaded
+  chat: null, // the chat (S.chat) whose own handoff this is; null: another chat's
+  ran: -1, // that chat's `ran` it is good for, the picking chat's when the person picked it (isGood)
   file: '', // that entry's file: it is marked used there, whatever id this chat has by then
-  plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
+  plan: null, // the plan path its entry recorded ('' none), null when it recorded no such field or this module wrote it
   at: 0, // when it was made
-  fromDisk: false, // loaded from latest-*.json, not made in this chat
-  asking: null, // id of the chat where the question which other chat's handoff to continue with is open
+  fromDisk: false, // loaded from latest-*.json, and read there again at each look
+  asking: new Set(), // ids of the chats where the question which other chat's handoff to continue with is open
   continuing: false,
-  // the handoff is in and this chat clears and continues next; 'stale': a turn
-  // ran since, so that handoff is out of date
-  clearDue: false,
+  clearDue: false, // the handoff is in and this chat clears and continues next
   refreshed: 0, // fresh handoffs the due clear already wrote
   phase: '', // what clear and continue is doing now, shown on the card
   kept: false, // "Keep chat" was pressed: the band stops offering to clear for this handoff
@@ -112,7 +118,7 @@ const FILES_MAX = 25 // files the handoff lists
 const FILES_CHECKED = 80 // candidates checked against the disk
 const WRITE_SCALE = 40000 // ms: the writing step's bar nears full on this scale
 const SNOOZE = 100000 // tokens the context grows before a hidden offer comes back
-const P = {
+const newPipeline = () => ({
   phase: '', // '' | 'working' | 'ready' | 'failed'
   pending: '', // an after mode queued behind the running turn
   after: 'ask',
@@ -122,11 +128,11 @@ const P = {
   draft: '', // the model-free draft
   words: 0,
   error: '',
+  ran: 0, // the chat's `ran` as the writing began: what ran since is not in this handoff
   autoAt: 0, // auto clear: when the ready card's countdown ends (0: none runs)
-  autoStale: false, // a turn started during the countdown
-  typed: false, // a turn ran while this handoff was written or after it: it is not in it
   autoWait: false, // the countdown ended in a turn: the clear waits for its end
-}
+})
+let P = newPipeline() // this chat's; one still being written when the person goes to another chat keeps its own
 const AUTO_CLEAR_MS = 5000
 let ticker = null
 let offerChoice = OFFER_DEFAULT // the offer's threshold as picked ('300k', 'off')
@@ -303,6 +309,8 @@ async function takeDue($) {
   await readUsage($)
   claimed = null
   P.pending = due.after
+  // The old module knew of no turn, and nothing of one was heard here
+  if (due.inTurn === false && !S.turnId) S.working = false
   if (S.working) return startLanding()
   offHook($, () => {
     const after = P.pending
@@ -355,7 +363,7 @@ async function releaseIfFree($) {
 // A report of a subagent or of another session. Sent again, only its text is left
 // of it: that must say who sent it, for Claude to answer and not to take it for the
 // user's
-const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="[^"]+"/
+const REPORT = /^\s*<(?:agent|cross-session)-message\b[^>]* from="([^"]+)"/
 // Plan Keeper takes the plan such a line names from any prompt this mod sends (its
 // HANDOFF_PLAN): a report with one is not sent again
 const PLAN_LINE = /^Plan: .+\.md\s*$/m
@@ -376,6 +384,19 @@ function canHold(e) {
 // it goes to the fresh chat. The running turn no longer sees it: the landing
 // note winds that turn down anyway, and the report carries its own context.
 
+// The person's /resume runs still open, each from the command's start (its list of chats included) to its end.
+// Until then the host keeps a command or a prompt of this mod in its queue, and runs it in the chat that is there
+// by then: wait first, then look at S.chat
+const resumes = new Set()
+function resumeOver($) {
+  if (resumes.size) setPhase($, 'waiting for /resume to close')
+  return Promise.all(resumes)
+}
+
+// One typed while the /clear of this mod runs is queued unseen, and starts a moment after it (37 ms were measured)
+const RESUME_STARTS = 250
+const letResumeStart = ($) => new Promise((done) => $.clock.after(RESUME_STARTS, done))
+
 // Submits a prompt; throws when it did not enter the chat. A refusal (another mod's
 // hook, a Stop, a host's limit) comes back as { drop: reason }, not as a throw.
 async function submitPrompt($, p) {
@@ -387,21 +408,45 @@ async function submitPrompt($, p) {
 // for the chat to take it, and a handoff asked for meanwhile holds the rest. One that
 // cannot be sent goes to the prompt box rather than being lost. Never throws.
 async function releaseHeld($) {
-  while (held.length && !holdsPrompts() && !autoHolds()) {
+  for (;;) {
+    await resumeOver($)
+    if (!held.length || holdsPrompts() || autoHolds()) return
+    // Each time anew: the last send may have ended in another chat
+    const { chat, label } = S
     const [p] = (await changeHeld($, (list) => list.slice(1))) || []
     if (!p) return
+    await resumeOver($)
+    // Typed for the chat the person has left since
+    if (p.asUser && S.chat !== chat) {
+      await toBox($, [p], label)
+      continue
+    }
     try {
       await submitPrompt($, p)
     } catch {
-      let filled = false
-      try {
-        filled = !!(await $.prompt.fill({ text: p.text, mode: 'append' })).isFilled
-      } catch {
-        filled = false
-      }
-      $.ui.toast(filled ? 'A held message is in the prompt box: press Enter to send it.' : 'A held message could not be sent: ' + clip(p.text, 80), { timeoutMs: 10000 })
+      await toBox($, [p])
     }
   }
+}
+
+// Puts held messages that are not sent in the prompt box, or in the toast when it takes none.
+// from: the chat they were typed in, when the person has left it. Never throws.
+async function toBox($, list, from = '') {
+  let filled = false
+  try {
+    filled = !!(await $.prompt.fill({ text: list.map((p) => p.text).join('\n\n'), mode: 'append' })).isFilled
+  } catch {
+    filled = false
+  }
+  const quoted = list.map((p) => clip(p.text, 80)).join(' | ')
+  const typed = `What you typed for "${mask(from)}"`
+  if (from) $.ui.toast(filled ? `${typed} is in the prompt box, not sent: this is another chat.` : `${typed} was not sent, this is another chat: ${quoted}`, { timeoutMs: 15000 })
+  else $.ui.toast(filled ? 'A held message is in the prompt box: press Enter to send it.' : 'A held message could not be sent: ' + quoted, { timeoutMs: 10000 })
+}
+
+// Takes what the user typed out of what is held, in its order
+async function takeTyped($) {
+  return ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
 }
 
 // Every way out of a handoff or a clear ends here: what was held goes on once
@@ -435,8 +480,8 @@ const usedNames = new Set()
 
 // The dated file's name, without its extension; unique per handoff, also
 // against a file a reloaded module wrote
-async function handoffName($) {
-  const base = `${fileStamp(now)}-${handoffProject()}-${S.id.slice(0, 8)}`
+async function handoffName($, chat) {
+  const base = `${fileStamp(now)}-${handoffProject()}-${chat.id.slice(0, 8)}`
   let name = base
   for (let i = 2; usedNames.has(name) || (await fileExists($, handoffFile(name + '.md'))); i++) name = `${base}-${i}`
   usedNames.add(name)
@@ -463,25 +508,25 @@ function folderKey() {
 
 // One latest handoff per folder and chat (session id), overwritten on each save,
 // so two chats in a folder never overwrite each other. '' without a cwd or id.
-function latestPath() {
+function latestPath(chat = S.chat) {
   const key = folderKey()
-  const id = String(S.id || '').replace(/[^A-Za-z0-9-]+/g, '')
+  const id = String(chat.id || '').replace(/[^A-Za-z0-9-]+/g, '')
   return key && id ? handoffFile(`latest-${key}-${id}.json`) : ''
 }
 
 // The dated file and the latest copy are written independently: one failing
-// must not lose the other. plan: the path of Plan Keeper's active plan, '' for none:
-// it travels with the handoff. Never throws.
-async function saveHandoff($, name, text, plan) {
+// must not lose the other. chat: the one it was written from. plan: the path of Plan
+// Keeper's active plan, '' for none: it travels with the handoff. Never throws.
+async function saveHandoff($, chat, name, text, plan) {
   let path = handoffFile(name + '.md')
   try {
     await $.fs.write(path, text + '\n')
   } catch {
     path = ''
   }
-  const fid = `${S.id}:${now}`
+  const fid = `${chat.id}:${now}`
   let latest = false
-  const file = latestPath()
+  const file = latestPath(chat)
   if (file) {
     try {
       await $.fs.write(file, JSON.stringify({ at: now, fid, path, text, plan }))
@@ -493,10 +538,11 @@ async function saveHandoff($, name, text, plan) {
   return { path, fid: latest ? fid : '', file: latest ? file : '' }
 }
 
-// Marks a latest handoff as used. file and fid are the entry the caller holds
+// Marks a latest handoff as used, or as out of date for its own chat (isStale: another chat
+// can still pick it). file and fid are the entry the caller holds
 // (the chat may have a new id by now, so the path is never recomputed): a newer
 // handoff saved since is left alone.
-async function dropLatestHandoff($, fid, file) {
+async function dropLatestHandoff($, fid, file, isStale = false) {
   try {
     if (!file || !(await $.fs.exists(file))) return
     let current = null
@@ -506,9 +552,9 @@ async function dropLatestHandoff($, fid, file) {
       // unreadable: nothing worth keeping, mark it
     }
     if (current && current.fid !== fid) return
-    await $.fs.write(file, JSON.stringify({ at: 0 }))
+    await $.fs.write(file, JSON.stringify(isStale ? { ...current, isStale } : { at: 0 }))
   } catch {
-    $.ui.toast(`Could not mark the latest handoff as used: it may be offered again for up to ${LATEST_HOURS} hours.`, { timeoutMs: 8000 })
+    $.ui.toast(`Could not mark the latest handoff as ${isStale ? 'out of date' : 'used'}: it may be offered again for up to ${LATEST_HOURS} hours.`, { timeoutMs: 8000 })
   }
 }
 
@@ -545,30 +591,40 @@ const unusedOf = (others) => others.filter((e) => e.saved && e.saved.at).sort((a
 const isComplete = (e) => typeof e.saved.text === 'string' && e.saved.text.length >= HANDOFF_MIN
 const isFresh = (e) => now - e.saved.at <= LATEST_MAX_AGE
 
-// H holds another chat's handoff: it goes in only once the person picked it
-function isForeign() {
-  return H.fromDisk && !H.mine
-}
+// The one rule: a chat is cleared only for a handoff that is good for it as it stands, its own or
+// the one the person picked. Checked in clearAndSend; everything else reads it here.
+const isGood = () => H.ran === S.chat.ran
+const isOwn = () => H.chat === S.chat
+// Its own with something run since: a fresh one goes first
+const isOutOfDate = () => isOwn() && !isGood()
+// Another chat's, or one picked before something ran: only the person's pick makes it good
+const isForeign = () => !isOwn() && !isGood()
 
-// A pick holds for the chat as it stood: once a turn ran in it, or another chat took its
-// place, the handoff is another chat's again. This chat's own file stays its own
-function endPick() {
-  if (H.file !== latestPath()) H.mine = false
+// Something runs in this chat: a turn started, or a prompt went on whose turn is still to start.
+// The entry of its own handoff says so, for the module a reload or a restart puts in this one's place.
+async function wentOn($) {
+  const isFirst = isGood() && H.file && H.file === latestPath()
+  S.chat.ran = ++runs
+  if (isFirst) await dropLatestHandoff($, H.fid, H.file, true)
 }
 
 // Makes H hold this chat's latest handoff when it made none of its own; a chat
 // with no file under its id (a new chat, a fork, any chat since its last /clear)
 // takes the folder's newest unused one, another chat's (isForeign). Resolves to ''
 // when a handoff is ready, else to the reason, as a sentence.
-async function loadLatestHandoff($) {
-  if (H.text && !H.fromDisk) return ''
+// ran: the chat's as this read began.
+async function loadLatestHandoff($, ran = S.chat.ran) {
+  if (H.text && !H.fromDisk && isOwn()) return ''
   if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
+  const { chat } = S
   const { own, others, unreadable } = await latestEntries($)
+  if (S.chat !== chat) return loadLatestHandoff($) // the person went to another chat meanwhile
   const unused = unusedOf(others)
-  // The id changed since this chat took its handoff (/clear, a failed send): that one is its own until a turn runs (endPick)
-  const held = H.mine ? H.file : ''
+  // The one H holds already stays what it is to this chat, also under a new id (/clear, a failed send)
+  const { file, fid } = isForeign() ? {} : H
+  const isHeld = (e) => e.file === file && (e.saved.fid || '') === fid
   // An incomplete newest one must not hide an older good one
-  const pick = own || unused.find((e) => e.file === held && isFresh(e)) || unused.find(isComplete) || unused[0] || null
+  const pick = own || unused.find((e) => isHeld(e) && isFresh(e)) || unused.find(isComplete) || unused[0] || null
   if (!pick && unreadable) return 'The latest handoff file could not be read. The dated copies are in ~/.claude/mods-data/cache-keeper/handoffs.'
   const saved = pick && pick.saved
   H.text = ''
@@ -585,11 +641,14 @@ async function loadLatestHandoff($) {
   H.path = saved.path || ''
   H.fid = saved.fid || ''
   H.file = pick.file
-  H.mine = pick === own || pick.file === held
+  if (!isHeld(pick)) Object.assign(H, pick === own ? { chat: S.chat, ran } : { chat: null, ran: -1 })
+  if (pick === own && saved.isStale) H.ran = -1 // also when the module before this one marked it only now
   H.plan = typeof saved.plan === 'string' ? saved.plan : null
   H.at = saved.at
   H.fromDisk = true
   H.kept = false
+  // Something ran while it was read
+  if (pick === own && !saved.isStale && !isGood()) await dropLatestHandoff($, H.fid, H.file, true)
   return ''
 }
 
@@ -618,16 +677,16 @@ function stopTicker() {
   ticker = null
 }
 
-// One step: marked running, its work, then done with its detail. A throw marks
+// One step of the pipeline p: marked running, its work, then done with its detail. A throw marks
 // it failed and goes on up.
-async function runStep($, i, work, detail) {
+async function runStep($, p, i, work, detail) {
   now = await $.clock.now()
-  P.stepAt = now
-  P.steps[i] = { status: 'run', detail: '' }
+  p.stepAt = now
+  p.steps[i] = { status: 'run', detail: '' }
   $.ui.invalidate('ui.render')
   const value = await work()
   now = await $.clock.now()
-  P.steps[i] = { status: 'done', detail: detail(value) }
+  p.steps[i] = { status: 'done', detail: detail(value) }
   $.ui.invalidate('ui.render')
   return value
 }
@@ -814,11 +873,11 @@ async function existingFiles($, messages) {
 
 // The draft file to open when the model step fails; a failed write keeps the
 // one before
-async function saveDraft($, name, text) {
+async function saveDraft($, p, name, text) {
   const path = handoffFile(name + '.draft.md')
   try {
     await $.fs.write(path, text)
-    P.draft = path
+    p.draft = path
   } catch {
     // nothing to point at
   }
@@ -872,6 +931,8 @@ function isEmptyChat({ messages, rows, isCut }) {
   return !isCut && !messages.some((m) => m && m.toolUses && m.toolUses.length) && !rows.some((r) => handoffIn(r.text).handoff) && ownWords(rows).every(isSkillName)
 }
 
+const LEFT = 'you went to another chat before Claude wrote it'
+
 // Runs the six steps now, or once the running turn ends. after: see P.after.
 async function runPipeline($, after = 'ask') {
   // A later press that only asks never overrides a choice made earlier: a clear
@@ -896,9 +957,13 @@ async function runPipeline($, after = 'ask') {
   if (H.continuing && !P.pending) return void $.ui.toast('Already clearing this chat.')
   // Claimed before the first await: two presses must not both get past the check
   cancelAutoClear()
-  // Until a new one is in, the handoff at hand is as out of date as it was
-  let wasTyped = P.typed
-  Object.assign(P, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', typed: false })
+  // Both stay this handoff's when the person goes to another chat
+  const p = P
+  const { chat } = S
+  const isLeft = () => P !== p // also once back in that chat: this run's card and what follows it went with the leaving
+  const isHere = () => S.chat === chat
+  const whose = () => (isHere() ? 'The handoff' : 'The handoff of the chat you left')
+  Object.assign(p, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', ran: chat.ran })
   H.clearDue = false
   startTicker($)
   try {
@@ -906,29 +971,33 @@ async function runPipeline($, after = 'ask') {
     now = await $.clock.now()
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
-    const read = await runStep($, 0, async () => {
+    const read = await runStep($, p, 0, async () => {
       const r = await readMessages($)
       return { ...r, ...(await userMessages($, r.messages)) }
     }, (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
+    if (isLeft()) throw new Error(LEFT)
     const { messages, rows, hasGap } = read
     if (isEmptyChat(read) && !(await loadLatestHandoff($))) {
-      wasTyped = false // that handoff lacks nothing of such a chat
+      // That handoff lacks nothing of such a chat: what its entry says of being out of date is not read again
+      if (isOwn()) Object.assign(H, { ran: p.ran, fromDisk: false })
       throw new Error(`this chat has nothing of its own to hand off, and ${isForeign() ? `another chat's handoff waits in this folder: /${names.handoff} continue asks about it` : `this folder's last handoff was not sent yet: /${names.handoff} continue sends it`}`)
     }
-    const files = await runStep($, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
-    const found = await runStep($, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
+    const files = await runStep($, p, 1, () => existingFiles($, messages), (fs) => plural(fs.length, 'file'))
+    const found = await runStep($, p, 2, async () => gatherFacts(messages), (f) => [skillsOrTools(f.skills.length + f.servers.length), plural(f.links.length, 'link'), f.shells.length && plural(f.shells.length, 'shell')].filter(Boolean).join(', '))
     // Asked alongside the next step, each kept as it comes in: a slow one costs only its own state
     const prs = [...found.prs]
     const prsP = Promise.all(prs.map(async (ref, i) => void (prs[i] = await prWithState($, ref))))
     // Still at work, their reports arrive in the fresh chat: the handoff names them
-    const agents = await runStep($, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
+    const agents = await runStep($, p, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
     const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: ownWords(rows), openItems: openItems(rows), files, facts }
-    const name = await handoffName($)
-    const reply = await runStep($, WRITE_STEP, async () => {
+    const name = await handoffName($, chat)
+    const reply = await runStep($, p, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
-      await saveDraft($, name, redact(draftText(g)).text)
+      await saveDraft($, p, name, redact(draftText(g)).text)
+      // The fork is of the chat of this moment
+      if (isLeft()) throw new Error(LEFT)
       let r = await $.model.fork({ prompt: forkPrompt(g) })
       // A chat resumed asleep (after a restart) has no snapshot to fork: the
       // model reads the transcript as text instead, uncached
@@ -937,32 +1006,37 @@ async function runPipeline($, after = 'ask') {
       }
       if (!r || !r.isAnswered || !String(r.text || '').trim()) throw new Error(forkFailure(r))
       return r
-    }, () => `${Math.max(1, Math.round((now - P.stepAt) / 1000))} s`)
+    }, () => `${Math.max(1, Math.round((now - p.stepAt) / 1000))} s`)
     // Given up before the save: from here on a reload starts no second one
-    if (!(await keepDue($, ''))) return
-    const saved = await runStep($, 5, async () => {
+    if (!isLeft() && !(await keepDue($, ''))) return
+    const saved = await runStep($, p, 5, async () => {
       const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words, g.hasGap))
       const text = red.text.trim()
       const missing = missingSections(text)
       if (missing.length) {
         // Kept as the draft to open: not a handoff to continue with
-        await saveDraft($, name, text + '\n')
+        await saveDraft($, p, name, text + '\n')
         throw new Error('the handoff lacks ' + missing.map((h) => `"${h.replace(/^#+\s*/, '')}"`).join(', '))
       }
-      const out = await saveHandoff($, name, text, (facts.plan && facts.plan.path) || '')
+      const out = await saveHandoff($, chat, name, text, (facts.plan && facts.plan.path) || '')
       if (!out.path) throw new Error('the handoff file could not be written')
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, at: now, fromDisk: false, kept: false })
+    // Something ran while it was written
+    if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
+    if (isHere()) Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, plan: null, ran: p.ran, at: now, fromDisk: false, kept: false })
+    if (isLeft()) {
+      const then = isHere() ? `/${names.handoff} continue clears this chat and goes on with it.` : saved.file ? `/${names.handoff} continue in that chat clears it and goes on with it.` : 'Its latest copy could not be written, so that chat does not find it.'
+      return void $.ui.toast(`${whose()} is saved at ${saved.path}. ${then}`, { timeoutMs: 15000 })
+    }
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
-      // Set before anything awaits: the hold must not lapse before the clear. A turn
-      // that ran while it was written is not in it
-      H.clearDue = P.typed ? 'stale' : true
-      if (!P.typed) $.ui.toast(`Handoff saved to ${saved.path}.${lost} Clearing this chat and continuing with it.`, { timeoutMs: 8000 })
+      // Set before anything awaits: the hold must not lapse before the clear
+      H.clearDue = true
+      if (isGood()) $.ui.toast(`Handoff saved to ${saved.path}.${lost} Clearing this chat and continuing with it.`, { timeoutMs: 8000 })
       clearAndContinueLater($, 300, true)
     } else {
       if (lost) $.ui.toast('Handoff saved.' + lost, { timeoutMs: 8000 })
@@ -971,16 +1045,20 @@ async function runPipeline($, after = 'ask') {
       await settleHold($)
     }
   } catch (err) {
+    if (isLeft()) return void $.ui.toast(`${whose()} was not written: ${errText(err)}.${p.draft ? ` A draft is at ${p.draft}.` : ''}`, { timeoutMs: 15000 })
     // Taken over: what is held waits for that module's handoff
     if (!(await keepDue($, ''))) return
-    const i = P.steps.findIndex((s) => s.status === 'run')
-    if (i >= 0) P.steps[i] = { status: 'fail', detail: P.steps[i].detail }
-    Object.assign(P, { phase: 'failed', error: errText(err, 160), typed: P.typed || wasTyped })
+    const i = p.steps.findIndex((s) => s.status === 'run')
+    if (i >= 0) p.steps[i] = { status: 'fail', detail: p.steps[i].detail }
+    Object.assign(p, { phase: 'failed', error: errText(err, 160) })
     await settleHold($)
   } finally {
-    // The countdown keeps the ticker for its seconds
-    if (!P.autoAt) stopTicker()
-    await keepDue($) // a press during the save kept it again
+    // The card, the ticker and what is due are the other chat's now
+    if (!isLeft()) {
+      // The countdown keeps the ticker for its seconds
+      if (!P.autoAt) stopTicker()
+      await keepDue($) // a press during the save kept it again
+    }
     $.ui.invalidate('ui.render')
   }
 }
@@ -1062,6 +1140,13 @@ export function withLate(head, n) {
   return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
 }
 
+// The head, its first line naming the senders of the held reports that follow it, or Claude would
+// start again the work they are about
+export function withReports(head, from) {
+  const what = from.length > 1 ? `${from.length} reports that came while this chat was cleared follow` : 'A report that came while this chat was cleared follows'
+  return from.length ? head.replace(/(?=\n|$)/, () => ` ${what} right after this turn, from ${[...new Set(from)].map((name) => clip(name, 60)).join(', ')}: do not do that work again.`) : head
+}
+
 // The goal (/goal) active in this chat, or '': /clear takes it off, so clear and
 // continue reads it first and sets it again in the fresh chat. Claude Code gives
 // a mod no call for it; the transcript file records it (goalInTranscript). The
@@ -1090,10 +1175,11 @@ async function activeGoal($) {
 // rejects, or answers anything else (a refusal as text, nothing), leaves the
 // goal's text in an empty prompt box and says so.
 const GOAL_SET = /^Goal set\b/i
-function setGoalAgain($, goal) {
-  Promise.resolve()
-    .then(() => $.command.run({ command: 'goal', args: goal }))
+function setGoalAgain($, goal, chat) {
+  resumeOver($)
+    .then(() => S.chat === chat && $.command.run({ command: 'goal', args: goal }))
     .then((r) => {
+      if (r === false) return $.ui.toast('The goal of the chat you left is not set again: type /goal there with the text on the "Goal" line of its first message.', { timeoutMs: 15000 })
       const said = r && typeof r.text === 'string' ? r.text.trim() : ''
       if (!GOAL_SET.test(said)) throw new Error(said ? `/goal answered "${clip(said, 80)}"` : '/goal gave no answer')
     })
@@ -1189,7 +1275,8 @@ const PICKS_MAX = 3 // the dialog takes four options, one of them keeps the chat
 // Asks which other chat's handoff to clear this chat for, and makes the picked one the held one, for
 // handoffReady to read again. False when nothing is to be cleared.
 async function pickForeign($) {
-  const { id, turnId, prompts } = S
+  const { id } = S
+  const { ran } = S.chat
   const waiting = unusedOf((await latestEntries($)).others).filter((e) => isComplete(e) && isFresh(e))
   if (!waiting.length) return true // used up meanwhile: handoffReady says so
   const picks = new Map()
@@ -1214,11 +1301,11 @@ async function pickForeign($) {
     return false
   }
   const isOut = await isReplaced($)
-  if (isOut || S.id !== id || S.working || S.turnId !== turnId || S.prompts !== prompts || handoffInFlight() || (H.text && !H.fromDisk)) {
+  if (isOut || S.id !== id || S.chat.ran !== ran || handoffInFlight() || isOwn()) {
     $.ui.toast(`Nothing was cleared: this chat went on, or Cache Keeper reloaded, while the question was open. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 10000 })
     return false
   }
-  Object.assign(H, { file: picked.file, mine: true })
+  Object.assign(H, { file: picked.file, fid: picked.saved.fid || '', chat: null, ran })
   return true
 }
 
@@ -1226,18 +1313,19 @@ async function pickForeign($) {
 // H.continuing: a question nobody answers must not hold this chat's prompts.
 async function continueAsked($) {
   if (H.continuing) return
+  const { chat } = S
   now = await $.clock.now()
   if (!(await loadLatestHandoff($)) && isForeign() && !S.working) {
     const { id } = S
-    if (H.asking === id) return
-    H.asking = id
+    if (H.asking.has(id)) return
+    H.asking.add(id)
     try {
       if (!(await pickForeign($))) return
     } finally {
-      if (H.asking === id) H.asking = null // else a newer chat's
+      H.asking.delete(id)
     }
   }
-  return clearAndContinue($)
+  return clearAndContinue($, chat)
 }
 
 function setPhase($, phase) {
@@ -1245,7 +1333,8 @@ function setPhase($, phase) {
   $.ui.invalidate('ui.render')
 }
 
-async function clearAndContinue($) {
+// chat: the one it was asked for in
+async function clearAndContinue($, chat = S.chat) {
   if (H.continuing) return
   // A turn began before the clear (one the hold could not stop): the clear
   // waits for it, and turn.complete calls again
@@ -1258,10 +1347,10 @@ async function clearAndContinue($) {
   setPhase($, 'checking handoff')
   let isOvertaken = false
   try {
-    isOvertaken = !!(await clearAndSend($))
+    isOvertaken = !!(await clearAndSend($, chat))
   } finally {
     H.continuing = false
-    H.clearDue = isOvertaken && 'stale'
+    H.clearDue = isOvertaken
     H.phase = ''
     $.ui.invalidate('ui.render')
     if (!isOvertaken) {
@@ -1275,60 +1364,69 @@ async function clearAndContinue($) {
 }
 
 // The clear and the send. Every way out, a throw too, goes through
-// clearAndContinue's finally. Resolves to true when a turn came before the clear:
-// nothing is cleared, and that turn needs a fresh handoff.
-async function clearAndSend($) {
-  const turnId = S.turnId
+// clearAndContinue's finally. Resolves to true when something ran before the clear:
+// nothing is cleared, and the chat needs a fresh handoff.
+async function clearAndSend($, chat) {
+  const { label } = S
   if (!(await handoffReady($))) return !!H.clearDue && S.working
+  // What the check below holds H against: another handoff may take its place meanwhile
+  const { text: body, path, fid, file: latest } = H
   // Taken before /clear empties H; git reads while the chat clears
-  const live = liveState($).catch(() => '')
+  const readLive = () => liveState($).catch(() => '')
+  let live = readLive()
   // Read before /clear takes the goal off and the chat gets a new transcript. Not for
   // another chat's handoff: Claude would push that chat's work toward this one's goal
-  const goal = !H.fromDisk || H.file === latestPath() ? await activeGoal($) : ''
-  // A handoff from disk carries its own plan, not the sender's
-  const plan = H.fromDisk && H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
+  const goal = isOwn() ? await activeGoal($) : ''
+  // A handoff whose entry recorded its plan carries that one, not the sender's
+  const plan = H.plan !== null ? await recordedPlan($, H.plan) : await activePlan($)
+  if (resumes.size) {
+    await resumeOver($)
+    live = readLive() // that list may have been open for long
+  }
   const head = continuationHead(plan, goal)
   const headUnsent = goal ? continuationHead(plan, goal, false) : head
-  const body = H.text
-  const path = H.path
-  const fid = H.fid
-  const latest = H.file
-  // Reading the above took a while
-  if (!H.fromDisk && (S.working || S.turnId !== turnId)) return true
-  // Not the one picked (that one was used or ran out meanwhile), or a turn ended the pick
-  if (isForeign()) {
-    $.ui.toast(`Nothing was cleared: the handoff you picked is used or out of date by now, or this chat went on. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 8000 })
+  // The one check, right before the only /clear, nothing awaited in between: this very handoff, good
+  // for this chat as it stands. Reading the above took a while
+  if (S.chat !== chat || !isGood() || H.text !== body) {
+    if (S.chat === chat && isOwn()) return true
+    $.ui.toast(S.chat !== chat ? `Nothing was cleared: you went to another chat.${path ? ` The handoff is saved at ${path}.` : ''}` : `Nothing was cleared: the handoff you picked is used or out of date by now, or this chat went on. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 8000 })
     return
   }
-  H.mine = true
   setPhase($, 'clearing chat')
   try {
     await $.command.run({ command: 'clear', args: '' })
   } catch (err) {
     // Not the card's button: after the person's own Esc or Stop the host refuses a press too, until something is typed
     $.ui.toast(`This chat could not be cleared: type /${names.handoff} continue to do it. /clear said: ${errText(err)}.${path ? ` The handoff is saved at ${path}.` : ''}`, { timeoutMs: 10000 })
+    await letResumeStart($) // before what is held goes on here
     return
   }
-  H.text = ''
-  H.path = ''
-  H.fid = ''
-  H.fromDisk = false
+  // The fresh chat holds it as if picked: a failed send keeps it until something runs there
+  Object.assign(H, { text: '', path: '', fromDisk: false, chat: null })
   P.phase = ''
-  const git = await live
+  const [git] = await Promise.all([live, letResumeStart($)])
   const under = (first, handoff) => [first, git, handoff].filter(Boolean).join('\n\n')
   setPhase($, 'sending handoff')
   // What the user typed meanwhile goes with it: sent on its own it would wait for the
   // whole first turn. Reports go after it: nothing but the user's words may stand there
-  const mine = ((await changeHeld($, (list) => list.filter((p) => !p.asUser))) || []).filter((p) => p.asUser)
+  const mine = S.chat === chat ? await takeTyped($) : []
+  await resumeOver($)
+  const notSent = async () => {
+    if (mine.length) await toBox($, mine, label)
+    $.ui.toast(`The handoff was not sent: you went to another chat.${path ? ` It is saved at ${path}.` : ''}`, { timeoutMs: 15000 })
+  }
+  if (S.chat !== chat) return void (await notSent())
+  const reports = held.map((p) => (REPORT.exec(p.text) || [])[1]).filter(Boolean)
   try {
-    await submitPrompt($, { text: under(withLate(head, mine.length), addWords(body, mine.map((p) => p.text))), asUser: true })
+    await submitPrompt($, { text: under(withReports(withLate(head, mine.length), reports), addWords(body, mine.map((p) => p.text))), asUser: true })
     // Only a delivered handoff is used up: a failed send stays available
     await dropLatestHandoff($, fid, latest)
     // H.file stays until now: a failed send keeps this file the chat's own pick
     if (H.file === latest) H.file = ''
     // After the handoff: /goal starts Claude working, which needs the handoff read
-    if (goal) setGoalAgain($, goal)
+    if (goal) setGoalAgain($, goal, chat)
   } catch {
+    if (S.chat !== chat) return void (await notSent())
     // Not sent: leave it in the prompt box for one Enter, and what went with it held again
     if (mine.length) await changeHeld($, (list) => [...mine, ...list])
     let filled = false
@@ -1366,6 +1464,7 @@ async function continueRequest($) {
   if (why) return { text: `${why} Type /${names.handoff} to make one.` }
   if (S.working) return { text: 'Claude is still working. Run it again once this turn ends.' }
   clearAndContinueLater($, 50)
+  if (isOutOfDate()) return { text: 'Claude worked on after the last handoff: a fresh one is written first, then this chat clears and continues with it.' }
   if (isForeign()) return { text: 'This chat has no handoff of its own to continue with: pick another chat\'s in the question. Nothing is cleared before that.' }
   return { text: 'Clearing this chat and continuing with the last handoff.' }
 }
@@ -1374,7 +1473,7 @@ async function continueRequest($) {
 // hook, or queues itself behind the running turn
 function handoffRequest($, after) {
   // A second handoff would clear the new chat too
-  if (H.continuing || (after === 'clear' && H.clearDue === true)) return { text: 'Already clearing this chat.' }
+  if (H.continuing || (after === 'clear' && H.clearDue && isGood())) return { text: 'Already clearing this chat.' }
   const queued = S.working
   offHook($, () => runPipeline($, after), 50)
   if (queued) return { text: 'The handoff starts when Claude finishes this turn. Watch the card above the prompt.' }
@@ -1384,19 +1483,18 @@ function handoffRequest($, after) {
 // Off the calling hook: /clear must not run inside it. due: the clear the
 // handoff made due, which a run scheduled earlier may have done already.
 function clearAndContinueLater($, ms, due = false) {
+  const { chat } = S
   $.clock.after(ms, () => {
+    if (S.chat !== chat) return // asked for in a chat the person has left
     if (due && !H.clearDue) return
     // Pressed with a clear due already: that one goes its own way, as for the card's button
     if (!due && H.clearDue) return
     // Pressed while a handoff is written: that one, not the one before it
     if (!due && P.phase === 'working') return void runPipeline($, 'clear')
-    // This chat's handoff lacks a message typed while it was written (/handoff
-    // continue, the band's button): a fresh one first, as for the card's button
-    if (!due && P.typed && H.text && !H.fromDisk && !H.continuing) {
-      due = true
-      H.clearDue = 'stale'
-    }
-    const go = !due ? continueAsked($) : H.clearDue === 'stale' ? refreshHandoff($) : clearAndContinue($)
+    // This chat's handoff lacks what ran since (/handoff continue, the band's button):
+    // a fresh one first, as for the card's button
+    if (!due && H.text && isOutOfDate() && !H.continuing) due = H.clearDue = true
+    const go = !due ? continueAsked($) : isOutOfDate() ? refreshHandoff($) : clearAndContinue($)
     go.catch((err) => $.ui.toast('Could not clear and continue: ' + errText(err), { timeoutMs: 8000 }))
   })
 }
@@ -1413,15 +1511,11 @@ function startAutoClear($) {
   $.clock.after(AUTO_CLEAR_MS, () => autoClearDue($, at))
 }
 
-// Stops it; true when a turn ran during the countdown (its handoff is out of date)
 function cancelAutoClear() {
-  if (!autoClearArmed()) return false
-  const stale = P.autoStale
+  if (!autoClearArmed()) return
   P.autoAt = 0
   P.autoWait = false
-  P.autoStale = false
   stopTicker()
-  return stale
 }
 
 // Counting down, or waiting for the running turn to end
@@ -1432,22 +1526,20 @@ function autoClearArmed() {
 function autoClearDue($, at) {
   // Stopped, or a newer countdown owns the clear
   if (P.autoAt !== at) return
-  const stale = cancelAutoClear()
+  cancelAutoClear()
   // A safety net: what closes the card stops the countdown first, and the
   // clear itself refuses without a handoff
   if (P.phase !== 'ready' || H.continuing) return void releaseIfFree($)
   // Still armed, and still stoppable, until the running turn ends (turn.complete)
   if (S.working) P.autoWait = true
-  // A turn ran while the handoff was written (one that started in a queued
-  // handoff's last moments, a report that passed): a fresh handoff first
-  else autoClearGo($, stale || P.typed)
+  else autoClearGo($)
   $.ui.invalidate('ui.render')
 }
 
 // The armed clear starts: from here the prompts are held and the card's
 // buttons give way to the clear's own steps
-function autoClearGo($, stale) {
-  H.clearDue = stale ? 'stale' : true
+function autoClearGo($) {
+  H.clearDue = true
   clearAndContinueLater($, 0, true)
 }
 
@@ -1495,7 +1587,6 @@ async function refreshHandoff($) {
   if (S.working) return clearAndContinue($)
   H.clearDue = false
   if (P.phase === 'working' || P.pending) return
-  P.typed = true // the handoff at hand, until a fresh one is in
   if (H.refreshed >= REFRESH_MAX) {
     $.ui.toast(`Claude worked on again before the chat could clear. The chat stays as it is: type /${names.handoff} for a fresh handoff.`, { timeoutMs: 10000 })
     await settleHold($)
@@ -1529,6 +1620,12 @@ function handoffInFlight() {
 // both see that
 function startQueued($, ms) {
   offHook($, () => P.pending && runPipeline($, P.pending), ms)
+}
+
+// The turn that ran as this module loaded ended then too, heard by the old one alone
+function turnIsOver($) {
+  S.working = false
+  startQueued($, 0)
 }
 
 // "stop now" on the card: the person ends the turn the handoff waits for
@@ -1610,14 +1707,13 @@ async function cardAction($, key) {
         $.ui.toast('The chat clears and continues when this turn ends.', { timeoutMs: 8000 })
         return
       }
-      // A clear already due goes its own way (a fresh handoff first when stale)
+      // A clear already due goes its own way (a fresh handoff first when out of date)
       if (H.clearDue) return
       // A second press, when the first one's fresh handoff is under way
       if (P.phase === 'working') return runPipeline($, 'clear')
-      // A turn ran during the countdown, or a message was typed while it was
-      // written: a fresh handoff first
-      if (cancelAutoClear() || P.typed) return autoClearGo($, true)
-      return clearAndContinue($)
+      cancelAutoClear()
+      // Something ran since it was written, or meanwhile: a fresh handoff first
+      return isOutOfDate() ? autoClearGo($) : clearAndContinue($)
     case 'ck-ho-keep':
       cancelAutoClear()
       P.phase = ''
@@ -1814,7 +1910,7 @@ function handoffLabel() {
 
 // Another chat's handoff says so: its press asks first
 function continueLabel(compact) {
-  if (H.continuing) return 'clearing'
+  if (H.continuing) return resumes.size ? 'waiting for /resume' : 'clearing'
   if (isForeign()) return compact ? 'other chat' : 'continue another chat'
   return compact ? 'continue' : 'clear and continue'
 }
@@ -2465,11 +2561,7 @@ async function tick($) {
     H.fromDisk = false
     $.ui.invalidate('ui.render')
   }
-  // The turn that ran as this module loaded ended then too, heard by the old one alone
-  if (S.working && !(await turnRuns($))) {
-    S.working = false
-    startQueued($, 0)
-  }
+  if (S.working && !(await turnRuns($))) turnIsOver($)
   if (P.pending || P.phase) await keepDue($)
   else {
     await claimDue($)
@@ -2553,6 +2645,7 @@ export function register(on, options) {
   if (options && offerTokens(options.handoffOfferAt) !== null) offerChoice = options.handoffOfferAt
 
   on('session.start', async ($, e, next) => {
+    const { chat } = S
     me = now = await $.clock.now()
     // Above the last module's also once the clock was set back, or this one gives way to it for good
     await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
@@ -2565,7 +2658,7 @@ export function register(on, options) {
     // Before another hook of this module can write over it
     await claimDue($)
     home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
-    S.id = await $.session.id()
+    S.chat.id = await $.session.id()
     // Read before a turn's start or end during this hook writes a new one
     const was = await $.store.get('hb:' + S.id).catch(() => null)
     S.cwd = await $.session.cwd()
@@ -2573,7 +2666,8 @@ export function register(on, options) {
     S.label = basename(S.cwd)
     S.model = await $.session.model()
     // A handoff saved before a restart shows up on the band and in /handoff continue
-    await loadLatestHandoff($)
+    // What ran here before this read is not in it. The start of a resumed session, if heard first, has put another chat in S
+    await loadLatestHandoff($, S.chat === chat ? 0 : S.chat.ran)
     try {
       await loadSettings($)
     } catch (err) {
@@ -2587,7 +2681,10 @@ export function register(on, options) {
     // heartbeat or, sooner, the record (not an auto handoff's: no turn's start writes that anew).
     // Its end may have come here during this hook
     const inTurn = claimed && claimed.after !== 'auto' ? claimed.inTurn : was && was.state !== 'idle'
-    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) S.working = true
+    if (inTurn && (await turnRuns($, !!claimed)) && !S.lastTurnEnd) {
+      S.working = true
+      $.ui.invalidate('ui.render') // the band's drawing says whether one runs
+    }
     await takeDue($)
     await loadHeld($)
     await readRecording($)
@@ -2606,15 +2703,28 @@ export function register(on, options) {
   // /clear, /resume and /branch start from an unknown cache. The process goes
   // on under a new session id, and no session.start fires for it.
   on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
+    // The event names the new chat; after /resume and /branch $.session.id() still gives the old one here
+    const id = e.session_id || S.id
+    const isLeft = e.source === 'resume' && id !== S.id
+    const { label } = S
+    if (isLeft) {
+      chats.set(S.id, S.chat)
+      S.chat = chats.get(id) || { id, ran: ++runs }
+      chats.delete(id)
+    } else S.chat.id = id
+    const typedThere = isLeft && takeTyped($) // before anything can let it go here
     S.lastActivity = 0
     S.keepWarm = false
     // A new chat: a hidden offer and a closed card start over; a handoff being
-    // written for the old chat goes on and shows when it is in
+    // written for the old chat goes on, and shows when it is in unless the person left that chat
     snoozeTo = 0
     // A cleared chat starts small; its size comes with its first request
     if (e.source === 'clear') S.ctx = 0
     cancelAutoClear()
-    if (P.phase !== 'working') P.phase = ''
+    if (isLeft) {
+      stopTicker()
+      P = newPipeline()
+    } else if (P.phase !== 'working') P.phase = ''
     // "Keep chat" was about the old chat
     H.kept = false
     // A new chat: what was due for the old one goes, unless clear and continue
@@ -2624,18 +2734,23 @@ export function register(on, options) {
       P.pending = ''
       H.clearDue = false
       H.refreshed = 0
-      // The turn its handoff lacks went with the old chat; a branch still has it
-      if (e.source === 'clear') P.typed = false
+      // What its handoff lacks went with the old chat; a branch still has it
+      if (e.source === 'clear') {
+        P.ran = S.chat.ran
+        if (isOwn()) H.ran = S.chat.ran
+      }
       if (held.length) $.clock.after(300, () => settleHold($))
       await keepDue($)
     }
-    try {
-      S.id = (await $.session.id()) || S.id
-    } catch {
-      // keep the old id
-    }
     S.label = basename(S.cwd)
-    if (e.source === 'resume') endPick()
+    // Its own one, if it has one, not the one of the chat before
+    if (isLeft) {
+      const words = await typedThere
+      // Later: the host goes to that chat only up to a second after this event
+      if (words.length) $.clock.after(1500, () => toBox($, words, label))
+      await loadLatestHandoff($)
+      $.ui.invalidate('ui.render')
+    }
     return next(e)
   })
 
@@ -2660,15 +2775,15 @@ export function register(on, options) {
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
-    if (!e.command) S.prompts++
+    if (!e.command) await wentOn($)
     now = await $.clock.now()
     // Typed while a handoff that would count down is written, and the prompt
     // could not be held (a command, attachments, @file): no auto clear follows
     // (as in the countdown). The card still offers Clear and continue, which
-    // writes a fresh handoff first (turn.start marks it out of date).
+    // writes a fresh handoff first.
     const typed = fromUser && !String(e.text || '').trim().startsWith('/')
     if (typed && P.phase === 'working' && countsDown(P.after)) {
-      Object.assign(P, { after: 'none', typed: true })
+      P.after = 'none'
       $.ui.toast('You wrote during the handoff: it is still written, but this chat will not clear on its own. Clear and continue writes a fresh one first.', { timeoutMs: 8000 })
       offHook($, () => releaseIfFree($))
       $.ui.invalidate('ui.render')
@@ -2677,10 +2792,10 @@ export function register(on, options) {
       S.label = basename(S.cwd) + ' · ' + clip(e.text, 40)
     }
     // A new message in the chat that made the handoff makes it out of date: the
-    // dated file stays, the latest copy is marked used. A handoff loaded from a
-    // previous chat waits for its "continue" instead, and so does one this chat
+    // dated file stays, the latest copy is marked used. Another chat's handoff
+    // waits for its "continue" instead, and so does one this chat
     // is about to clear for.
-    if (H.text && !H.fromDisk && !H.continuing && !holdsPrompts() && fromUser && !String(e.text || '').trim().startsWith('/')) {
+    if (H.text && isOwn() && !H.continuing && !holdsPrompts() && typed) {
       const { fid, file } = H
       H.text = ''
       H.path = ''
@@ -2733,16 +2848,10 @@ export function register(on, options) {
     now = await $.clock.now()
     S.working = true
     S.turnId = e.turnId || ''
-    endPick()
-    // A turn before the due clear: what it does is not in the handoff the chat
-    // would clear with
-    if (H.clearDue) H.clearDue = 'stale'
-    // Likewise for a turn during the auto clear's countdown
-    if (P.autoAt) P.autoStale = true
-    // Any turn while this chat's handoff is written or ready (a held message
+    // Any turn while this chat's handoff is written, ready or about to clear it (a held message
     // let go by Keep chat or Open file, one that could not be held, a report):
     // it is not in that handoff, so Clear and continue writes a fresh one first
-    if (!H.continuing && !H.clearDue && (P.phase === 'working' || (H.text && !H.fromDisk))) P.typed = true
+    await wentOn($)
     if (handoffInFlight()) await keepDue($)
     await heartbeat($, true)
     return next(e)
@@ -2751,6 +2860,11 @@ export function register(on, options) {
   // Each main-loop request: did it read the cache, or rewrite it?
   on('turn.step', async function* ($, e, next) {
     const startedAt = await $.clock.now()
+    // A turn let go though it runs (its Stop hooks sent Claude back): the handoff waits for its end after all
+    if (!e.agentId && !S.turnId && (handoffInFlight() || H.clearDue)) {
+      S.working = true
+      await wentOn($)
+    }
     if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
     const result = yield* next(e)
     if (e.agentId || !result) return result
@@ -2811,7 +2925,7 @@ export function register(on, options) {
     } else if (!overlapped && P.autoWait) {
       // The armed auto clear: the turn just ended, so its handoff is out of date
       cancelAutoClear()
-      if (P.phase === 'ready' && !H.continuing) autoClearGo($, true)
+      if (P.phase === 'ready' && !H.continuing) autoClearGo($)
       else offHook($, () => releaseIfFree($))
     } else if (H.clearDue && !H.continuing) clearAndContinueLater($, 300, true)
     else if (!claimed && !overlapped && e.reason !== 'interrupted' && autoHandoffDue()) {
@@ -2880,6 +2994,18 @@ export function register(on, options) {
         S.waitingSince = 0
         S.waitingFor = ''
       }
+    }
+  })
+
+  on('command.run', { command: ['resume'] }, async ($, e, next) => {
+    let over
+    const run = new Promise((done) => (over = done))
+    resumes.add(run)
+    try {
+      return await next(e)
+    } finally {
+      resumes.delete(run)
+      over()
     }
   })
 
@@ -2970,6 +3096,9 @@ export function register(on, options) {
   // Claude Code's own placeholder ({ type: 'engine' }) is never nested, only handed on: the desktop drops
   // a band that nests it. Same rule in cache-keeper, plan-keeper, prompt-translate and savvy-progress: change all four.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // A turn known from the old module's word alone, nothing of it heard here: the host says that none runs. Its
+    // status does not (turnRuns): a background agent at work is `busy` too
+    if (S.working && !S.turnId && e.props && e.props.isWorking === false) turnIsOver($)
     const drawn = await Promise.resolve(next(e)).catch(() => null)
     const below = drawn && typeof drawn === 'object' && drawn.type !== 'engine' ? drawn : null
     if (e.props && e.props.hasSurvey) return drawn
