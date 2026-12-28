@@ -68,7 +68,7 @@ const lastLines = (output: string, n: number) =>
     .filter(l => l.trim())
     .slice(-n)
     .map(l => l.trimEnd().slice(0, 300))
-const outputOf = (r: Pick<Red, 'stdout' | 'stderr'>) => `${r.stdout}\n${r.stderr}`
+export const outputOf = (r: Pick<Red, 'stdout' | 'stderr'>) => `${r.stdout}\n${r.stderr}`
 
 /** The last line of an output that says anything, for the person. */
 export const lastLine = (r: Pick<Red, 'stdout' | 'stderr'>): string => lastLines(outputOf(r), 1)[0]?.trim() ?? ''

@@ -6,7 +6,7 @@ import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verd
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
-import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, projectOf, redLine, redText, shellFor, testsArgs, type Red } from './tests'
+import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, outputOf, projectOf, redLine, redText, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -513,12 +513,13 @@ const refusalOf = async ($: EngineInterface, { pr, owner }: Merging): Promise<st
 const isPerson = async ($: EngineInterface, origin: CommandRunInput['origin'] | undefined): Promise<boolean> =>
   origin?.kind === 'bridge' ||
   (origin?.kind === 'composer' && (await $.process.hookEnv()).CLAUDE_CODE_SESSION_ATTENDED === '1' && !(await $.env.get('CLAUDE_CODE_CHILD_SESSION')))
+const onlyPerson = (origin: CommandRunInput['origin'] | undefined) => `Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
 
 /** `/next-step skip [branch]`: lets the branch be merged as it is, at the commit it is at. The engine puts the mod's name before the answer. */
 const skip = async ($: EngineInterface, { args, origin }: Pick<CommandRunInput, 'args' | 'origin'>): Promise<string> => {
   const [isSkip, name] = /^\s*skip(?:\s+(\S+))?\s*$/.exec(args) ?? []
   if (!isSkip) return '`/next-step skip [branch]` lets a branch be merged although a check is missing. `/next-step tests <command>` has the tests of this repository run when Claude is about to stop; `tests` alone shows the command, `tests off` ends it.'
-  if (!(await isPerson($, origin))) return `Nothing was let through. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
+  if (!(await isPerson($, origin))) return `Nothing was let through. ${onlyPerson(origin)}`
   let one = lastDenied.get(await $.session.id())
   // Committed on since: what is let through is what there is now
   const now = one?.local && (await headOf($, one.owner).catch(() => undefined))
@@ -558,7 +559,7 @@ const blindNote = async ($: EngineInterface, { repo, branch }: Branch): Promise<
 const testsRun = atom({ plugin: 'next-step', key: 'tests' } as const, { changed: {}, reds: 0 } as Tests, { shape: 'tests-1' })
 
 /** Notes what has to be tested before the turn ends, whether the repository has a command or not: the person may set one later. */
-const changed = async ($: EngineInterface, { repo, top }: Pick<Place, 'repo' | 'top'>, paths: readonly string[]): Promise<void> => {
+const changed = async ($: EngineInterface, { repo, top }: Place, paths: readonly string[]): Promise<void> => {
   const code = paths.filter(p => isCode(p, new Set()))
   if (code.length) await update($, testsRun, t => ({ ...t, changed: { ...t.changed, [top]: { repo, files: [...new Set([...(t.changed[top]?.files ?? []), ...code])] } } }))
 }
@@ -604,12 +605,8 @@ const runsIn = async ($: EngineInterface, top: string, files: readonly string[],
     known.set(path, found)
     return found
   }
-  const byDir = new Map<string, string[]>()
-  for (const file of files) {
-    const dir = await projectOf(file, exists)
-    if (dir) byDir.set(dir, [...(byDir.get(dir) ?? []), file])
-  }
-  return [...byDir].map(([dir, of]) => ({ top, command: commandFor(command, dir, isWindows(top)), files: of }))
+  const dirs = await Promise.all(files.map(f => projectOf(f, exists)))
+  return [...new Set(dirs)].filter(dir => dir !== undefined).map(dir => ({ top, command: commandFor(command, dir, isWindows(top)), files: files.filter((_, i) => dirs[i] === dir) }))
 }
 
 /**
@@ -645,16 +642,16 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
       if (left <= 0) break
       $.ui.status(`running ${command}`)
       const { argv, env } = shellFor(command, isWindows(top))
-      const r = await $.process.run(argv, { cwd: top, env, timeoutMs: left }).catch((err: unknown) => String(err))
+      const r = await $.process.run(argv, { cwd: top, env, timeoutMs: left }).catch(() => undefined)
       // The person pressed Escape: as if nothing had run
       if (signal.aborted) return undefined
       const what = `\`${command}\` in ${top}`
-      if (typeof r === 'string') await sayOnce($, `${what} ${(await $.clock.now()) >= end ? `was stopped, as the tests of one turn get ${LIMIT_MS / 60_000} minutes` : 'could not be started'}`)
+      if (!r) await sayOnce($, `${what} ${(await $.clock.now()) >= end ? `was stopped, as the tests of one turn get ${LIMIT_MS / 60_000} minutes` : 'could not be started'}`)
       else if (r.exitCode === 0) {
         greens++
         for (const f of files) done.get(top)?.add(f)
-      } else if (isBroken(r.exitCode, `${r.stdout}\n${r.stderr}`)) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${lastLine(r)}`)
-      else reds.push({ command, top, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr })
+      } else if (isBroken(r.exitCode, outputOf(r))) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${lastLine(r)}`)
+      else reds.push({ ...r, command, top })
     }
   } finally {
     if (version !== undefined) {
@@ -697,10 +694,13 @@ const setTests = async ($: EngineInterface, command: string | undefined, origin:
     const set = (await $.store.get(key)) as string | undefined
     return set ? says(set) : 'No tests are set for this repository. `/next-step tests <command>` sets them.'
   }
-  if (!(await isPerson($, origin))) return `Nothing was changed. Only the person can do that, by typing the command in a chat they opened themselves; this one came from "${origin?.kind}".`
-  if (command === 'off') await $.store.delete(key)
-  else await $.store.set(key, command)
-  return command === 'off' ? 'No tests run in this repository any more when Claude is about to stop.' : says(command)
+  if (!(await isPerson($, origin))) return `Nothing was changed. ${onlyPerson(origin)}`
+  if (command === 'off') {
+    await $.store.delete(key)
+    return 'No tests run in this repository any more when Claude is about to stop.'
+  }
+  await $.store.set(key, command)
+  return says(command)
 }
 
 type StopNote = { text: string; isPressing: boolean }
