@@ -8,12 +8,15 @@ import { HARD, PAGE } from './states.mjs'
 // What holds for the drawing of every skin: a new one is tested as soon as it stands in the registry. The skins are shared out among
 // `skins-a.test.ts` to `skins-c.test.ts`, as one file with all of them runs for minutes
 
-export const SET: Settings = { options: ['off', '150k', '200k', '250k', '300k', '400k', '500k', '600k'], offer: '250k', auto: true, until: '23:45', hours: 4, cli: true, old: false, question: HARD.asking!.ask! }
-const OTHER: Settings = { ...SET, offer: 'off', auto: undefined, until: '', cli: false, old: true, question: `${SET.question} `.repeat(2) + 'x'.repeat(200) }
+export const SET: Settings = { options: ['off', '150k', '200k', '250k', '300k', '400k', '500k', '600k'], offer: '250k', auto: true, until: '23:45', hours: 4, cli: true, rows: false, question: HARD.asking!.ask! }
+const OTHER: Settings = { ...SET, offer: 'off', auto: false, until: '', cli: false, rows: true, question: `${SET.question} `.repeat(2) + 'x'.repeat(200) }
+// Nobody tells how keep warm and auto stand
+const UNTOLD: Settings = { ...SET, auto: undefined, until: undefined }
+const SETS = [SET, OTHER, UNTOLD]
 const FACE_ZONES: Record<string, string[]> = {
   handoff: ['back', ...SET.options.map(o => `offer:${o}`)],
   cache: ['back', 'warm:1', 'warm:2', 'warm:4', 'warm:8', 'warm:off'],
-  more: ['back', 'plan', 'agents', 'old'],
+  more: ['back', 'plan', 'agents', 'rows'],
   ask: ['back'],
 }
 // The bar is on every face
@@ -39,7 +42,7 @@ const wheel = SKINS[0]!.draw
 // Of the wheel only the height and the bar are asked for, and they are the same in every state
 const seen = new Map<string, Pick<ReturnType<Draw>, 'high' | 'zones'>>()
 const wheelAt = (w: number, o: { face: Face; low?: boolean }, set: Settings) => {
-  const key = `${nameOf(o)} ${w} ${set === SET}`
+  const key = `${nameOf(o)} ${w} ${SETS.indexOf(set)}`
   if (!seen.has(key)) seen.set(key, wheel(PAGE.now!, w, { ...o, set }))
   return seen.get(key)!
 }
@@ -66,6 +69,7 @@ const shapes = ({ id, draw }: Skin) => test(`${id}: at every width and in every 
     // A face or a skin of another height would move the picture under the pointer
     if (o.face !== 'ask' && high !== same.high) fault(`${high} high, the wheel ${same.high}`)
     if (o.face === 'ask' && svg.includes('…')) fault('the question is cut')
+    if (o.face === 'handoff' && !/(by itself|starts no handoff|offers the handoff)<\/text>/.test(svg.replaceAll('\u00a0', ' '))) fault('what is said of auto is cut')
     const small = [...svg.matchAll(/font-size="([\d.]+)"/g)].map(m => Number(m[1])).find(n => n < (o.low ? 12.5 : 13))
     if (small) fault(`letters of ${small} px`)
     const keys = zones.map(z => z.key)
@@ -78,7 +82,7 @@ const shapes = ({ id, draw }: Skin) => test(`${id}: at every width and in every 
       for (const b of zones.slice(k + 1)) if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) fault(`${a.key} lies over ${b.key}`)
     })
   }
-  for (const o of FORMS) for (const w of [440, 600, 744, 1100]) ALL.forEach(([state, s], i) => look(o, w, state, s, (i + w) % 3 ? SET : OTHER))
+  for (const o of FORMS) for (const w of [440, 600, 744, 1100]) ALL.forEach(([state, s], i) => look(o, w, state, s, SETS[(i + w) % 3]!))
   // Where a sweep over every tenth pixel found places over each other or too small letters
   for (const o of FORMS.slice(0, 2)) for (const w of [440, 450, 460, 500, 520, 560, 600]) for (const [state, s] of [['three', THREE], ['near', NEAR], ['both', BOTH], ['named', NAMED]] as const) look(o, w, state, s, SET)
   for (const o of FORMS) for (const w of o.face === 'main' ? [440, 744] : [744]) for (const [state, s] of MANY) look(o, w, state, s, SET)

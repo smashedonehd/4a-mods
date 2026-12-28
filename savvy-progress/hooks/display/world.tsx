@@ -157,7 +157,7 @@ export const GATE = { name: 'gate', tier: 'prepend' as const, register(on: any) 
   on('ui.render', { component: 'AbovePromptList' }, async ($: any, e: any, next: any) => { await $.fs.read('gate').catch(() => {}); return next(e) })
 } }
 
-export const SET: Settings = { options: OPTIONS, offer: '250k', auto: true, until: '23:45', hours: 4, cli: true, old: false, question: '' }
+export const SET: Settings = { options: OPTIONS, offer: '250k', auto: true, until: '23:45', hours: 4, cli: true, rows: false, question: '' }
 
 // What a desktop asks of a Pane tree before it draws it, as its renderer
 // checks: fewer than 2000 nodes (each element and each string among

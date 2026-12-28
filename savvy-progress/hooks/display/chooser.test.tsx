@@ -17,7 +17,7 @@ const all = (t: Tree | string, type: string): Tree[] => (typeof t === 'string' ?
 
 const UI = { Box: 'Box', Button: 'Button', Svg: 'Svg', Text: 'Text' }
 const svgOf = (size: number) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 56">${' '.repeat(size - 67)}</svg>`
-const many = (size: number) => Array.from({ length: 26 }, (_, i) => ({ id: `s${i}`, n: i, name: `Display number ${i}`, draw: SKINS[0]!.draw, thumb: () => svgOf(size) }))
+const many = (size: number) => Array.from({ length: 26 }, (_, i) => ({ id: `s${i}`, name: `Display number ${i}`, draw: SKINS[0]!.draw, thumb: () => svgOf(size) }))
 const drawn = (skins: typeof SKINS, columns = 37, state = PAGE.now!, lang: keyof typeof WORDS = 'en') => chooser(UI, { skins, chosen: skins[1]!.id, state, columns, cell: 7.5, words: WORDS[lang], isRtl: lang === 'he', choose: () => {} }) as unknown as Tree
 // The most a state can say: a trouble, and a question of 400 characters
 const LOUD = { ...HARD.stuck!, ask: 'x'.repeat(400) }
@@ -192,15 +192,18 @@ test('after a start with nothing chosen the tab is there, with No skin marked, a
   await ui.unmount()
 })
 
-test('a click draws the band again and not a pane that shows none of it, also when its write is refused', { plugins: [ABOVE] }, async ($, on) => {
+test('a click draws the band again and not the pane, whichever tab is open, also when its write is refused', { plugins: [ABOVE] }, async ($, on) => {
   const w = world(on), read: string[] = []
   let deny = false
   w.onRead = e => read.push(e.key)
   on('state.set', { plugin: 'savvy-progress', key: 'bell' }, (_$, e, next) => (deny ? { deny: 'no' } as never : next(e)))
   const [above, ui] = [await band($), await pane($)]
-  read.length = 0
-  await click(above, 'cache')
-  expect([await faceOf(above), read.includes('bell'), read.includes('tab')]).toEqual(['cache', true, false])
+  for (const [open, key, face] of [['plugins', 'cache', 'cache'], ['skins', 'back', 'main'], ['skins', 'cache', 'cache']] as const) {
+    await tab(ui, open)
+    read.length = 0
+    await click(above, key)
+    expect([open, await faceOf(above), read.includes('bell'), read.includes('tab')]).toEqual([open, face, true, false])
+  }
   deny = true
   await click(above, 'back')
   expect(await faceOf(above)).toBe('main')
@@ -210,6 +213,9 @@ test('a click draws the band again and not a pane that shows none of it, also wh
 
 for (const late of ['bell', 'skin']) test(`two choices one after the other, while another mod answers the read of ${late} late: the mark moves with both`, { plugins: [ABOVE] }, async ($, on) => {
   const w = world(on)
+  // Once this copy of the mod knows the question, the band does not read it, and no write of it draws the band
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', ask: 'Which colour?' } as never)
   w.onRead = e => (e.key === late ? wait(30) : undefined)
   const [above, ui] = [await band($), await skinsPane($)]
   await wait(100)
@@ -219,6 +225,28 @@ for (const late of ['bell', 'skin']) test(`two choices one after the other, whil
     await wait(250)
     expect([await offered(ui), (await namesOf(above)).some(n => n.endsWith(`-${OTHER.id}`))]).toEqual([labels(id), id === OTHER.id])
   }
+  await above.unmount()
+  await ui.unmount()
+})
+
+test('the open tab has its small pictures as high as they are wide for, also when the band tells the size of a cell after it, and then rests', { plugins: [ABOVE] }, async ($, on) => {
+  const w = world(on), read: string[] = []
+  w.onRead = e => read.push(e.key)
+  const ui = await skinsPane($), above = await band($, { isWorking: true })
+  // The first reading of the store tells the choice, which draws the tab as well
+  await w.clock.settle()
+  const highs = async () => [...new Set(all(await rootOf(ui), 'Svg').map(s => Number(s.props!.height)))]
+  const at = (cell: number) => [Math.round(((17 * cell - 10) * THUMB[1]) / THUMB[0])]
+  expect(await highs()).toEqual(at(7.56))
+  // Larger letters in the app
+  await above.resize({ in: 'ruler', columns: 225, rows: 9 })
+  await w.clock.settle()
+  expect(await highs()).toEqual(at(12))
+  read.length = 0
+  // A new frame loses its cover, and another figure comes
+  await w.clock.advance(5000)
+  await above.redraw()
+  expect([read.includes('bell'), read.includes('tab')]).toEqual([true, false])
   await above.unmount()
   await ui.unmount()
 })
@@ -330,13 +358,9 @@ test('a drawing of the pane that began before the press and ends after it does n
   const w = world(on)
   let hold: Promise<void> | undefined
   let held = 0
-  // The read of this mod's part of the pane: plugin-toggles, above it, has done its own by then
+  // The second read of the choice is that of this mod's part of the pane: plugin-toggles, above it, has done its own by then
   w.onRead = async e => {
-    if (e.key !== 'bell') return
-    const mine = hold
-    hold = undefined
-    if (mine) held++
-    await mine
+    if (e.key === 'skin' && hold && ++held === 2) await hold
   }
   const above = await band($)
   const ui = await skinsPane($)
@@ -345,11 +369,12 @@ test('a drawing of the pane that began before the press and ends after it does n
   const drawing = ui.redraw().catch(() => {})
   await wait(80)
   const gone = ui.unmount()
+  hold = undefined
   await click(above, 'settings')
   go()
   await Promise.all([drawing, gone])
   await w.clock.advance(LOOK)
-  expect([held, w.opened, w.toasts]).toEqual([1, ['plugin-toggles'], [BEHIND]])
+  expect([held, w.opened, w.toasts]).toEqual([2, ['plugin-toggles'], [BEHIND]])
   await above.unmount()
 })
 

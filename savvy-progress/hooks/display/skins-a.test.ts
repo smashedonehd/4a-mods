@@ -57,8 +57,8 @@ test('of a long question the main face measures the beginning alone, and the fac
   expect([whole.svg.includes('…'), / ?end<\/text>/.test(whole.svg), whole.zones.find(z => z.key === 'back')!.y < 40]).toEqual([false, true, true])
 })
 
-test('the registry: each id and number once, the wheel first, and for an id nobody knows', () => {
-  expect([new Set(SKINS.map(k => k.id)).size, new Set(SKINS.map(k => k.n)).size]).toEqual([SKINS.length, SKINS.length])
+test('the registry: each id once, the wheel first, and for an id nobody knows', () => {
+  expect(new Set(SKINS.map(k => k.id)).size).toBe(SKINS.length)
   expect([SKINS[0]!.id, skinOf('nothing').id, skinOf(undefined).id, skinOf(SKINS.at(-1)!.id).id]).toEqual(['ferris', 'ferris', 'ferris', SKINS.at(-1)!.id])
 })
 
@@ -70,12 +70,12 @@ const quick = skinOf('wayfinding').draw
 
 test('the bar stands on one line from 704 px up and on two below, with the longest words too', () => {
   const lines = (w: number, set: Settings, low: boolean) => new Set(barOf(SKINS[0]!.draw, w, set, low).map(z => z.y)).size
-  const sets = [SET, { ...SET, until: '', auto: false }, { ...SET, auto: false, offer: '600k' }]
+  const sets = [SET, { ...SET, until: '', auto: false }, { ...SET, auto: false, offer: '600k' }, { ...SET, until: undefined, auto: undefined }]
   for (const low of [false, true]) for (const set of sets) expect([704, 744, 1100, 440, 600].map(w => lines(w, set, low))).toEqual([1, 1, 1, 2, 2])
 })
 
 test('at every width the bar is as high whatever is set, on two lines at most and its buttons apart', LONG, () => {
-  const sets = [SET, { ...SET, until: '' }, { ...SET, auto: false }, { ...SET, until: '', offer: 'off' }, { ...SET, auto: false, offer: '600k', cli: false }]
+  const sets = [SET, { ...SET, until: '' }, { ...SET, auto: false }, { ...SET, until: '', offer: 'off' }, { ...SET, auto: false, offer: '600k', cli: false }, { ...SET, until: undefined, auto: undefined }]
   const bad: string[] = []
   for (const low of [false, true]) for (let w = 440; w <= 1100; w += 5) {
     // Of another height, the picture would jump at a click on the bar

@@ -51,7 +51,7 @@ const COMMANDS: Record<string, (value: string) => [name: string, args: string, o
 // The name of a thing in the picture: of its Client and of the hover it shares with its light
 // The skin is in it too, so that a click meant for the last picture does nothing in the next; the first skin goes without
 const spot = (key: string, pic = last) => `z-${pic?.face}-${key}${pic && pic.skin !== SKINS[0]!.id ? `-${pic.skin}` : ''}`
-const FACES: Record<string, Face> = { back: 'main', cache: 'cache', context: 'handoff', offerAt: 'handoff', ask: 'ask' }
+const FACES: Record<string, Face> = { back: 'main', cache: 'cache', context: 'handoff', offerAt: 'handoff', auto: 'handoff', ask: 'ask' }
 
 // Nothing chosen, or an id nobody knows: no skin
 const knownOf = (id: unknown) => (SKINS.some(k => k.id === id) ? (id as string) : NO_SKIN.id)
@@ -62,6 +62,8 @@ async function offerRow($: any) {
 
 // What the person was asked last
 let ask = ''
+// Set in this copy of the mod. Until then the question in the state is the right one: after a reload the copy before still ends its dialogs
+let isOwnAsk = false
 // What the other mods and the store hold, read again every 5 s and after each command started here
 let readAt = 0
 let firstRead: Promise<unknown> | undefined
@@ -71,7 +73,8 @@ let options: readonly string[] = []
 let face: Face = 'main'
 let question = ''
 let isClosed = false
-let isOld = false
+// The rows of the mods under the display
+let hasRows = false
 // The low form; the other faces are always drawn whole, and Back leads to the low one again
 let isCompact = false
 const isLow = () => isCompact && face === 'main'
@@ -114,7 +117,16 @@ async function publish($: any) {
 // Without a skin nobody sees the question: it is only remembered here
 async function setAsk($: any, words: string) {
   ask = words
+  isOwnAsk = true
   if (isOn()) await $.state.set(QUESTION_REF, words).catch(() => {})
+}
+async function takeAsk($: any) {
+  if (isOwnAsk) return
+  const held = await $.state.get(QUESTION_REF).catch(() => undefined)
+  if (isOwnAsk || !held) return
+  const was = ask
+  ask = clean(held.value)
+  if (ask !== was && face === 'ask') face = 'main'
 }
 
 // What the settings and the store hold: true when some of it is new
@@ -217,7 +229,8 @@ async function act($: any, key: string, isPicture: boolean) {
   if (what === 'settings') return openSkins($)
   if (what === 'agents') return openPane($)
   if (what === 'cli') return flipCli($, selfId)
-  if (COMMANDS[what]) return run($, what, value)
+  // With the offer off no turn's end starts a handoff, and auto on changes nothing: its face says so and has the choice
+  if (COMMANDS[what] && !(key === 'auto:on' && offer === 'off')) return run($, what, value)
   if (what === 'offer') await setOffer($, value)
   // The second click of a double one, on a picture that is about to go: it would undo the first
   else if (isPicture && (last?.skin !== skin || last?.face !== face || last?.low !== isLow())) return
@@ -226,7 +239,7 @@ async function act($: any, key: string, isPicture: boolean) {
     face = 'main'
     void $.store.set('compact', isCompact).catch(() => {})
   } else if (what === 'wheel') face = face === 'main' ? 'more' : 'main'
-  else if (what === 'old') isOld = !isOld
+  else if (what === 'rows') hasRows = !hasRows
   else if (what === 'close' || what === 'open') isClosed = what === 'close'
   else face = FACES[what] === face ? 'main' : FACES[what] ?? face
   if (what === 'ask') question = ask
@@ -246,8 +259,7 @@ async function endAsk($: any, behind = '') {
 export async function startDisplay($: EngineInterface) {
   const kept = await $.store.get('skin').catch(async () => (await $.state.get(SKIN_REF)).value).catch(() => undefined)
   if (!picks) skin = knownOf(kept)
-  // A reload forgets the question
-  if (isOn()) ask ||= clean((await $.state.get(QUESTION_REF).catch(() => undefined))?.value)
+  if (isOn()) await takeAsk($)
   await publish($).catch(() => {})
 }
 // A turn of the chat itself, not of an agent
@@ -255,13 +267,12 @@ export async function turnDisplay($: EngineInterface) {
   await endAsk($)
 }
 export async function endDisplay($: EngineInterface, reason: string) {
-  // The state goes with a /clear, whose end is short: nothing is written
-  if (reason === 'clear') {
-    ask = ''
-    if (face === 'ask') face = 'main'
-  }
   // Turned off: plugin-toggles offers the tab Skins no longer
-  if (reason === 'unload') await $.state.set(SKIN_REF, '').catch(() => {})
+  if (reason === 'unload') return void (await $.state.set(SKIN_REF, '').catch(() => {}))
+  // Another conversation comes, and the question goes with this one. The end is short: nothing is written
+  ask = ''
+  isOwnAsk = true
+  if (face === 'ask') face = 'main'
 }
 
 export function registerDisplay(on: On) {
@@ -325,21 +336,24 @@ export function registerDisplay(on: On) {
       width = real
       isNew = true
     }
-    if (isNew) await ring($)
+    // The tab Skins goes by the size of a cell too, and does not hear the bell
+    if (isNew && e.element === 'ruler') $.ui.invalidate('ui.render')
+    else if (isNew) await ring($)
     return {}
   })
 
   on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
     if (e.surface !== 'desktop') return next(e)
-    // Waited for beside another way to the host: a read that ends after the drawing is not heard, and the next click would show nothing
-    const ringing = isOn() ? $.state.get(BELL_REF).catch(() => {}) : undefined
-    const kept = await $.state.get(SKIN_REF).catch(() => undefined)
+    const asked = $.state.get(SKIN_REF).catch(() => undefined)
+    const kept = isOn() ? undefined : await asked
     skin ??= kept?.value === undefined ? undefined : knownOf(kept.value)
     if (!isOn()) {
       last = drawnState = undefined
       return next(e)
     }
-    const heard = ringing ?? $.state.get(BELL_REF).catch(() => {})
+    // All that a drawing asks of the host it asks at once: a click waits for each trip that comes after another.
+    // These are waited for on every way out: a read that ends after the drawing is not heard, and the next click would show nothing
+    const heard = Promise.all([$.clock.now(), asked, $.state.get(BELL_REF).catch(() => {}), takeAsk($)]).then(([at]) => { now = at })
     const before = isClicked ? lastRead : undefined
     isClicked = false
     // Without the band its frame goes too: the next drawing makes a new one, with its cover
@@ -350,12 +364,7 @@ export function registerDisplay(on: On) {
     isWorking = e.props.isWorking
     await readFirst($)
     if (!isOn()) return without()
-    ;[now] = await Promise.all([$.clock.now(), heard])
-    if (now - readAt > 5000) {
-      readAt = now
-      $.clock.after(0, () => void readOthers($).then(isNew => (isNew ? ring($) : undefined)).catch(() => {}))
-    }
-    const under = isOld ? e.props.rows : e.props.rows.filter(r => !/^(cache-keeper|plan-keeper|savvy-progress)(@|$)/.test(r.plugin))
+    const under = hasRows ? e.props.rows : e.props.rows.filter(r => !/^(cache-keeper|plan-keeper|savvy-progress)(@|$)/.test(r.plugin))
     const askUnder = async () => under.length > 0 && (await next({ ...e, props: { ...e.props, rows: under } }))
     // Asked for ahead, so that a click does not wait for them after its drawing; one that fails is told where it is awaited
     const early = isClosed ? undefined : askUnder()
@@ -363,9 +372,10 @@ export function registerDisplay(on: On) {
     const states = Promise.all([
       agentsNow($).catch((): Agents => ({ row: null, runs: [] })),
       $.state.get(CLI_REF).then(r => r.value === true, () => false),
-      $.state.get(SHARED_REF as never).then(r => r.value as Shared | undefined, () => undefined),
+      // Null: Cache Keeper was turned off, and nobody tells
+      $.state.get(SHARED_REF as never).then(r => (r.value ?? undefined) as Shared | undefined, () => undefined),
     ])
-    const reading: Promise<Read> = Promise.all([$.session.usage(), states]).then(([usage, held]) => [usage, ...held])
+    const reading: Promise<Read> = Promise.all([$.session.usage(), states, heard]).then(([usage, held]) => [usage, ...held])
     const stateWith = ([usage, agents, , shared]: Read) => stateOf({ usage, now, offerAt: tokensOf(offer), isWorking, ask, plan, agents, shared })
     // What a drawing shows of a reading
     const shownOf = (read: Read) => JSON.stringify([stateWith(read), read[2], read[3]])
@@ -373,6 +383,11 @@ export function registerDisplay(on: On) {
       lastRead = read
       if (before && shownOf(read) !== shownOf(before)) return ring($)
     }).catch(() => {})
+    await heard
+    if (now - readAt > 5000) {
+      readAt = now
+      $.clock.after(0, () => void readOthers($).then(isNew => (isNew ? ring($) : undefined)).catch(() => {}))
+    }
     const read = before ?? await reading, [, , cli, shared] = read
     const state: State = drawnState = stateWith(read)
 
@@ -392,9 +407,8 @@ export function registerDisplay(on: On) {
       if (!columns) width = bodyColumns * 8
     }
     const w = Math.max(440, Math.min(1100, width))
-    const isWarm = (shared?.warmUntil ?? 0) > now
-    const until = isWarm ? new Date(shared!.warmUntil).toTimeString().slice(0, 5) : ''
-    const set: Settings = { options, offer: offer ?? 'off', auto: shared?.auto, until, hours, cli, old: isOld, question }
+    const until = shared && (shared.warmUntil > now ? new Date(shared.warmUntil).toTimeString().slice(0, 5) : '')
+    const set: Settings = { options, offer: offer ?? '', auto: shared?.auto, until, hours, cli, rows: hasRows, question }
     // The drawing stays the same string until something in it changes, so the app keeps the picture; a new one goes on turning where that one was
     // A click may change the face while this waits, and a choice the skin: one drawing holds to one of each
     const shown = face, low = isLow(), { id, name, draw } = skinOf(skin)
@@ -474,7 +488,8 @@ export function registerDisplay(on: On) {
     const at = isBeneath ? -1 : (pane.children ?? []).findIndex((c: any) => c?.props?.key === SLOT)
     // Another of its tabs is open
     if (!isBeneath && at < 0) return pane
-    await Promise.all([$.state.get(SKIN_REF), $.state.get(BELL_REF)].map(read => read.catch(() => {})))
+    // Not the bell: every click in the display and every new frame would draw all the small pictures again
+    await $.state.get(SKIN_REF).catch(() => {})
     await readFirst($)
     const state = drawnState ?? stateOf({ usage: await $.session.usage(), now: await $.clock.now(), offerAt: tokensOf(offer), isWorking, ask, agents: { row: null, runs: [] } })
     const section = chooser($.ui.resolve(e), { skins: [NO_SKIN, ...SKINS], chosen: skin ?? NO_SKIN.id, state, columns: e.props.bodyColumns, cell: cell || CELL, words: words(), isRtl: lang === 'he', choose: id => act($, `skin:${id}`, false) })

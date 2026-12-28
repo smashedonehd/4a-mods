@@ -42,7 +42,8 @@ export const barOf = (set, face, { c, mode, w, edge, top, low }) => {
     // One click keeps the cache warm for cache-keeper's own 4 hours, the next one stops it: the key does what the words say
     [set.until ? 'keep:off' : 'keep:4', set.until ? `Warm until ${set.until}` : 'Keep warm', Boolean(set.until)],
     ...(set.options?.length ? [['offerAt', `Handoff at ${set.offer} ›`, face === 'handoff']] : []),
-    [`auto:${set.auto ? 'off' : 'on'}`, `Auto ${set.auto ? 'on' : 'off'}`, set.auto],
+    // Undefined: nobody tells how it stands
+    [`auto:${set.auto ? 'off' : 'on'}`, `Auto${set.auto === undefined ? '' : set.auto ? ' on' : ' off'}`, set.auto],
     ['handoff', 'Handoff'], ['cliAgents', 'CLI agents'], ['cli', '>_ Code', set.cli],
   ]
   const right = [['size', low ? 'Full size' : 'Compact'], ['settings', 'Settings'], ['close', '×']]
@@ -86,7 +87,9 @@ export const faceOf = (s, face, set, { x, room, drop, isSmall, c, mode, font: [s
   if (face === 'handoff') {
     const isOneLine = room > 500, big = title('Offer the handoff at')
     const cols = isOneLine ? set.options.length : Math.ceil(set.options.length / 2)
-    const auto = fit(set.auto ? 'Auto is on: it writes the handoff and clears the chat by itself' : 'Auto is off: it only offers the handoff', semi, { width: room, max: 15, min: 13, lines: 2 })
+    const auto = fit(set.auto ? 'Auto is on: it writes the handoff and clears the chat by itself'
+      : set.offer === 'off' ? 'The offer is off, so auto starts no handoff'
+        : set.auto === undefined ? 'When on, auto writes the handoff and clears the chat by itself' : 'Auto is off: it only offers the handoff', semi, { width: room, max: 15, min: 13, lines: 2 })
     return { zones, lights, big, svg: back() + big.svg +
       chips(set.options.map(o => [`offer:${o}`, o, o === set.offer]), isOneLine ? 58 : 48, isOneLine ? 34 : 27, { cols }) +
       auto.lines.map((l, i) => says(l, x, 152 + drop - (auto.lines.length > 1 ? Math.min(3, drop) : 0) + i * auto.lead, auto.size)).join('') }
@@ -96,12 +99,12 @@ export const faceOf = (s, face, set, { x, room, drop, isSmall, c, mode, font: [s
     const left = minutesOf(s.cache.value), big = title('Keep the cache warm for')
     return { zones, lights, big, svg: back() + big.svg + chips([1, 2, 4, 8].map(n => [`warm:${n}`, `${n} h`, Boolean(set.until) && n === set.hours]), 60, 34, { wide: Math.min(room, 420) }) +
       (set.until ? says(`Warm until ${set.until}`, x, 158 + drop, 16, bold) + chip('warm:off', 'Stop', x + Math.max(156, Math.ceil(widthOf(`Warm until ${set.until}`, bold, 16)) + 16), 138 + drop, 64, 28, { ground: night, size: 14 })
-        : says(left === 'cold' ? 'Off now, the cache is cold' : `Off now, warm for another ${left}`, x, 157 + drop, 15)) }
+        : says(set.until === undefined ? (left === 'cold' ? 'The cache is cold' : `Warm for another ${left}`) : left === 'cold' ? 'Off now, the cache is cold' : `Off now, warm for another ${left}`, x, 157 + drop, 15)) }
   }
 
   if (face === 'more') {
     const big = title('Open')
-    return { zones, lights, big, svg: back() + big.svg + chips([['plan', 'Plan'], ['agents', 'Agents'], ['old', `Old band ${set.old ? 'on' : 'off'}`, set.old]], 58, 34, { wide: Math.min(room, 420), size: room < 308 ? 13.5 : 15 }) }
+    return { zones, lights, big, svg: back() + big.svg + chips([['plan', 'Plan'], ['agents', 'Agents'], ['rows', `Rows ${set.rows ? 'on' : 'off'}`, set.rows]], 58, 34, { wide: Math.min(room, 420), size: room < 308 ? 13.5 : 15 }) }
   }
 
   // The whole question on a sheet of its own, in the largest letters that leave it in the picture; one still longer makes the picture taller.

@@ -142,6 +142,33 @@ test('nothing new: no picture is drawn; something new: it is drawn once, and the
   }
 })
 
+test('a drawing waits for one trip to the host, and so does the one after a click', async () => {
+  // Each answer waits until all that was asked for by then is let go: as often as that has to happen, so many trips lie one after the other
+  let asked: (() => void)[] = []
+  const slow = <T,>(value: T) => new Promise<T>(done => asked.push(() => done(value)))
+  const trips = async (run: () => unknown) => {
+    let isOver = false
+    void Promise.resolve(run()).then(() => { isOver = true })
+    for (let n = 0; ; n++) {
+      await wait(0)
+      if (isOver) return n
+      for (const answer of asked.splice(0)) answer()
+    }
+  }
+  const hook = hooksOf(), { id } = SKINS[0]!
+  const $ = {
+    clock: { now: () => slow(T0), after() {} }, config: { list: () => slow([]) }, session: { usage: () => slow(usage({ promptCache: { isWarm: true, expiresAt: T0 + 47 * MIN, ttl: '1h' } })) },
+    state: { get: ({ key }: { key: string }) => slow({ version: 1, value: key === 'skin' ? id : undefined }), set: () => slow({ isSet: true }) }, store: { get: (key: string) => slow(key === 'skin' ? id : undefined) },
+    ui: { invalidate() {}, resolve: () => ({ Box: 'Box', Button: 'Button', Client: 'Client', Svg: 'Svg' }), toast() {} },
+  }
+  const draw = () => hook('ui.render', 'AbovePromptList')($, { surface: 'desktop', props: { ...BAND, rows: ROWS } }, e => slow(e))
+  await trips(() => startDisplay($ as never))
+  await trips(draw)
+  // The test above left the face of the cache open
+  const out = { drawing: await trips(draw), click: await trips(() => hook('ui.message')($, { element: 'z-cache-back', data: { clickedAt: 2 } }, async e => e)), after: await trips(draw) }
+  expect(out).toEqual({ drawing: 1, click: 1, after: 1 })
+})
+
 // ---- Which mods are there
 
 test('without a skin the rows of the mods stand as they are, after a start with an empty store too, and with an id nobody knows', async ($, on) => {
@@ -185,6 +212,62 @@ test('the waiting chats and keep warm come out of what cache-keeper publishes, a
   await w.clock.advance(4 * 60 * MIN)
   await ui.redraw()
   expect((await sourceOf(ui)).includes('Warm until')).toBe(false)
+  await ui.unmount()
+})
+
+// What the picture says of keep warm, of auto and of the offer, without the hard spaces
+const toldIn = async (ui: Ui) => [...(await sourceOf(ui)).matchAll(/>([^<>]*)<\/text>/g)].map(m => m[1]!.replaceAll('\u00a0', ' ')).filter(t => /^(auto|keep warm|warm|off now|when on|the (offer|cache))\b|by itself|starts|only offers/i.test(t))
+test('how keep warm and auto stand is said only when cache-keeper tells it: an older one does not, nor one that was turned off', async ($, on) => {
+  const w = world(on)
+  const ui = await band($)
+  await lay(ui)
+  const says = async (shared: unknown, offer: string | null = '250k') => {
+    w.held['cache-keeper.shared'] = shared
+    w.offer = offer ?? undefined
+    await w.clock.advance(6000)
+    await ui.redraw()
+    await w.clock.settle()
+    const out: string[] = []
+    for (const [open, back] of [['', ''], ['cache', 'back'], ['context', 'back']] as const) {
+      if (open) await click(ui, open)
+      // The bar is on every face
+      out.push((await toldIn(ui)).filter(t => !open || !out[0]!.includes(t)).join(' '))
+      if (back) await click(ui, back)
+    }
+    return out
+  }
+  const nobody = ['Keep warm Auto', 'Warm for another 47 min', 'When on, auto writes the handoff and clears the chat by itself']
+  expect(await says(undefined)).toEqual(nobody)
+  expect(await says(null)).toEqual(nobody)
+  // One that says nothing of auto
+  expect(await says({ waiting: 0, warmUntil: 0 })).toEqual(['Keep warm Auto', 'Off now, warm for another 47 min', nobody[2]])
+  const told = { waiting: 0, warmUntil: 0, auto: false }
+  expect(await says(told)).toEqual(['Keep warm Auto off', 'Off now, warm for another 47 min', 'Auto is off: it only offers the handoff'])
+  expect((await says({ ...told, auto: true })).filter((_, i) => i !== 1)).toEqual(['Keep warm Auto on', 'Auto is on: it writes the handoff and clears the chat by itself'])
+  // The offer is off, by the setting: auto is told as off then, whatever it is set to. A setting that is not there says nothing
+  const OFF = 'The offer is off, so auto starts no handoff'
+  expect([(await says(told, 'off'))[2], (await says(undefined, 'off'))[2], (await says(undefined, null))[2]]).toEqual([OFF, OFF, nobody[2]])
+  await ui.unmount()
+})
+
+test('with the offer off a press of auto starts nothing that would change nothing: it opens the choice of the threshold', async ($, on) => {
+  const w = world(on, { held: { 'cache-keeper.shared': { waiting: 0, warmUntil: 0, auto: false } } })
+  w.offer = 'off'
+  const ui = await band($)
+  await lay(ui)
+  await click(ui, 'auto:on')
+  await w.clock.settle()
+  expect([await faceOf(ui), w.ran, w.toasts]).toEqual(['handoff', [], []])
+  await click(ui, 'offer:250k')
+  await click(ui, 'auto:on')
+  await w.clock.settle()
+  expect(w.ran).toEqual(['/cache handoff auto on'])
+  // Told as on, it can be turned off whatever the setting says
+  w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: 0, auto: true }
+  await click(ui, 'offer:off')
+  await click(ui, 'auto:off')
+  await w.clock.settle()
+  expect(w.ran.at(-1)).toBe('/cache handoff auto off')
   await ui.unmount()
 })
 
@@ -443,6 +526,8 @@ test('while a turn runs a command says so and is not queued twice; the threshold
   const ui = await band($, { isWorking: true })
   await lay(ui)
   await click(ui, 'cliAgents')
+  // Within one millisecond the second would count as the first told twice
+  await wait(5)
   await click(ui, 'cliAgents')
   await click(ui, 'offerAt')
   await click(ui, 'offer:300k')
@@ -477,7 +562,7 @@ for (const [language, handoff, show] of [['ru', 'Handoff при 300k: locked', '
   await ui.unmount()
 })
 
-test('close and back, the old rows under the wheel, and the rows of others always', async ($, on) => {
+test('close and back, the rows of the mods under the display on a press, and the rows of others always', async ($, on) => {
   world(on)
   const rows: string[][] = []
   on('ui.render', { component: 'AbovePromptList' }, ($, e) => { rows.push(e.props.rows.map(r => r.plugin)); const { Text } = $.ui.resolve(e); return <Text>old band</Text> })
@@ -485,8 +570,10 @@ test('close and back, the old rows under the wheel, and the rows of others alway
   expect(rows.at(-1)).toEqual(['ponytail'])
   await lay(ui)
   await click(ui, 'wheel')
-  await click(ui, 'old')
-  expect([rows.at(-1), await faceOf(ui)]).toEqual([['cache-keeper', 'plan-keeper', 'ponytail'], 'more'])
+  const button = async () => (await sourceOf(ui)).match(/Rows o\w+/)?.[0]
+  expect(await button()).toBe('Rows off')
+  await click(ui, 'rows')
+  expect([rows.at(-1), await faceOf(ui), await button()]).toEqual([['cache-keeper', 'plan-keeper', 'ponytail'], 'more', 'Rows on'])
   await click(ui, 'close')
   expect([(await ui.find({ key: 'glass' })), rows.at(-1)?.length]).toEqual([undefined, 3])
   await ui.press({ key: 'open' })
@@ -544,7 +631,7 @@ test('a click is drawn with the figures read last, without a wait for new ones, 
   await ui.unmount()
 })
 
-for (const late of ['', 'bell', 'skin', 'agents', 'shared', 'cliMode']) test(`clicks one after the other, while another mod answers ${late ? `the read of ${late}` : 'every read of the state'} late`, async ($, on) => {
+for (const late of ['', 'bell', 'skin', 'question', 'agents', 'shared', 'cliMode']) test(`clicks one after the other, while another mod answers ${late ? `the read of ${late}` : 'every read of the state'} late`, async ($, on) => {
   const w = world(on)
   w.onRead = e => (!late || e.key === late ? wait(30) : undefined)
   const ui = await band($)
@@ -714,6 +801,66 @@ test('a reload keeps the question, and one that is over does not come back', asy
   // The next load finds nothing
   await start($)
   expect(await says()).toBe(false)
+  await ui.unmount()
+})
+
+test('a question dialog that was open at a reload is over once the copy before ends it, on the face of the question too', async ($, on) => {
+  const w = world(on, { held: { 'savvy-progress.question': 'Which colour?' } })
+  await start($)
+  const ui = await band($, { isWorking: true })
+  await lay(ui)
+  const says = async () => { await ui.redraw(); return [await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')] }
+  // Whose hook still runs, and ends the question with a write of its own
+  for (const [open, face] of [['', 'main'], ['ask', 'ask']] as const) {
+    w.held['savvy-progress.question'] = 'Which colour?'
+    await ui.redraw()
+    if (open) await click(ui, open)
+    expect(await says()).toEqual([face, true])
+    w.held['savvy-progress.question'] = ''
+    expect(await says()).toEqual(['main', false])
+  }
+  await ui.unmount()
+})
+
+test('a question asked while a drawing still reads the one from before a reload is not lost to it', async ($, on) => {
+  const w = world(on, { held: { 'savvy-progress.question': 'Which size?' } })
+  let late: Promise<void> | undefined, go = () => {}
+  // As the host has it: a late answer tells what stood there when the drawing began
+  on('state.get', { plugin: 'savvy-progress', key: 'question' }, async (_$, e, next) => (late ? (await late, { value: { value: 'Which size?', version: 0 } } as never) : next(e)))
+  on('tool.call', () => ({ result: {} }) as never)
+  await start($)
+  const ui = await band($)
+  const says = async () => /Which \w+/.exec(await labelOf(ui))?.[0]
+  expect(await says()).toBe('Which size')
+  late = new Promise<void>(done => { go = done })
+  const drawing = ui.redraw()
+  await wait(80)
+  await $.tool.call({ tool: WRAP_UP, ask: 'Which colour?' } as never)
+  go()
+  await drawing
+  await w.clock.settle()
+  await ui.redraw()
+  expect(await says()).toBe('Which colour')
+  await ui.unmount()
+})
+
+for (const isOld of [false, true]) test(`the question of a chat${isOld ? ', from before a reload,' : ''} is not asked in the one that takes its place in the same process, whether the state is empty by then or not`, async ($, on) => {
+  const w = world(on, isOld ? { held: { 'savvy-progress.question': 'Which colour?' } } : {})
+  on('tool.call', () => ({ result: {} }) as never)
+  await start($)
+  const ui = await band($)
+  await lay(ui)
+  if (!isOld) await $.tool.call({ tool: WRAP_UP, ask: 'Which colour?' } as never)
+  await ui.redraw()
+  await click(ui, 'ask')
+  expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['ask', true])
+  await $.session.end({ reason: 'resume' } as never)
+  for (const empty of [() => {}, w.wipe]) {
+    empty()
+    await start($)
+    await ui.redraw()
+    expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['main', false])
+  }
   await ui.unmount()
 })
 
