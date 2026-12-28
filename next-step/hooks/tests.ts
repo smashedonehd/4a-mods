@@ -69,7 +69,7 @@ const MISSING = /is not recognized as an internal or external command/
 export const isBroken = (exitCode: number, output: string): boolean =>
   !failedIn(output).length && ([49, 126, 127].includes(exitCode) || (exitCode > 128 && exitCode !== 255) || MISSING.test(output))
 
-export type Red = { command: string; top: string; exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }
+export type Red = { command: string; top: string; exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean; isStderrTruncated?: boolean }
 
 const lastLines = (output: string, n: number) =>
   plain(output)
@@ -105,7 +105,7 @@ export const redLine = (r: Red): string => {
 /** What Claude reads when the stop is held: all of it, or a few words when this chat was told of the same failure last. */
 export const redText = (reds: readonly Red[], isSame: boolean, isLast: boolean): string => {
   const n = Math.max(5, Math.floor(TAIL / reds.length))
-  const shown = reds.map((r, i) => (isSame || i >= SHOWN ? redLine(r) : `${redLine(r)}. ${r.isStdoutTruncated ? 'Its output is over 4 MiB, the last lines before that' : 'The end of its output'}:\n\`\`\`\n${endOf(r, n)}\n\`\`\``))
+  const shown = reds.map((r, i) => (isSame || i >= SHOWN ? redLine(r) : `${redLine(r)}. ${r.isStdoutTruncated || r.isStderrTruncated ? 'Its output is over 4 MiB, the last lines before that' : 'The end of its output'}:\n\`\`\`\n${endOf(r, n)}\n\`\`\``))
   return (
     `next-step: the project's tests are ${isSame ? 'still red, with the same failure' : 'red'}: ${shown.join('\n')}\n` +
     'Fix the cause, not the test. If it fails without this change too, say so to the person and go on.' +
