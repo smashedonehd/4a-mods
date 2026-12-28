@@ -56,6 +56,6 @@ Read from the code, not tried on Windows, except where it says so.
 
 ## Checked here
 
-Run on Windows 11 on 2026-12-28: with Claude Code 2.1.358, `claude plugin validate` passes and `claude plugin test filetree` gives 315 pass, 0 fail. With 2.1.282 the hooks module does not load and most tests fail. Of the 45 copied files, `.claude-plugin/plugin.json`, `hooks/register.tsx`, `hooks/regex.ts` and `tests/surfaces.test.tsx` differ from upstream; the other 41 have the same git blob hashes. The pane itself was not opened in the Desktop app.
+Run on Windows 11 on 2026-12-28: with Claude Code 2.1.358, `claude plugin validate` passes and `claude plugin test filetree` gives 318 pass, 0 fail. With 2.1.282 the hooks module does not load and most tests fail. Of the 45 copied files, `.claude-plugin/plugin.json`, `hooks/register.tsx`, `hooks/regex.ts` and `tests/surfaces.test.tsx` differ from upstream; the other 41 have the same git blob hashes. The pane itself was not opened in the Desktop app.
 
 Install instructions for the marketplace are in the [repository README](../README.md).
