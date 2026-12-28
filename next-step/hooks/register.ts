@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { CommandRunInput, EngineInterface, Register } from 'claude-code'
 import type { Tests } from '../types'
 
-import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, renamedIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, quotedNames, reminder, stepKey, stepText, type Check, type Facts } from './step'
@@ -34,7 +34,7 @@ type Held = {
 }
 /** What a check is asked to look at. */
 type Asked = { owner: Branch; isPartial?: true }
-type Checker = Asked & { kind: Check['kind']; model: string; commit: string; begun: number; isRunning: boolean }
+type Checker = Asked & { kind: Check['kind']; model: string; commit: string; begun: number; isRunning: boolean; /** It was asked about several branches last: its report is recorded for none */ isUnclear?: true }
 
 /** This session itself, when it was started as a check. */
 type Own = { kind: Check['kind']; /** Its name and every prompt it was given */ asked: string; /** When it was last asked something */ askedAt?: number; /** `askedAt` of the last command; none since the last record */ begun?: number }
@@ -399,6 +399,15 @@ const asksPart = async ($: EngineInterface, owner: Branch, text: string): Promis
   return (since && !text.includes(`${base}...`)) || undefined
 }
 
+/** A check of `owner`, as `text` asks for it. */
+const askedFor = async ($: EngineInterface, owner: Local, text: string): Promise<Asked> => {
+  // Asked before the branch may get its start below: until then nobody is told to look at less than all of it
+  const isPartial = await asksPart($, owner, text)
+  // A branch that is only reviewed here is somebody else's to finish
+  if (owner.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) await watch($, { repo: owner.repo, branch: owner.branch, top: owner.top })
+  return { owner, isPartial }
+}
+
 /** The branch a check is about: the one its prompt names, else the one of its folder; null as namedIn says it, and for a pull request. */
 const askedOf = async ($: EngineInterface, text: string, folder: string | undefined): Promise<Asked | null | undefined> => {
   const here = folder === undefined ? undefined : await placeOf($, folder)
@@ -410,12 +419,17 @@ const askedOf = async ($: EngineInterface, text: string, folder: string | undefi
   if (named === undefined && said !== text) named = namedIn(locals.filter(l => near.includes(l.repo)), text, here?.repo)
   if (named === undefined && namesPr(text)) return null
   const owner = named === undefined ? locals.find(l => l.repo === here?.repo && l.branch === here.branch && !l.isBase) : named
-  if (!owner) return owner
-  // Asked before the branch may get its start below: until then nobody is told to look at less than all of it
-  const isPartial = await asksPart($, owner, text)
-  // A branch that is only reviewed here is somebody else's to finish
-  if (owner.top && ((await $.store.get(keyOf(owner))) as Held | undefined)?.isWorkedOn) await watch($, { repo: owner.repo, branch: owner.branch, top: owner.top })
-  return { owner, isPartial }
+  return owner && askedFor($, owner, text)
+}
+
+/** The branch a check that ran before is about when it is asked again: the same one, unless the message names another by its own name; null when it names several, and until one is named after that. */
+const askedAgain = async ($: EngineInterface, known: Checker, text: string): Promise<Asked | null> => {
+  const { owner } = known
+  const named = renamedIn(await localsNear($, owner), text, owner.repo)
+  if (named === null || (!named && known.isUnclear)) return null
+  if (named && keyOf(named) !== keyOf(owner)) return askedFor($, named, text)
+  // One that went over all of the branch still speaks for all of it when it looks at a fix
+  return { owner, isPartial: known.isPartial && (await asksPart($, owner, text)) }
 }
 
 /** A skill's review or simplify pass, run by the model or typed; it says nothing of its verdict. */
@@ -886,16 +900,15 @@ export const register: Register = on => {
     const known = e.resume && checkers.get(e.resume.agentId)
     const kind = known?.kind ?? kindOf(e.description, e.name, e.subagentType)
     const begun = await attempt($, async () => {
-      const asked = kind && (known ?? (await askedOf($, e.prompt, e.cwd ?? (await $.session.cwd()))))
-      if (!asked) return undefined
-      // One that went over all of the branch still speaks for all of it when it looks at a fix
-      const isPartial = known?.isPartial ? await asksPart($, known.owner, e.prompt) : asked.isPartial
-      return { kind, owner: asked.owner, isPartial, commit: await headOf($, asked.owner), begun: await $.clock.now() }
+      const asked = kind && (await (known ? askedAgain($, known, e.prompt) : askedOf($, e.prompt, e.cwd ?? (await $.session.cwd()))))
+      return asked ? { kind, ...asked, commit: await headOf($, asked.owner), begun: await $.clock.now() } : undefined
     })
     const r = await next(e)
     // A pass that goes on ends where its new commits do
     if (begun?.kind === 'simplify' && r.agentId) authors.delete(`${r.agentId} ${keyOf(begun.owner)}`)
     if (begun && r.agentId) checkers.set(r.agentId, { ...begun, model: r.model, isRunning: true })
+    // Least of all for the branch it was asked about before
+    else if (known && r.agentId) Object.assign(known, { isRunning: false, isUnclear: true })
     return r
   })
 
@@ -903,8 +916,9 @@ export const register: Register = on => {
     const r = await next(e)
     if (own) return r
     const line = await attempt($, async () => {
-      const checker = checkers.get(e.agentId)
-      if (checker) checker.isRunning = false
+      const last = checkers.get(e.agentId)
+      if (last) last.isRunning = false
+      const checker = last?.isUnclear ? undefined : last
       if (e.status !== 'completed') return undefined
       const wrote = checker && authors.get(`${e.agentId} ${keyOf(checker.owner)}`)
       if (checker && !(checker.kind === 'review' && wrote)) {

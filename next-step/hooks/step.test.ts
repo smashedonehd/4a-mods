@@ -394,7 +394,7 @@ test('every new agent is asked for with what makes it known: its description and
   expect(stepText(facts({ lines: 401 }), [])).toContain(`simplifies all the changed code of feat/x (${known('simplify')}) and commits its changes itself.`)
   expect(stepText(facts(), [])).toContain(known('review'))
   const old = review({ commit: 'c1' })
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain(`SendMessage to r1, or if it cannot be reached a new agent with ${known('review')}`)
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [old])).toContain(`SendMessage to r1 with feat/x in the message, or if it cannot be reached a new agent with ${known('review')}`)
   expect(stepText(facts({ changed: ['a.ts'], changedLines: 60 }), [{ ...old, agent: undefined }])).toContain(`a reviewer on Opus (${known('review')})`)
 })
 
@@ -543,7 +543,7 @@ test('all of a long branch: the texts say so and name the range that makes a che
     for (const said of ['If you know that one went over all of it, it was not recorded as one of all of it: ', `or its prompt did not name ${RANGE}. Ask the same agent again, with ${RANGE} in the message: that is recorded`, `So is a new agent ${known(kind)} that goes over it once more`]) expect(text, kind).toContain(said)
   }
   const fixed = [simplify, review({ commit: 'h1', verdict: 'NOT READY' })]
-  expect(stepText(whole(), fixed), 'a new one that looks at the fix').toContain(`the same reviewer (SendMessage to r1, or if it cannot be reached a new agent with "review" first in its description or name, ${RANGE} in its prompt) looks at \`git diff h1..feat/x\``)
+  expect(stepText(whole(), fixed), 'a new one that looks at the fix').toContain(`the same reviewer (SendMessage to r1 with ${RANGE} in the message, or if it cannot be reached a new agent with "review" first in its description or name, ${RANGE} in its prompt) looks at \`git diff h1..feat/x\``)
   expect(lockText(whole(), fixed, 5)).toContain(`Ask the same reviewer (SendMessage to r1) again once it is fixed, with ${RANGE} in the message`)
   const newer = [simplify, review({ commit: 'h0' }), part(review({ agent: 'p1', commit: 'h1', verdict: 'NOT READY' }))]
   expect(stepText(whole(), newer), 'one that saw only what was new').toContain('SendMessage to p1')
@@ -571,7 +571,7 @@ test('all of a long branch, refused by one that saw only what was new: a review 
   for (const said of [first, passed, fixed]) for (const other of ['SendMessage', 'A re-review follows', 'the same agent', 'look at the fix:']) if (said !== first || other !== 'the same agent') expect(said).not.toContain(other)
   // On top of a review of all of it a look at everything since is enough, a merge from between included
   const since = [simplify, review({ commit: 'h0' }), bad('h2')]
-  expect(stepText(whole(), since)).toContain('need none. Then the same reviewer (SendMessage to p1, or if it cannot be reached a new agent with "review" first')
+  expect(stepText(whole(), since)).toContain(`need none. Then the same reviewer (SendMessage to p1 with ${RANGE} in the message, or if it cannot be reached a new agent with "review" first`)
   expect(stepText(whole(), since)).toContain('looks at `git diff h0..feat/x` and ends with READY')
   expect(lockText(whole(), since, 5)).toContain(`Ask the same reviewer (SendMessage to p1) to look at \`git diff h0..feat/x\` once it is fixed, with ${RANGE} in the message: that is recorded.`)
   expect(lockText(whole(), since, 5)).toContain(`commit that and have a reviewer on Opus ("review" first in its description or name, ${RANGE} in its prompt) look at that diff.`)
@@ -582,7 +582,7 @@ test('all of a long branch, refused by one that saw only what was new: a review 
 test('all of a long branch, refused by one that saw all of it: a READY for what is new does not lift that, and the reason says why', () => {
   const bad = review({ commit: 'h1', verdict: 'NOT READY', begun: 1, done: 2 })
   const good = part(review({ agent: 'p1', begun: 3, done: 4 }))
-  expect(stepText(whole(), [simplify, bad, good])).toContain('a review said NOT READY, and a READY of one that was asked only about what is new does not lift it. Next: the same reviewer (SendMessage to r1,')
+  expect(stepText(whole(), [simplify, bad, good])).toContain('a review said NOT READY, and a READY of one that was asked only about what is new does not lift it. Next: the same reviewer (SendMessage to r1 with')
   expect(stepText(whole(), [simplify, { ...bad, commit: 'h2' }, { ...good, agent: 'r1' }]), 'on the refused commit').toContain('a READY of one that was asked only about what is new does not lift it. Next: fix')
   expect(stepText(whole(), [simplify, { ...bad, commit: 'h2' }, review({ agent: 'r2', begun: 3, done: 4 })])).toContain('a READY of another reviewer on the same commit does not lift it')
   expect(stepText(whole(), [simplify, { ...bad, done: 5 }, good])).toContain('a READY that began before that does not lift it')

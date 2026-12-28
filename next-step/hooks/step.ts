@@ -238,7 +238,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
     case 'rereview': {
       const asKnown = known('review', f, isOfAll(f, open))
       return (
-        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)}, or if it cannot be reached a new agent with ${asKnown})` : `a reviewer on ${strongEnough(f)} (${asKnown})`} ` +
+        `${toAsk(f, open) ? `the same reviewer (SendMessage to ${toAsk(f, open)} with ${isOfAll(f, open) ? wholeOf(f) : f.branch} in the message, or if it cannot be reached a new agent with ${asKnown})` : `a reviewer on ${strongEnough(f)} (${asKnown})`} ` +
         `looks at ${toLookAt(f, checks)} and ends with ${VERDICT}.`
       )
     }

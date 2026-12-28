@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf } from './checks'
+import { kindOf, nameIn, namedIn, namesPr, notesIn, renamedIn, sessionKind, skillKind, verdictOf } from './checks'
 
 test('a check is known by its description, name or type', () => {
   for (const d of ['Simplify pass', 'simplifying feat/x', 'Simplify before the review']) expect(kindOf(d), d).toBe('simplify')
@@ -178,6 +178,10 @@ test('the branch a prompt names, by name or folder', () => {
   const twin = w('feat/one', 'D:/other', { repo: 'S' })
   expect(namedIn([one, twin], 'feat/one')).toBe(null)
   expect(namedIn([one, twin], 'feat/one', 'S'), 'the repository at hand').toBe(twin)
+  // To a check that ran before
+  for (const text of ['Look again, in D:/work/trees/two now.', 'PR 12 is fixed']) expect(renamedIn(all, text, 'R'), text).toBeUndefined()
+  for (const [text, found] of [['feat/one-b is fixed', two], ['feat/one and fix/small', null], ['origin/feat/remote', null]] as const) expect(renamedIn(all, text, 'R'), text).toBe(found)
+  for (const [text, found] of [['feat/one', one], ['feat/one in D:/other', twin]] as const) expect(renamedIn([one, twin], text, 'R'), text).toBe(found)
 })
 
 test('Claude’s own folder names its branch like any other; what may be a note in it is told apart from what is used there', () => {

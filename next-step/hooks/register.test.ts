@@ -1112,6 +1112,56 @@ test('a check that was not recorded is once the same agent is asked again with t
   expect(await report($, 'a77', 'NOT READY')).toContain('the last review said NOT READY')
 })
 
+/** A chat with work in two repositories, whose reviewer refused feat/x and is woken again after the fix. The chat's folder is the other checkout. */
+const woken = async ($: Engine, on: On, z: Repo = repo({ branch: 'feat/z', head: 'z1' })) => {
+  // A look at the commit of the other branch would not be one at this head
+  z.since = { ...z.since, c2: ['src/a.ts'] }
+  const w = world(on, { '/w/z': z, '/w/x': repo() })
+  w.prs = { 6: { number: 6, headRefName: 'feat/z', headRefOid: 'z1', state: 'OPEN' } }
+  await start($)
+  for (const top of ['/w/x', '/w/z']) await edit($, `${top}/src/a.ts`)
+  const id = await spawn($, 'Review feat/x', { prompt: 'Review feat/x in /w/x.' })
+  await report($, id, 'NOT READY')
+  ;(w.repos['/w/x'] as Repo).head = w.pr.headRefOid = 'c2'
+  const wake = async (prompt: string) => (await spawn($, 'Review feat/x', { prompt, resume: { agentId: id } }), report($, id, 'READY'))
+  const denied = async (pr: 5 | 6) => (await sh($, `gh pr merge ${pr}`)).deny
+  return { id, wake, denied }
+}
+
+test('a reviewer that is woken for another branch by its name is recorded there, and what it refused before stays refused', async ($, on) => {
+  const { id, wake, denied } = await woken($, on)
+  expect(await wake('The fix of feat/z is in, look at it.')).toContain(`feat/z (100 code lines against origin/dev): ${DONE}`)
+  expect(await denied(6)).toBeUndefined()
+  const deny = await denied(5)
+  expect(deny).toContain('the last verdict is still NOT READY')
+  expect(deny, 'as it looks at the other one now').toContain(`the same reviewer (SendMessage to ${id} with feat/x in the message, or if`)
+  expect(await wake('Now feat/x again.')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('a reviewer that is woken without the name of a branch goes on with its own, not with the one of the folder', async ($, on) => {
+  const { wake, denied } = await woken($, on)
+  expect(await wake('It is fixed, look again. The notes are in /w/z, the pull request is PR 6.')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+  expect(await denied(5)).toBeUndefined()
+  expect(await denied(6)).toContain('no review yet')
+})
+
+test('a reviewer that is woken for several branches is recorded for none, until a message names one', async ($, on) => {
+  const { wake, denied } = await woken($, on)
+  for (const prompt of ['feat/x and feat/z are both fixed.', 'And the verdict?']) expect(await wake(prompt), prompt).toBe('READY')
+  expect(await denied(5)).toContain('the last verdict is still NOT READY')
+  expect(await denied(6)).toContain('no review yet')
+  expect(await wake('Only feat/x, please.')).toContain(`feat/x (100 code lines against origin/dev): ${DONE}`)
+})
+
+test('a reviewer that is woken for a long-lived branch by its name alone is recorded for what is new there', async ($, on) => {
+  const { wake, denied } = await woken($, on, longOne({ branch: 'feat/z', head: 'z1', diff: [['src/old.ts', 5001]] }))
+  await report($, await spawn($, 'Simplify', { prompt: '`git diff origin/dev...feat/z`' }), 'Done.')
+  await wake('Now feat/z.')
+  expect(await denied(6)).toContain('no review of all of it yet')
+  await wake('All of it, `origin/dev...feat/z`.')
+  expect(await denied(6)).toBeUndefined()
+})
+
 /** The branch's own diff of one file: the blob it starts from, the line and what it adds there. */
 const patch = (from: string, line: number, added: string, path = 'src/login.ts') =>
   `diff --git a/${path} b/${path}\nindex ${from}..9f 100644\n--- a/${path}\n+++ b/${path}\n@@ -${line},2 +${line},3 @@ f()\n x\n+${added}\n y\n`
@@ -1738,7 +1788,7 @@ test('checks of what is new open no merge of a long branch; one pass and one rev
   await report($, whole, 'NOT READY')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
   await commit($, w, 'c3')
-  expect(await mergeAt($, w, 'c3')).toContain(`the last verdict is still NOT READY. Next: the same reviewer (SendMessage to ${whole}, or if it cannot be reached a new agent with "review" first in its description or name, \`origin/dev...feat/x\` and the folder of its checkout in its prompt) looks at \`git diff c2..feat/x\``)
+  expect(await mergeAt($, w, 'c3')).toContain(`the last verdict is still NOT READY. Next: the same reviewer (SendMessage to ${whole} with \`origin/dev...feat/x\` and the folder of its checkout in the message, or if it cannot be reached a new agent with "review" first in its description or name, \`origin/dev...feat/x\` and the folder of its checkout in its prompt) looks at \`git diff c2..feat/x\``)
   await spawn($, 'Review', { prompt: 'Look at the fix.', resume: { agentId: whole } })
   expect(await report($, whole, 'READY')).toContain(`${ALL}${DONE}`)
   expect(await mergeAt($, w, 'c3')).toBeUndefined()
