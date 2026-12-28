@@ -173,9 +173,9 @@ export const stepKey = (f: Facts, checks: readonly Check[]): string => {
 }
 
 // Names come from the repository: quoted, on one line and short, so that none reads as an instruction
-const listed = (paths: readonly string[]) =>
-  `files ${paths.slice(0, 3).map(p => JSON.stringify(p.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?').slice(0, 120))).join(', ')}` +
-  (paths.length > 3 ? ` and ${paths.length - 3} more` : '')
+export const quotedNames = (names: readonly string[], most: number, length: number) =>
+  names.slice(0, most).map(n => JSON.stringify(n.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?').slice(0, length))).join(', ') + (names.length > most ? ` and ${names.length - most} more` : '')
+const listed = (paths: readonly string[]) => `files ${quotedNames(paths, 3, 120)}`
 
 const size = (f: Facts) =>
   `${f.lines ? `${f.lines} code line${f.lines === 1 ? '' : 's'}` : 'text only'} ${f.from ? `since ${f.from.slice(0, 9)}, where the count of this branch begins${f.stored?.length ? `, without ${f.stored.map(c => c.slice(0, 9)).join(', ')}: over ${LONG} lines in one commit` : ''}` : `against ${f.base}`}`

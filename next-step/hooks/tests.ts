@@ -1,4 +1,5 @@
 // The project's own tests at the end of a turn: which command runs where, what its result says, and the words for it
+import { quotedNames } from './step'
 
 /** Until the tests of one stop are given up, all folders together */
 export const LIMIT_MS = 180_000
@@ -75,14 +76,9 @@ export const lastLine = (r: Pick<Red, 'stdout' | 'stderr'>): string => lastLines
 /** Tells two red results apart by what failed, not by an output that has times in it. */
 export const failureKey = (reds: readonly Red[]): string => JSON.stringify(reds.map(r => [r.top, r.command, r.exitCode, failedIn(outputOf(r)).sort()]))
 
-// Names come from the repository: quoted, on one line and short, so that none reads as an instruction
-const listed = (names: readonly string[]) =>
-  names.slice(0, 5).map(n => JSON.stringify(n.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?').slice(0, 160))).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '')
-
-/** One line on each red result. */
 export const redLine = (r: Red): string => {
   const failed = failedIn(outputOf(r))
-  return `\`${r.command}\` in ${r.top} (exit code ${r.exitCode})${failed.length ? `, failed: ${listed(failed)}` : ''}`
+  return `\`${r.command}\` in ${r.top} (exit code ${r.exitCode})${failed.length ? `, failed: ${quotedNames(failed, 5, 160)}` : ''}`
 }
 
 /** What Claude reads when the stop is held: all of it, or a few words when this chat was told of the same failure last. */
