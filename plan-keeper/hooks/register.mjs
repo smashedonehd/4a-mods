@@ -938,16 +938,17 @@ async function observe($, e, result, came) {
   // list means that the old one's last step, its only one open, was done: the
   // model went on to new work. Unless the new list carries it on unfinished, or
   // the last turn was cut off: then the step goes, unfinished, with the old list.
-  // Only agents started while that step ran count as at it.
+  // Only agents started while that step ran count as at it, and none is asked for
+  // when the new list itself calls it completed.
   // The steps are taken before the wait and the state is read after it: another
   // call of the same message may change both meanwhile. wrapped goes first: a turn
   // cut off during the wait would leave it to the next one.
   if (t === WRAP_TOOL) wrapped = true
   let due = t === WRAP_TOOL && !e.blocked && !e.ask ? tasks.filter((x) => x.status === 'in_progress') : []
   const last = t === PLAN_TOOL && Array.isArray(e.items) && lastEnd === 'answer' && lastRunning()
-  const carries = (n) => norm((n && n.content) || '') === norm(last.text) && (n && n.status) !== 'completed'
-  if (last && tasks.every((k) => k === last || k.status === 'completed') && !e.items.some(carries)) due = [last]
-  const held = due.length > 0 && (await busy($, last?.since, came))
+  const again = last ? toTasks(e.items, '').filter((n) => norm(n.text) === norm(last.text)) : []
+  if (last && tasks.every((k) => k === last || k.status === 'completed') && again.every((n) => n.status === 'completed')) due = [last]
+  const held = due.length > 0 && !again.length && (await busy($, last?.since, came))
   const prev = tasks // the list a whole new one replaces: it gets a new array below
   const shown = () => JSON.stringify(tasks, (k, v) => (k === 'since' ? undefined : v))
   const before = shown()

@@ -3333,6 +3333,16 @@ test('since when the last step runs outlives a reload and a /clear; where that i
   assert.equal(await replacedAt20(T + 5 * MIN, { 10: noClock }), OPEN, 'no word on the time')
 })
 
+test('a new list that calls the old last step completed ticks it without asking for the agents, also for a new task', async () => {
+  for (const scope of ['continuation', 'new_task']) {
+    const { s, disk } = await atVerify('running')
+    const old = genPath(disk)
+    s.agents.fail = true
+    await s.call(UP, { items: [{ content: 'Verify the fix', status: 'completed' }, ...items('Delta', 'Epsilon')], scope })
+    assert.match(disk.text(old), /^- \[x\] Verify the fix$/m, scope)
+  }
+})
+
 // ---- 0.6: the notes on the request
 
 const FOUR = () => items('Alpha', 'Beta', 'Gamma', 'Verify the fix')
