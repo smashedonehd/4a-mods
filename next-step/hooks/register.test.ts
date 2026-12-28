@@ -2644,6 +2644,7 @@ for (const [why, ran, words] of [
   ['takes too long', 'late', 'was stopped, as the tests of one turn get 3 minutes'],
   ['cannot be started', new Error('spawn failed'), 'could not be started'],
   ['needs a command that is missing', { exitCode: 127, stdout: '', stderr: 'sh: 1: vitest: not found\n' }, 'did not get to the tests (exit code 127): sh: 1: vitest: not found'],
+  ['needs one that cmd does not find', { exitCode: 49, stdout: '\n> vitest run\n\n', stderr: "'vitest' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n" }, "did not get to the tests (exit code 49): 'vitest' is not recognized as an internal or external command. That counts"],
   ['crashes', { exitCode: 134, stdout: '', stderr: '----- Native stack trace -----\n' }, 'did not get to the tests (exit code 134)'],
 ] as const) {
   test(`tests: a run that ${why} holds nothing up, is told once, and waits for the next change`, async ($, on) => {

@@ -66,11 +66,11 @@ export const failedIn = (output: string): string[] => [
   ...new Set([...plain(output).matchAll(FAILED)].map(([, name, other]) => (name ?? other ?? '').trimEnd().replace(TIME, '')).filter(name => name !== 'failing tests:')),
 ]
 
-// 126 and 127 are sh's, 9009 is cmd's. What a runner itself starts may be missing too, and npm says 1 for that on Windows
+// 126 and 127 are sh's, 49 is what the host makes of cmd's 9009: on Windows it passes on the low byte only. What a runner itself starts may be missing too, and npm says 1 for that on Windows
 const MISSING = /is not recognized as an internal or external command/
-/** Whether the tests did not run at all: a command is missing, or the runner crashed (a signal, on Windows a code above it). */
+/** Whether the tests did not run at all: a command is missing, or the runner crashed (a signal; on Windows a crash arrives as any small code, and so as red). */
 export const isBroken = (exitCode: number, output: string): boolean =>
-  !failedIn(output).length && ([126, 127, 9009].includes(exitCode) || exitCode < 0 || (exitCode > 128 && exitCode !== 255) || MISSING.test(output))
+  !failedIn(output).length && ([49, 126, 127].includes(exitCode) || (exitCode > 128 && exitCode !== 255) || MISSING.test(output))
 
 export type Red = { command: string; top: string; exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }
 
@@ -82,8 +82,11 @@ const lastLines = (output: string, n: number) =>
     .map(l => l.trimEnd().slice(0, 300).replace(/```/g, "'''"))
 export const outputOf = (r: Pick<Red, 'stdout' | 'stderr'>) => `${r.stdout}\n${r.stderr}`
 
-/** The last line of an output that says anything, for the person. */
-export const lastLine = (r: Pick<Red, 'stdout' | 'stderr'>): string => lastLines(outputOf(r), 1)[0]?.trim() ?? ''
+/** Why there is no result, for the person: the line that names a missing command, else the end of the output. That is two lines, as `cmd` breaks its sentence in two in any language. */
+export const reasonOf = (r: Pick<Red, 'stdout' | 'stderr'>): string => {
+  const lines = lastLines(outputOf(r), Infinity)
+  return (lines.find(l => MISSING.test(l)) ?? lines.slice(-2).join(' ')).replace(/[.,]$/, '').trim()
+}
 
 const endOf = (r: Red, n: number) => [...lastLines(r.stdout, n), ...lastLines(r.stderr, n)].join('\n')
 

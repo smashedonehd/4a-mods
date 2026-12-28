@@ -6,7 +6,7 @@ import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verd
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
 import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
-import { commandFor, failureKey, HOLDS, isBroken, isByFolder, lastLine, LIMIT_MS, outputOf, projectOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
+import { commandFor, failureKey, HOLDS, isBroken, isByFolder, LIMIT_MS, outputOf, projectOf, reasonOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -660,7 +660,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
       else if (r.exitCode === 0) {
         greens++
         for (const f of files) done.get(top)?.add(f)
-      } else if (isBroken(r.exitCode, outputOf(r))) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${lastLine(r)}`)
+      } else if (isBroken(r.exitCode, outputOf(r))) await sayOnce($, `${what} did not get to the tests`, ` (exit code ${r.exitCode}): ${reasonOf(r)}`)
       else reds.push({ ...r, command, top })
     }
   } finally {

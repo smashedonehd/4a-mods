@@ -1,7 +1,7 @@
 // Run: claude plugin test next-step
 import { expect, test } from 'claude-code/testing'
 
-import { commandFor, failedIn, failureKey, isBroken, lastLine, projectOf, redText, shellFor, testsArgs, type Red } from './tests'
+import { commandFor, failedIn, failureKey, isBroken, projectOf, reasonOf, redText, shellFor, testsArgs, type Red } from './tests'
 
 // What each runner really wrote, shortened
 const NODE = '✖ adds two numbers (1.0809ms)\n✔ fine (0.1151ms)\n✖ keeps the sign (0.132ms)\nℹ tests 3\nℹ duration_ms 89.5444\n\n✖ failing tests:\n\ntest at a.test.js:1:66\n✖ adds two numbers (1.0809ms)\n  AssertionError [ERR_ASSERTION]: 2 == 3\n'
@@ -62,11 +62,15 @@ test('many blank lines in an output take no time', () => {
 })
 
 test('a missing command and a crash are no red tests; a failure without a name is one', () => {
-  for (const code of [126, 127, 9009, 134, 137, -1, 3221225477]) expect(isBroken(code, 'x'), String(code)).toBe(true)
-  for (const code of [1, 2, 5, 128, 255]) expect(isBroken(code, 'SyntaxError: Unexpected token'), String(code)).toBe(false)
+  // 49 is what the host passes on of cmd's 9009; 134 and 137 are what sh says of a signal
+  for (const code of [49, 126, 127, 134, 137]) expect(isBroken(code, 'x'), String(code)).toBe(true)
+  // 5 and 9 are all that the host passes on of the crashes 3221225477 and -1073740791
+  for (const code of [1, 2, 5, 9, 128, 255]) expect(isBroken(code, 'SyntaxError: Unexpected token'), String(code)).toBe(false)
   expect(isBroken(1, NO_RUNNER), 'npm says 1 on Windows').toBe(true)
   for (const code of [1, 127, 134]) expect(isBroken(code, MOD + NO_RUNNER), 'a runner may count its failures').toBe(false)
-  expect(lastLine({ stdout: 'a\n', stderr: 'b\n\n' })).toBe('b')
+  expect(reasonOf({ stdout: 'a\n', stderr: `${NO_RUNNER}later\n` })).toBe("'vitest' is not recognized as an internal or external command")
+  // As cmd breaks its sentence, in the words of another language
+  expect(reasonOf({ stdout: 'a\n', stderr: 'Der Befehl "vitest" ist entweder falsch geschrieben oder\r\nkonnte nicht gefunden werden.\r\n\r\n' })).toBe('Der Befehl "vitest" ist entweder falsch geschrieben oder konnte nicht gefunden werden')
 })
 
 const red = (over: Partial<Red> = {}): Red => ({ command: 'npm test', top: '/w/x', exitCode: 1, stdout: MOD, stderr: '', ...over })
