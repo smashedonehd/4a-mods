@@ -2523,6 +2523,19 @@ await check('a failed send of a fallback keeps it, though a newer handoff was sa
   assert.equal(z.asked.length, 1, 'picked once: not asked again')
 })
 
+await check('a failed send of a handoff written in this very process: the next continue sends it, no question, though another chat saved a newer one', async () => {
+  const s = await boot('/w/failown', 'hh000001-0', { idAfterClear: 'hh000002-0', submitFail: true, fork: async () => ({ isAnswered: true, text: goodFor('chat HH') }) })
+  await s.run('handoff')
+  assert.equal(s.commands.filter((c) => c.command === 'clear').length, 1)
+  assert.equal(s.sent.length, 0, 'the send failed')
+  T += 60e3
+  await saveAs('/w/failown', 'hi000001-0', 'chat HI')
+  s.opts.submitFail = false
+  await s.run('handoff', 'continue')
+  assert.deepEqual(s.asked, [])
+  assert.deepEqual(whoSent(s), ['chat HH'])
+})
+
 await check('after a successful send nothing is held: the next continue takes the newest, not the entry sent from', async () => {
   let who = 'chat QB1'
   const b = await boot('/w/after', 'qb000001-0', { fork: async () => ({ isAnswered: true, text: goodFor(who) }) })
@@ -2657,11 +2670,13 @@ await check('continue pressed again while the question is open, or twice at once
   assert.deepEqual(whoSent(s), ['chat ASKC1'])
 })
 
-await check('a chat that went on while the question was open is not cleared: a turn runs or ran, a handoff is written or in, /clear was typed, a reload', async () => {
+await check('a chat that went on while the question was open is not cleared: a turn runs or ran, a prompt whose turn is still to start, a handoff is written or in, /clear was typed, a reload', async () => {
   let write
   const wentOn = {
     turn: (s) => s.fire('turn.start', { turnId: 't1' }),
     ran: ranTurn,
+    typed: (s) => s.fire('prompt.submit', { text: 'never mind', origin: { kind: 'composer' } }),
+    report: (s) => peer(s, 'done'),
     writing: (s) => s.run('handoff', 'keep'),
     written: async (s) => (await s.run('handoff', 'keep'), write(), await settle()),
     clear: (s) => s.clearChat('askdother-0'),
@@ -2679,16 +2694,28 @@ await check('a chat that went on while the question was open is not cleared: a t
   }
 })
 
-await check('a reload while the question is open: the new module asks and clears once, the old one\'s answer clears nothing', async () => {
-  const old = await waitingIn('aske', 2)
-  await old.run('handoff', 'continue')
-  const s = await boot(old.cwd, 'askenew-0', {})
+await check('a reload while the question is open, the clock set back too: the new module asks and clears once, the old one\'s answer clears nothing', async () => {
+  for (const [id, back] of [['aske', 0], ['askeback', HOUR]]) {
+    const old = await waitingIn(id, 2)
+    await old.run('handoff', 'continue')
+    T -= back
+    const s = await boot(old.cwd, id + 'new-0', {})
+    await s.run('handoff', 'continue')
+    assert.deepEqual(whoSent(s), [`chat ${id.toUpperCase()}2`])
+    await old.answer(old.asked[0].options[1])
+    T += back
+    assert.equal(old.clears(), 0, id)
+    assert.deepEqual(old.sent, [], id)
+    assert.deepEqual(old.unused(), [1], id)
+  }
+})
+
+await check('the stamp of an older module does not refuse the pick', async () => {
+  const s = await waitingIn('askp', 1)
   await s.run('handoff', 'continue')
-  assert.deepEqual(whoSent(s), ['chat ASKE2'])
-  await old.answer(old.asked[0].options[1])
-  assert.equal(old.clears(), 0)
-  assert.deepEqual(old.sent, [])
-  assert.deepEqual(old.unused(), [1])
+  await s.state.set({ key: 'loaded' }, 1)
+  await s.answer(s.asked[0].options[0])
+  assert.deepEqual(whoSent(s), ['chat ASKP1'])
 })
 
 await check('the picked handoff used by another chat meanwhile: nothing is cleared, and no other one goes in its place', async () => {
@@ -2708,6 +2735,7 @@ await check('the picked handoff used by another chat meanwhile: nothing is clear
   await s.run('handoff', 'continue')
   assert.deepEqual(s.asked, [])
   assert.equal(s.clears(), 0)
+  assert.ok(s.log.some((l) => l.startsWith('toast:The last handoff was already used')), s.log.join(' | '))
 })
 
 await check('the question takes four options: the 3 newest of 5, incomplete and expired ones left out, equal titles told apart, a long, a missing and a private one', async () => {
@@ -2815,6 +2843,52 @@ await check('a prompt that comes while the question is open goes on: typed, or a
   await s.run('handoff', 'continue')
   assert.equal((await s.fire('prompt.submit', { text: 'never mind', origin: { kind: 'composer' } })).drop, undefined)
   assert.equal((await peer(s, 'done')).drop, undefined)
+})
+
+await check('a slash command while the question is open leaves the pick good', async () => {
+  const s = await waitingIn('asko', 1)
+  await s.run('handoff', 'continue')
+  await s.fire('prompt.submit', { text: '/handoff continue', command: { name: 'handoff', args: 'continue' }, origin: { kind: 'composer' } })
+  await s.answer(s.asked[0].options[0])
+  assert.deepEqual(whoSent(s), ['chat ASKO1'])
+})
+
+await check('a question that is never settled blocks its own chat alone: after /clear continue asks anew, and the old one settling late does not let a third one open', async () => {
+  const give = []
+  const s = await waitingIn('askq', 1, { ask: () => new Promise((r) => give.push(r)) })
+  await s.run('handoff', 'continue')
+  await s.clearChat('askqnext-0')
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 2)
+  give[0](s.asked[0].options[0])
+  await settle()
+  await s.run('handoff', 'continue')
+  assert.equal(s.asked.length, 2, 'the new one is still open')
+  assert.equal(s.clears(), 0)
+  give[1](s.asked[1].options[0])
+  await settle()
+  assert.equal(s.clears(), 1)
+  assert.deepEqual(whoSent(s), ['chat ASKQ1'])
+})
+
+await check('the band pressed during a turn opens no question and says that Claude is still working', async () => {
+  const s = await waitingIn('askr', 1)
+  await s.step()
+  await s.render()
+  const { onPress } = s.buttons.get('continue')
+  await s.fire('turn.start', { turnId: 't1' })
+  onPress()
+  await settle()
+  assert.deepEqual(s.asked, [])
+  assert.ok(s.log.some((l) => l.startsWith('toast:Claude is still working')), s.log.join(' | '))
+})
+
+await check('a handoff dated in the future, the clock set back since, is 0 minutes old', async () => {
+  const s = await waitingIn('askt', 1)
+  T -= 3 * HOUR
+  await s.run('handoff', 'continue')
+  T += 3 * HOUR
+  assert.equal(s.asked[0].options[0], 'chat ASKT1 (0m ago)')
 })
 
 await check('the footer and the compact band say that the waiting handoff is another chat\'s', async () => {

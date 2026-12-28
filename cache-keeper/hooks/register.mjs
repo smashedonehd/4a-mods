@@ -38,6 +38,7 @@ const S = {
   coldRestarts: [],
   working: false,
   turnId: '', // the main loop's running (or last) turn
+  prompts: 0, // prompts gone on to the chat, not commands: the last one's turn may not have started yet
   waitingSince: 0,
   waitingFor: '',
   tool: '',
@@ -92,7 +93,7 @@ const H = {
   plan: null, // the plan path the entry recorded ('' none), null when it recorded no such field
   at: 0, // when it was made
   fromDisk: false, // loaded from latest-*.json, not made in this chat
-  asking: false, // the question which other chat's handoff to continue with is open
+  asking: null, // id of the chat where the question which other chat's handoff to continue with is open
   continuing: false,
   // the handoff is in and this chat clears and continues next; 'stale': a turn
   // ran since, so that handoff is out of date
@@ -273,7 +274,7 @@ const LOADED_REF = { plugin: 'cache-keeper', key: 'loaded' }
 async function isReplaced($) {
   try {
     const { value } = await $.state.get(LOADED_REF)
-    return value !== undefined && value !== me
+    return value > me // an older one's stamp stops nobody
   } catch {
     return false // no state
   }
@@ -1188,13 +1189,13 @@ const PICKS_MAX = 3 // the dialog takes four options, one of them keeps the chat
 // Asks which other chat's handoff to clear this chat for, and makes the picked one the held one, for
 // handoffReady to read again. False when nothing is to be cleared.
 async function pickForeign($) {
-  const { id, turnId } = S
+  const { id, turnId, prompts } = S
   const waiting = unusedOf((await latestEntries($)).others).filter((e) => isComplete(e) && isFresh(e))
   if (!waiting.length) return true // used up meanwhile: handoffReady says so
   const picks = new Map()
   for (const e of waiting.slice(0, PICKS_MAX)) {
     const title = clip(mask((/^# Session Handoff[: \t]*(.*)$/m.exec(e.saved.text) || [])[1] || ''), 60) || 'no title'
-    const label = `${title} (${minutes(now - e.saved.at)} ago)`
+    const label = `${title} (${minutes(Math.max(0, now - e.saved.at))} ago)`
     // The dialog takes no two equal labels
     let unique = label
     for (let i = 2; picks.has(unique); i++) unique = `${label} #${i}`
@@ -1213,7 +1214,7 @@ async function pickForeign($) {
     return false
   }
   const isOut = await isReplaced($)
-  if (isOut || S.id !== id || S.working || S.turnId !== turnId || handoffInFlight() || (H.text && !H.fromDisk)) {
+  if (isOut || S.id !== id || S.working || S.turnId !== turnId || S.prompts !== prompts || handoffInFlight() || (H.text && !H.fromDisk)) {
     $.ui.toast(`Nothing was cleared: this chat went on, or Cache Keeper reloaded, while the question was open. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 10000 })
     return false
   }
@@ -1227,12 +1228,13 @@ async function continueAsked($) {
   if (H.continuing) return
   now = await $.clock.now()
   if (!(await loadLatestHandoff($)) && isForeign() && !S.working) {
-    if (H.asking) return
-    H.asking = true
+    const { id } = S
+    if (H.asking === id) return
+    H.asking = id
     try {
       if (!(await pickForeign($))) return
     } finally {
-      H.asking = false
+      if (H.asking === id) H.asking = null // else a newer chat's
     }
   }
   return clearAndContinue($)
@@ -2555,6 +2557,7 @@ export function register(on, options) {
     // Above the last module's also once the clock was set back, or this one gives way to it for good
     await changeDue($, (was) => void (me = Math.max(me, (Number(was && was.by) || 0) + 1)))
     try {
+      me = Math.max(me, (Number((await $.state.get(LOADED_REF)).value) || 0) + 1)
       await $.state.set(LOADED_REF, me)
     } catch {
       // no state
@@ -2657,6 +2660,7 @@ export function register(on, options) {
       $.ui.toast(why, { timeoutMs: 8000 })
       return { drop: 'Held by cache-keeper until clear and continue is done' }
     }
+    if (!e.command) S.prompts++
     now = await $.clock.now()
     // Typed while a handoff that would count down is written, and the prompt
     // could not be held (a command, attachments, @file): no auto clear follows
