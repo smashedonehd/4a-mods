@@ -68,7 +68,7 @@ async function offerRow($: any) {
 let ask = ''
 // Set in this copy of the mod. Until then the question in the state is the right one: after a reload the copy before still ends its dialogs
 let isOwnAsk = false
-// What the other mods and the store hold, read again every 5 s and after each command started here
+// What the other mods and the store hold, read again every 5 s: no command started here changes it
 let readAt = 0
 let firstRead: Promise<unknown> | undefined
 let offer: string | undefined
@@ -82,6 +82,8 @@ let hasRows = false
 // The low form; the other faces are always drawn whole, and Back leads to the low one again
 let isCompact = false
 const isLow = () => isCompact && face === 'main'
+// The end of keep warm that was told last, and how many hours it was set for, 0 when that is not known
+let warmUntil = 0
 let hours = 0
 let isWorking = false
 // The chosen display, for all chats, undefined until the store was read, and how many times one was chosen in this chat
@@ -117,8 +119,8 @@ let rows = 0
 
 // The rest of a double click: it would undo the first, or press what that brought under the pointer. It is told by its place. A picture of another
 // height, or with other rows under it, has moved nobody knows how far, so left and right alone count; in one of another width nothing does
-const isRest = (now: Press, was: any = pressed) => Math.abs(now.at - was.at) < DOUBLE && (now.width !== was.width ||
-  now.x < was.x + was.w && was.x < now.x + now.w && (now.high !== was.high || now.hasRows !== was.hasRows || now.y < was.y + was.h && was.y < now.y + now.h))
+const isRest = (it: Press, was: any = pressed) => Math.abs(it.at - was.at) < DOUBLE && (it.width !== was.width ||
+  it.x < was.x + was.w && was.x < it.x + it.w && (it.high !== was.high || it.hasRows !== was.hasRows || it.y < was.y + was.h && was.y < it.y + it.h))
 
 async function ring($: any) {
   await $.state.set(BELL_REF, Math.random()).catch(() => $.ui.invalidate('ui.render'))
@@ -235,12 +237,10 @@ async function run($: any, what: string, value: string) {
   $.clock.after(0, () => void (async () => {
     try {
       if (command) await $.command.run({ command, args })
-      if (what === 'warm') hours = Number(value) || 0
     } catch (err) {
       $.ui.toast(`${label}: ${wordsOf(err)}`, { timeoutMs: 8000 })
     } finally {
       waiting.delete(line)
-      await readOthers($)
       await ring($)
     }
   })())
@@ -266,7 +266,8 @@ async function act($: any, key: string, isPicture: boolean) {
   } else if (what === 'wheel') face = face === 'main' ? 'more' : 'main'
   else if (what === 'rows') hasRows = !hasRows
   else if (what === 'close' || what === 'open') isClosed = what === 'close'
-  else face = FACES[what] === face ? 'main' : FACES[what] ?? face
+  // What opened a face closes it again, but not auto: with the offer off it leads to the choice, wherever it is pressed
+  else face = FACES[what] === face && what !== 'auto' ? 'main' : FACES[what] ?? face
   if (what === 'ask') question = ask
   isClicked = isPicture
   await ring($)
@@ -433,6 +434,12 @@ export function registerDisplay(on: On) {
     }
     const w = Math.max(440, Math.min(1100, width))
     const until = shared && (shared.warmUntil > now ? new Date(shared.warmUntil).toTimeString().slice(0, 5) : '')
+    // Whoever sets keep warm, a press or a command in the chat, sets it for whole hours: a new end tells them while they have just begun
+    if (shared?.warmUntil && shared.warmUntil !== warmUntil) {
+      warmUntil = shared.warmUntil
+      const left = (warmUntil - now) / 3_600_000
+      hours = Math.abs(left - Math.round(left)) < 1 / 60 ? Math.round(left) : 0
+    }
     const set: Settings = { options, offer: offer ?? '', auto: shared?.auto, until, hours, cli, rows: hasRows, question }
     // The drawing stays the same string until something in it changes, so the app keeps the picture; a new one goes on turning where that one was
     // A click may change the face while this waits, and a choice the skin: one drawing holds to one of each

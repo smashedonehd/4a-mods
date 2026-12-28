@@ -37,11 +37,11 @@ export const curve = (fn, from, to, step, lean = () => 0) => {
   })
 }
 
-// The steps of the plan as marks in `wide` px: where one would have less than `least` px with its gap, a mark stands for several steps and is full
-// only when all of them are done
 // An opacity that goes from 1 down to `least` and back over a movement, `k` 0 to 1
 export const breath = (least, k) => `opacity:${((1 + least) / 2 + (1 - least) / 2 * Math.cos(2 * Math.PI * k)).toFixed(3)}`
 
+// The steps of the plan as marks in `wide` px: where one would have less than `least` px with its gap, a mark stands for several steps and is full
+// only when all of them are done
 export const marksOf = ({ n, done, now }, wide, least) => {
   const all = Math.min(n, Math.floor(wide / least)), full = Math.floor((done / n) * all)
   return all === n ? { n, done, now } : { n: all, done: full, now: now < 0 ? -1 : full }

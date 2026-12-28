@@ -258,16 +258,46 @@ test('with the offer off a press of auto starts nothing that would change nothin
   await click(ui, 'auto:on')
   await w.clock.settle()
   expect([await faceOf(ui), w.ran, w.toasts]).toEqual(['handoff', [], []])
+  // Pressed there it leaves the choice open
+  await pause()
+  await click(ui, 'auto:on')
+  expect([await faceOf(ui), w.ran]).toEqual(['handoff', []])
   await click(ui, 'offer:250k')
+  await pause()
   await click(ui, 'auto:on')
   await w.clock.settle()
   expect(w.ran).toEqual(['/cache handoff auto on'])
   // Told as on, it can be turned off whatever the setting says
   w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: 0, auto: true }
+  await pause()
   await click(ui, 'offer:off')
   await click(ui, 'auto:off')
   await w.clock.settle()
   expect(w.ran.at(-1)).toBe('/cache handoff auto off')
+  await ui.unmount()
+})
+
+test('the lit hours are those keep warm was set for last, by a press or by a command in the chat, and none where nobody can tell', async ($, on) => {
+  const w = world(on)
+  const ui = await band($)
+  await lay(ui)
+  await click(ui, 'cache')
+  let now = T0
+  const lit = async (hours: number, late = 0) => {
+    w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: hours && now + hours * 60 * MIN }
+    await w.clock.advance(late)
+    now += late
+    await ui.redraw()
+    return [...(await sourceOf(ui)).matchAll(/fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>(\d+ h)</g)].map(m => m[1]).join()
+  }
+  expect([await lit(2), await lit(8), await lit(4, 20_000), await lit(0), await lit(3), await lit(1)]).toEqual(['2 h', '8 h', '4 h', '', '', '1 h'])
+  // They stay lit while that time runs down. Set while nothing was drawn, or before a reload, they are not known
+  const until = w.held['cache-keeper.shared']
+  await w.clock.advance(20 * MIN)
+  now += 20 * MIN
+  await ui.redraw()
+  expect([w.held['cache-keeper.shared'] === until, /fill-opacity="\.32"\/><rect [^>]*\/><text [^>]*>1 h</.test(await sourceOf(ui))]).toEqual([true, true])
+  expect(await lit(2.1)).toBe('')
   await ui.unmount()
 })
 
@@ -427,7 +457,8 @@ type Thing = { name: string; x: number; y: number; w: number; h: number }
 let offer = '250k'
 const nodesOf = (at: any): any[] => (Array.isArray(at) ? at.flatMap(nodesOf) : at && typeof at === 'object' ? [at, ...nodesOf(at.children)] : [])
 const quick = async (skin: string, isWorking: boolean, { plan = PLAN, columns = 94 } = {}) => {
-  const hook = hooksOf(), did: string[] = [], panes = new Set<string>()
+  const hook = hooksOf(), did: string[] = [], calls: string[] = [], panes = new Set<string>()
+  const noted = (host: object, path = ''): object => Object.fromEntries(Object.entries(host).map(([name, it]) => [name, typeof it === 'function' ? (...a: any[]) => { calls.push([path + name, a[0]?.key].filter(Boolean).join(' ')); return it(...a) } : noted(it, `${name}.`)]))
   const held: Record<string, any> = {}
   let tree: any, at = Date.now() + 60_000
   const take = (word: string) => {
@@ -436,7 +467,7 @@ const quick = async (skin: string, isWorking: boolean, { plan = PLAN, columns = 
     if (what === 'auto') held.shared = { ...held.shared, auto: value === 'on' }
     if (what === 'plan' && !panes.delete('plan')) panes.add('plan')
   }
-  const $ = {
+  const $ = noted({
     clock: { now: async () => T0, after: (_ms: number, run: () => void) => run() }, session: { usage: async () => usage({ promptCache: { isWarm: true, expiresAt: T0 + 47 * MIN, ttl: '1h' } }) },
     config: { list: async () => [{ key: 'cache-keeper@4a-mods.handoffOfferAt', value: offer, options: OPTIONS }], set: async ({ value }: { value: string }) => void did.push(`offer ${offer = value}`) },
     state: {
@@ -450,10 +481,10 @@ const quick = async (skin: string, isWorking: boolean, { plan = PLAN, columns = 
     },
     store: { get: async (key: string) => (key === 'skin' ? skin : undefined), set: async () => {} },
     ui: { invalidate() {}, resolve: () => ({ Box: 'Box', Button: 'Button', Client: 'Client', Svg: 'Svg' }), toast() {}, open: async ({ id }: { id: string }) => void did.push(`open ${panes.add(id) && id}`) },
-  }
+  })
   const settle = async () => { for (let i = 0; i < 40; i++) await null }
   const d = {
-    did,
+    did, calls,
     draw: async () => {
       tree = await hook('ui.render', 'AbovePromptList')($, { surface: 'desktop', props: { ...BAND, isWorking, bodyColumns: panes.size ? 70 : columns, rows: [CACHE, plan, AGENTS, PONY] } }, async () => null)
       return JSON.stringify(tree)
@@ -536,6 +567,14 @@ test('half a second later a click on the same thing counts, and on another thing
   await d.reach('')
   for (const key of ['cli', 'handoff']) await d.click(d.named(key), 0, 1e13)
   expect(d.did).toEqual(['cliMode true', 'press handoff:'])
+})
+
+test('a press its mod takes is written and read back, and the drawing is asked for right after', async () => {
+  const d = await quick('ferris', true)
+  await d.reach('')
+  d.calls.length = 0
+  await d.click(d.named('plan'))
+  expect(d.calls).toEqual(['state.set press', 'state.get press', 'clock.after', 'state.set bell'])
 })
 
 test('a double click on "Show the display" presses nothing in the picture that comes under the pointer', async () => {
@@ -690,14 +729,13 @@ for (const [when, isWorking] of [['in a running turn', true], ['in a chat at res
     const ui = await band($, { isWorking })
     await lay(ui)
     await pressAll(w, ui, ['plan', 'auto:on', 'handoff', 'keep:4', 'cache'])
-    // Only the end of a press draws this
-    w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + 2 * 60 * MIN, auto: true }
     const looks: string[] = []
-    for (const key of ['warm:2', 'warm:8']) {
-      await pressAll(w, ui, [key])
+    for (const hours of [2, 8]) {
+      // Only the end of a press draws this
+      w.held['cache-keeper.shared'] = { waiting: 0, warmUntil: T0 + hours * 60 * MIN, auto: true }
+      await pressAll(w, ui, [`warm:${hours}`])
       looks.push(await sourceOf(ui))
     }
-    // The chosen hours are lit
     expect([looks[0]!.includes('Warm until'), looks[0] === looks[1]]).toEqual([true, false])
     expect([w.ran, w.toasts, pressesOf(w).at(-1)]).toEqual([[], [], ''])
     await click(ui, 'cliAgents')
@@ -1032,6 +1070,15 @@ test('a reload keeps the question, and one that is over does not come back', asy
   // The next load finds nothing
   await start($)
   expect(await says()).toBe(false)
+  await ui.unmount()
+})
+
+test('a message sent after a reload, before the first drawing, ends the question from before it', async ($, on) => {
+  world(on, { held: { 'savvy-progress.question': 'Which colour?' } })
+  await start($)
+  await $.turn.start({ text: 'blue', turnId: 't1' } as never)
+  const ui = await band($, { isWorking: true })
+  expect((await sourceOf(ui)).includes('Which colour?')).toBe(false)
   await ui.unmount()
 })
 
