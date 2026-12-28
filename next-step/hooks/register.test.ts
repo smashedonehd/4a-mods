@@ -2630,6 +2630,17 @@ test('tests: what waited at a /clear goes to the next conversation only, never i
   }
 })
 
+test('tests: what a subagent edits after /clear, before the next conversation starts, is tested too', async ($, on) => {
+  const w = world(on, { '/w/x': solo(), '/w/t': solo({ branch: 'fix', git: '/w/x/.git' }) }, SET)
+  await start($)
+  await edit($)
+  await again($, w, 's2')
+  await edit($, '/w/t/a.ts', 'a1')
+  await $.classic.SessionStart({ source: 'clear' } as never)
+  await stop($)
+  expect(w.suites).toEqual([RAN, '/w/t: npm test'])
+})
+
 test('tests: what waits is still tested when the chat is closed and resumed, whatever was noted last', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, SET)
   const resume = () => (w.close(), $.classic.SessionStart({ source: 'resume' } as never))
@@ -2693,6 +2704,19 @@ test('tests: a folder that gets no run is neither red nor green: beside it green
   await edit($, '/w/t/R & D/a.ts')
   expect(await stop($), 'only that folder is new').toBeUndefined()
   expect(await turn(red())).toMatch(/still red, with the same failure[^]*not held for this again/)
+})
+
+test('tests: a new prompt gives red tests their say again, but what failed last was read', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  w.suite = () => red()
+  for (const words of ['are red', 'still red, with the same failure']) {
+    await ask($, 'Go on.')
+    await edit($)
+    const text = await stop($)
+    expect(text).toContain(words)
+    expect(text).not.toContain('not held for this again')
+  }
 })
 
 test('tests: the same failure as last time is told in a few words, whatever the times in its output', async ($, on) => {
