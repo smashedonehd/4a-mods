@@ -11,11 +11,11 @@ claude plugin install next-step@4a-mods
 Against the merge base with `origin/dev`, or with the remote's default branch when there is no `dev`. Where the branch has no history in common with those: with its own upstream, else with that of the main checkout, also after that one has moved on to another branch, unless that has an upstream of its own that shares history with it. The first that fits:
 
 1. **Nothing:** no commits ahead, the base branch itself, no remote base, or a head that was merged already.
-2. **Fix:** the last review said NOT READY and nothing was committed since.
+2. **Fix:** the last review said NOT READY and nothing was committed since. Where the project has tests, the order also asks that a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none.
 3. **Simplify:** over 400 lines of code that no simplify pass has seen; before the merge of a branch over 400 lines, over 200 of them. One agent on Sonnet, before the review, which commits its own changes. It compares what is new with the whole project, uses what is there already, edits only this branch's code and reports what older code would need.
 4. **Review:** none yet that is strong enough. Up to 50 lines of code, or text only: Sonnet. More, or a sensitive file (login, payments, database, permissions, Claude's settings and hooks): Opus, security included, the files named. There a review on Haiku or Sonnet does not count, except for its NOT READY: it may object, not approve. On a branch with sensitive files a review without a verdict does not count either. The order also asks for tests that fail when the code is broken, for running it twice, interrupted, with a missing value and with a lot of data, and for trying real data; and Claude is to see the change running first.
 5. **Re-review:** a NOT READY still stands, until a review that is strong enough says READY; or since the last review that counts a sensitive file of the branch changed, or more than 50 lines of its code did.
-6. **Ship:** all done, or you let it through; fix the small findings that are left, then push, PR and merge as your rules say. A fix of over 50 lines, or in a sensitive file, needs one more look by the same reviewer.
+6. **Ship:** all done, or you let it through; fix the small findings that are left, with a test for a fix of logic as above, then push, PR and merge as your rules say. A fix of over 50 lines, tests included, or in a sensitive file, needs one more look by the same reviewer.
 
 READY means that nothing of medium weight or worse is open. Small findings are listed and fixed before the merge without another round, also when the fixes take a branch that Sonnet reviewed over 50 lines.
 
