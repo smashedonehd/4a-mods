@@ -297,7 +297,7 @@ test('after a READY: a small fix needs no new look, more than 50 lines or a sens
   expect(due(facts({ changed: ['a.ts'], changedLines: 51 }), good)).toBe('rereview')
   expect(due(facts({ changed: ['src/login.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good)).toBe('rereview')
   expect(due(facts({ changed: ['a.ts'], changedLines: 1, sensitive: ['src/login.ts'] }), good), 'the sensitive one is as it was').toBe('ship')
-  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines or in a sensitive file: then the same reviewer looks once more). If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then push, PR and merge as')
+  expect(stepText(facts({ changed: ['a.ts'], changedLines: 5 }), good)).toContain('every check is done. Next: fix the small findings that are left (no new review for that, unless the fix is over 50 lines, tests included, or in a sensitive file: then the same reviewer looks once more). If the project has tests, a fix of logic adds one there that fails without the fix, not in a scratch script; changes of look or text need none. Then push, PR and merge as')
 })
 
 test('an order to fix asks for a test, once in a message; no other text does', () => {

@@ -247,7 +247,7 @@ const action = (step: Step, f: Facts, checks: readonly Check[]): string => {
       if (f.skipped === f.head) return merge
       // A long-lived branch may never be merged
       const then = f.from ? `push as the person's or the project's rules say. A merge is judged by all of ${f.branch}, also by what was there before.` : merge
-      return `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines or in a sensitive file: then the same reviewer looks once more).${TESTED} Then ${then}`
+      return `fix the small findings that are left (no new review for that, unless the fix is over ${SMALL} lines, tests included, or in a sensitive file: then the same reviewer looks once more).${TESTED} Then ${then}`
     }
   }
 }
