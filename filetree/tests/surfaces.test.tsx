@@ -54,6 +54,7 @@ type World = {
   real?: Record<string, string>
   grep?: string
   grepHold?: number
+  grepLate?: number
   bytes?: Record<string, string>
   fullName?: boolean
   linkTo?: Record<string, string>
@@ -234,6 +235,7 @@ function world(on: On, w: World, ran: Ran) {
     if (w.grep && (argv[0] === 'grep' || (argv[0] === 'git' && argv.includes('grep')))) {
       const under = argv[0] === 'git' ? (argv[argv.indexOf('-C') + 1] ?? '').slice(w.top.length + 1) : ''
       const full = w.fullName && under && !argv.includes('--no-full-name')
+      if (w.grepLate) await new Promise(r => setTimeout(r, w.grepLate))
       yield { stream: 'stdout', text: full ? w.grep.replace(/^(?=.)/gm, `${under}/`) : w.grep }
       if (w.grepHold) await clock.sleep(w.grepHold)
     }
@@ -5629,7 +5631,7 @@ test('a regex over many short lines still ends at the step budget, with the noti
   await ui.unmount()
 })
 
-test('a line cut off when a content search runs out of time is not matched', async ($, on) => {
+test('a line cut off when a regex search runs out of time is not matched', async ($, on) => {
   const root = '/home/k/proj'
   const clock = world(on, grepWorld(root, 'a.ts\x001\x00foo\nb.md\x002\x00foo', { grepHold: 20_000 }), [])
   await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
@@ -5640,6 +5642,75 @@ test('a line cut off when a content search runs out of time is not matched', asy
   const drawn = await ui.drawn()
   expect(treeRows(drawn).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/a.ts`, `grep:1:${root}/a.ts`])
   expect(JSON.stringify(drawn)).toContain('search stopped after 15 seconds')
+  await ui.unmount()
+})
+
+test('a plain text search that runs out of time keeps the line it was cut off in', async ($, on) => {
+  const root = '/home/k/proj'
+  const clock = world(on, grepWorld(root, 'a.ts\x001\x00foo\nb.md\x002\x00foo', { grepHold: 20_000 }), [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const ui = await contentSearch($, clock, 'foo')
+  await clock.advance(20_000)
+  await clock.settle()
+  const drawn = await ui.drawn()
+  expect(treeRows(drawn).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/a.ts`, `grep:1:${root}/a.ts`, `grep:0:${root}/b.md`, `grep:2:${root}/b.md`])
+  expect(JSON.stringify(drawn)).toContain('search stopped after 15 seconds')
+  await ui.unmount()
+})
+
+// The output comes 150 ms of real time late, so the search gives others a turn before its first line on any machine; the turn lasts `ms` of the test clock.
+function longTurn(on: On, w: World, ms: number) {
+  w.grepLate = 150
+  let count = 0
+  const begun = new Promise<void>(resolve => {
+    on('clock.sleep', { ms: 0 }, (_$, e, next) => {
+      count += 1
+      resolve()
+      return next({ ...e, ms })
+    })
+  })
+  return { begun, count: () => count }
+}
+
+test('typing something else while a regex search matches its lines stops the old search there', { timeoutMs: 60_000 }, async ($, on) => {
+  const root = '/home/k/proj'
+  const long = 'a'.repeat(100_000)
+  const w = grepWorld(root, `a.ts\x001\x00${long}\na.ts\x002\x00${long}\n`)
+  const turn = longTurn(on, w, 100)
+  const clock = world(on, w, [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const ui = await contentSearch($, clock, '(?:a{100}){10}\\s', true)
+  await turn.begun
+  await clock.settle()
+  w.grep = 'b.md\x003\x00foo\n'
+  w.grepLate = 0
+  await ui.input({ key: 'q', text: 'foo', kind: 'change' })
+  // The old search goes on after 100 ms, the new one starts after 150: an old line takes long enough to ask for a second turn.
+  await clock.advance(100)
+  expect(turn.count()).toBe(1)
+  await clock.advance(200)
+  await clock.settle()
+  expect(treeRows(await ui.drawn()).rows.map(r => r.id).filter(Boolean)).toEqual([`grep:0:${root}/b.md`, `grep:3:${root}/b.md`])
+  await ui.unmount()
+})
+
+test('the time limit stops a regex search before the rest of the lines it already has', { timeoutMs: 60_000 }, async ($, on) => {
+  const root = '/home/k/proj'
+  const w = grepWorld(root, 'a.ts\x001\x00foo\nb.md\x002\x00foo\n')
+  const turn = longTurn(on, w, 20_000)
+  const clock = world(on, w, [])
+  await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const ui = await contentSearch($, clock, 'foo$', true)
+  await turn.begun
+  await clock.settle()
+  await clock.advance(20_000)
+  await clock.settle()
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('search stopped after 15 seconds')
+  expect(drawn).not.toContain('grep:')
   await ui.unmount()
 })
 

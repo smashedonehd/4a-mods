@@ -1837,7 +1837,7 @@ async function grepSpawn($: EngineInterface, t: FileTree, q: string, mine: numbe
       }
       if (capped || costly) break
     }
-    if (rest && !capped && !note) take(rest)
+    if (rest && !capped && !(note && fits)) take(rest)
   } catch (error) {
     err = /ENOENT|not found|no such file/i.test(messageOf(error)) ? `${t.top ? 'git' : 'grep'} is not installed` : messageOf(error).split('\n')[0] ?? ''
   } finally {
