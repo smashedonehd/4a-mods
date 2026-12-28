@@ -1,9 +1,8 @@
 // 25: the night sky over the mountains. The plan is the Big Dipper: a star for each step, joined as they are finished; a light runs along the line
 // to the star at work. His turn the milky way burns gold, in a trouble the line is torn, and when all is done the northern lights stand in the sky
-import { blend, ease, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { blend, breath, CHIP, ease, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, figuresOf, glow, grad, H, text } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const SKY = {
   work: { sky: ['#040a1d', '#0b1d44', '#1f4f78'], far: ['#2c5a83', '#1c3d62'], mid: ['#152c4b', '#0a172b'], snow: '#a9cbe8', land: ['#081120', '#04080f'], star: '#eaf3ff', aura: '#8fc0ff',
     ink: '#fff', soft: '#d3e0f2', name: '#b9c9e0', value: '#fff', ...CHIP, dark: '#04080f', edge: '#dbe6f5', bulb: '#f4f9ff', halo: '#8fc0ff' },
@@ -41,7 +40,7 @@ const figureOf = ({ mode, c, n, done, now, url, move, isSmall, low }, ox, oy, k)
   const [from, to] = [places[done - 1], places[done]]
   const isOne = mode === 'work' && now > 0, isAll = mode === 'work' && now < 0
   const flare = mode !== 'work' ? '' : now > 0 ? move('t', 5, 20, q => { const f = ease((q - 0.4) / 0.15) * (1 - ease((q - 0.6) / 0.4)); return `opacity:${(0.35 + 0.65 * f).toFixed(3)};transform:scale(${(0.75 + 0.45 * f).toFixed(3)})` })
-    : move('t', 2.5, 10, q => `opacity:${(0.65 + 0.35 * Math.cos(2 * Math.PI * q)).toFixed(3)}`)
+    : move('t', 2.5, 10, q => breath(0.3, q))
   const star = (v, i) => {
     // On a long plan the seven corners stay the big stars, the steps between them are small ones
     const [halo, ray] = v % 1 === 0 ? (isFlare ? [8, 5.6] : [5.5, 4.4]) : isFlare ? [5, 2.6] : [4, 2]

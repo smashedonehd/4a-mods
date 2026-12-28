@@ -1,8 +1,8 @@
 // 4: the rings. The big one is the plan, a tube of light for each step; while the work goes on a light runs through the empty groove of the
 // step at work. The small ones run full or empty with what they tell
-import { at, blend, ease, flat, line, many, oval, rect, skin, u } from '../base.mjs'
-import { chatsOf, f1, fit, glow, grad, isLongAsk, text, widthOf } from '../kit.mjs'
-import { arc, breath, halo, key, loud, spot, spread, tell } from './cockpit.mjs'
+import { at, blend, breath, ease, flat, inked, line, many, oval, rect, skin, u } from '../base.mjs'
+import { chatsOf, f1, fit, glow, grad, isLongAsk, loud, text, widthOf } from '../kit.mjs'
+import { arc, halo, key, spot, spread, tell } from './cockpit.mjs'
 
 const LOOK = {
   work: { a: '#1b1738', b: '#090813', lamp: '#6d55ff', lampO: 0.42, groove: '#06050d', shine: '#8f86d8', tail: '#7455ff', head: '#79e6ff', ring: '#a7a1e6', track: '#ffffff', trackO: 0.11, hotName: '#ff9ea1', rim: '#d3f6ff', ground: ['#1b1738', '#0f0d20'],
@@ -48,10 +48,9 @@ const scene = p => {
   const { s, w, mode, c, isSmall, n, high, url, move } = p
   const R = isSmall ? 54 : w < 700 ? 68 : 76, band = isSmall ? 10 : 13, cx = (isSmall ? 14 : 20) + R, cy = 88
   const x = cx + R + (isSmall ? 18 : 30), right = w - (isSmall ? 14 : 24), room = right - x
-  const plain = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })
 
   const value = n && fit(s.plan.value, 'segoe600', { width: (R - band) * 2 - 18, max: isSmall ? 30 : w < 700 ? 40 : 45, min: 13, lines: 1 })
-  const count = (ink, soft, draw = plain) => text(cx, cy + value.size * 0.24, s.plan.value, { size: value.size, fill: ink, anchor: 'middle', track: -0.5 }) + draw(cx, cy + value.size * 0.24 + (isSmall ? 18 : 23), 'Tasks', { size: isSmall ? 14 : 16, font: 'segoe600', anchor: 'middle' }, soft)
+  const count = (ink, soft, draw = inked) => text(cx, cy + value.size * 0.24, s.plan.value, { size: value.size, fill: ink, anchor: 'middle', track: -0.5 }) + draw(cx, cy + value.size * 0.24 + (isSmall ? 18 : 23), 'Tasks', { size: isSmall ? 14 : 16, font: 'segoe600', anchor: 'middle' }, soft)
 
   // The small ones. Tasks fill up from the top; cache and handoff run down, so what is left ends at the top
   const my = 119, radius = i => Math.max(26, widthOf(i.value, 'segoe600', 13) / 2 + 7.5)
@@ -65,7 +64,7 @@ const scene = p => {
     const part = i.value === 'off' ? 0 : Math.round(Math.min(1, i.p) * 60) / 60
     const [from, to] = isLeft ? [360 * (1 - part), 360] : [0, 360 * part]
     const size = Math.max(13, Math.min(17, (q * 2 - 15) / widthOf(i.value, 'segoe600', 1)))
-    const letters = (ink, soft, draw = plain) => text(mx, my + size * 0.35, i.value, { size, fill: ink, anchor: 'middle' }) + draw(mx, 163, i.name, { size: 14, font: 'segoe600', anchor: 'middle' }, soft)
+    const letters = (ink, soft, draw = inked) => text(mx, my + size * 0.35, i.value, { size, fill: ink, anchor: 'middle' }) + draw(mx, 163, i.name, { size: 14, font: 'segoe600', anchor: 'middle' }, soft)
     const ring = (track, tone, wide = 4) => `<g transform="translate(${f1(mx)} ${my})">${track}${part > 0 ? line(arc(q - 2, from, to), tone, wide, ROUND) + oval(...spot(q - 2, from || to), wide * 0.6, wide * 0.6, i.isHot ? c.hotInk : c.ink) : ''}</g>`
     const plate = `<circle r="${f1(q + 1)}" fill="${c.hot}"/>`
     return {

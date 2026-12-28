@@ -1,8 +1,7 @@
 // 18: the neon sign on a brick wall. The bubble says who is writing; when it is his turn the big handwriting is switched on
-import { feather, flat, inline, many, mix, oval, rect, rnd, skin, u } from '../base.mjs'
+import { breath, CHIP, feather, flat, inline, many, mix, oval, rect, rnd, skin, u } from '../base.mjs'
 import { block, f1, figuresOf, fit, glow, grad, isLongAsk, text, widthOf, wordsOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const NEON = {
   work: { wall: ['#111a33', '#0a0f20'], air: '#2c5fc4', far: '#2a6be0', near: '#35a4ff', tube: '#63cdff', core: '#f3fdff', glass: '#8fa3c4', bar: ['#0d1428', '#050812'], power: 0.3,
     ink: '#fff', soft: '#c3d6f2', name: '#aebfdc', value: '#fff', ...CHIP, dark: '#04060e', edge: '#dbe8fb', bulb: '#c4ecff', halo: '#35a4ff' },
@@ -79,7 +78,7 @@ const scene = p => {
     if (now >= 0) { defs.n = `<path d="M${f1(tx(now))} ${t1}v${end}M${f1(tx(now))} ${t2}v-${end}"/>`; defs.z = upright(now, now + 1) }
     tubes = (done < n ? dark('r', thick) : '') + (done ? lit('s', thick, thick * (n > 12 ? 1.9 : 3.6), 6) : '') +
       // The one at work glows at its two ends, and now and then the gas in it tries to catch; in a trouble the bubble stutters instead
-      (now >= 0 ? `<g ${move('n', 3, 8, k => `opacity:${(0.65 + 0.35 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)}>${lit('n', thick, thick * 4, 6)}</g>${mode === 'alert' ? '' : `<g ${move('z', 6, 48, k => `opacity:${{ 30: 0.5, 32: 0.75, 33: 0.4, 36: 0.6, 37: 0.25 }[Math.round(k * 48)] ?? 0}`)}>${lit('z', thick * 0.7, thick * 3, 4)}</g>`}` : '') +
+      (now >= 0 ? `<g ${move('n', 3, 8, k => breath(0.3, k))}>${lit('n', thick, thick * 4, 6)}</g>${mode === 'alert' ? '' : `<g ${move('z', 6, 48, k => `opacity:${{ 30: 0.5, 32: 0.75, 33: 0.4, 36: 0.6, 37: 0.25 }[Math.round(k * 48)] ?? 0}`)}>${lit('z', thick * 0.7, thick * 3, 4)}</g>`}` : '') +
       // Each tube sits in two black sockets
       many(n, i => [t1 + 1 - socket, t2 - 1].map(y => rect(tx(i) - thick / 2 - 1.2, y, thick + 2.4, socket, url('h'), 'rx="1"')).join(''))
   }

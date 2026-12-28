@@ -8,6 +8,7 @@ const NARROW = 520
 export const isNarrow = w => w < NARROW
 
 export const f1 = v => +v.toFixed(1)
+export const rect = (x, y, w, h, fill, more = '') => `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" fill="${fill}" ${more}/>`
 export const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1)
 
@@ -71,6 +72,10 @@ export const figuresOf = (s, max = 9, extra = []) => {
   const keep = [...all].sort((a, b) => (b.key === 'plan') - (a.key === 'plan') || b.isHot - a.isHot || RANK.indexOf(a.key) - RANK.indexOf(b.key)).slice(0, max)
   return all.filter(i => keep.includes(i))
 }
+// The figures from all to the most needed one, for a row to take the first that fits it
+export const listsOf = (s, extra = ['minor', 'chats']) => [...[extra, extra.filter(e => e !== 'minor'), extra.filter(e => e !== 'chats'), []].map(e => figuresOf(s, 9, e)), ...[5, 4, 3, 2, 1].map(n => figuresOf(s, n))]
+// How many figures in trouble a row holds: none of them may be lost, rather the row gets tighter
+export const loud = list => list.filter(i => i.isHot).length
 export const altOf = s => {
   const { label, head, sub } = wordsOf(s)
   return [label, head, sub, ...figuresOf(s, 9, ['minor']).map(i => `${i.name} ${i.value}`), chatsOf(s)].filter(Boolean).join(', ')
@@ -186,15 +191,15 @@ export const block = (x, y, got, o) => got.lines.map((l, i) => text(x, y + i * g
 export const open = (s, w, h = H) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"${s ? ` role="img" aria-label="${esc(altOf(s))}"` : ''}>`
 // A style block; `moving` are the class names that stand still for people who asked for less motion
 export const style = (rules, moving = []) => `<style>text{font-variant-numeric:tabular-nums lining-nums}${rules}${moving.length ? `@media (prefers-reduced-motion:reduce){${moving.map(c => `.${c}`).join(',')}{animation:none!important}}` : ''}</style>`
+const stopsOf = stops => stops.map(([o, c, a = 1]) => `<stop offset="${o}" stop-color="${c}"${a < 1 ? ` stop-opacity="${a}"` : ''}/>`).join('')
 export const grad = (id, stops, { x1 = 0, y1 = 0, x2 = 0, y2 = 1, more = '' } = {}) =>
-  `<linearGradient id="${id}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ${more}>${stops.map(([o, c, a = 1]) => `<stop offset="${o}" stop-color="${c}"${a < 1 ? ` stop-opacity="${a}"` : ''}/>`).join('')}</linearGradient>`
-export const glow = (id, stops, more = '') => `<radialGradient id="${id}" ${more}>${stops.map(([o, c, a = 1]) => `<stop offset="${o}" stop-color="${c}"${a < 1 ? ` stop-opacity="${a}"` : ''}/>`).join('')}</radialGradient>`
+  `<linearGradient id="${id}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ${more}>${stopsOf(stops)}</linearGradient>`
+export const glow = (id, stops, more = '') => `<radialGradient id="${id}" ${more}>${stopsOf(stops)}</radialGradient>`
 // The figures as a row over `room` px from x: the most of them that fit with at least `gap[0]` px between, never more than `gap[1]`.
 // Each comes with its x and width; `pad` is the room a chip around a hot one takes on each side
 export const rowOf = (s, x, room, { name, value, gap = [18, 64], skip = [], extra = ['minor', 'chats'], max = 9, pad = 0 }) => {
   const size = i => Math.max(widthOf(i.name, name.font, name.size), widthOf(i.value, value.font, value.size)) + (i.isHot ? pad * 2 : 0)
-  const tries = [extra, extra.filter(e => e !== 'minor'), extra.filter(e => e !== 'chats'), []].map(e => figuresOf(s, 9, e))
-    .concat([5, 4, 3, 2, 1].map(n => figuresOf(s, n))).map(list => list.filter(i => !skip.includes(i.key))).filter(l => l.length <= max)
+  const tries = listsOf(s, extra).map(list => list.filter(i => !skip.includes(i.key))).filter(l => l.length <= max)
   const sum = l => l.reduce((a, i) => a + size(i), 0)
   const list = tries.find(l => sum(l) + (l.length - 1) * gap[0] <= room) ?? tries.at(-1)
   const between = Math.min(gap[1], (room - sum(list)) / Math.max(1, list.length - 1))

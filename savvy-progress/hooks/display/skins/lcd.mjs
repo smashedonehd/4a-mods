@@ -1,8 +1,8 @@
 // 6: the alarm clock. A glass with letters and digits as liquid crystal draws them, lit from behind when it is his turn. The symbol says
 // whose turn it is: a clock that ticks while the work goes on, the bell, a warning, a tick
-import { blend, flat, line, many, marksOf, rect, skin, u } from '../base.mjs'
-import { block, f1, figuresOf, glow, grad, isLongAsk, text, widthOf } from '../kit.mjs'
-import { arc, key, loud, spread, tell } from './cockpit.mjs'
+import { blend, breath, flat, inked, line, many, marksOf, rect, skin, u } from '../base.mjs'
+import { block, f1, figuresOf, glow, grad, isLongAsk, loud, text, widthOf } from '../kit.mjs'
+import { arc, key, spread, tell } from './cockpit.mjs'
 
 const LOOK = {
   work: { hi: '#bfc9b3', lo: '#a3ae97', bezel: '#3c423d', ink: '#161d18', soft: '#2b352c', name: '#2b352c', value: '#161d18', hot: '#161d18', hotInk: '#cfd9c3', dark: '#1f2420', edge: '#dfe6da', bulb: '#f6ffe8', halo: '#e4efd2' },
@@ -76,7 +76,7 @@ const scene = p => {
   const { s, w, face, low, mode, c, isSmall, n, high, url, move } = p
   const isMain = face === 'main' && !low
   // A trouble: the light behind the glass swells and falls, slowly
-  const swell = mode === 'alert' ? move('a', 4, 16, k => `opacity:${(0.5 + 0.5 * Math.cos(2 * Math.PI * k)).toFixed(3)}`) : ''
+  const swell = mode === 'alert' ? move('a', 4, 16, k => breath(0, k)) : ''
   // On the other faces the glass ends where the ground of the buttons begins; the compact one runs out over the upper edge
   const [top, foot] = low ? [-8, 63] : [6, isMain ? 172 : face === 'ask' ? p.words.high - 8 : 122]
   const glass = rect(0, 0, w, high, url('z')) + rect(0, 0, w, 1, '#fff', 'fill-opacity=".22"') + glassOf(p, 6, top, w - 12, foot - top, 12, swell)
@@ -100,7 +100,7 @@ const scene = p => {
     if (i === marks.now) { const blink = move('b', 2, 8, k => `opacity:${k > 0.56 && k < 0.94 ? 0.12 : 1}`); return marks.n > 12 ? box(i, blink) : box(i, `${blink} fill-opacity="0" stroke="${c.ink}" stroke-width="2"`, 1) }
     return i < marks.done ? `<g transform="translate(1.500 2.200)">${box(i, 'fill-opacity=".17"')}</g>${box(i)}` : box(i, 'fill-opacity=".09"')
   })
-  const count = (ink, draw = (x, y, t, o, fill) => text(x, y, t, { ...o, fill }), isPlain) => draw(px, isSmall ? 28 : 31, 'Tasks', { size: isSmall ? 14 : 15, font: 'din700' }, ink) + digits(s.plan.value, px, h + (isSmall ? 40 : 46), h, c.ink, isPlain)
+  const count = (ink, draw = inked, isPlain) => draw(px, isSmall ? 28 : 31, 'Tasks', { size: isSmall ? 14 : 15, font: 'din700' }, ink) + digits(s.plan.value, px, h + (isSmall ? 40 : 46), h, c.ink, isPlain)
 
   // The symbol keeps one place between the words and the time; without a plan it stands where the time would
   const [sx, sy, k] = n ? (w < 600 ? [px - 31, 52, 0.62] : [px - 62, 56, 1.05]) : isSmall ? [right - 34, 56, 1.1] : [right - 62, 88, 2.1]
@@ -115,7 +115,7 @@ const scene = p => {
     const put = (ink, draw, isPlain) => draw(i.left + i.pad, 124, i.name, { size: 14, font: 'din700' }, ink) + digits(i.value, i.left + i.pad, 160, hs, i.isHot ? c.hi : c.ink, isPlain)
     return {
       key: i.key, left: i.left, width: i.width, y: 108, h: 58,
-      svg: (i.isHot ? rect(i.left + 1.5, 111.5, i.width, 56, c.ink, 'rx="3" fill-opacity=".17"') + tile() : '') + put(i.isHot ? c.hi : c.soft, (x, y, t, o, fill) => text(x, y, t, { ...o, fill }), i.isHot),
+      svg: (i.isHot ? rect(i.left + 1.5, 111.5, i.width, 56, c.ink, 'rx="3" fill-opacity=".17"') + tile() : '') + put(i.isHot ? c.hi : c.soft, inked, i.isHot),
       light: () => i.isHot ? tile(12 - i.pad) + rect(i.left, 109, i.width + 12 - i.pad, 56, c.hi, 'rx="3" fill-opacity=".16"') + put('#fff', p.arrow, true)
         : p.shine(i.left + i.width / 2, 138, i.width / 2 + 30, 40, 0.95) + put(c.ink, p.arrow, true) + p.glint(i.left, 165, i.width, c.ink),
     }

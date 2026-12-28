@@ -1,5 +1,5 @@
 // 2: the display writes it to him: one sentence, its letters pressed into the paper. The caret blinks only when it waits for his typing
-import { ease, inline, many, marksOf, rect, skin, u } from '../base.mjs'
+import { besideSign, ease, hat, inline, litTag, many, marksOf, OWN, rect, skin, u, whole } from '../base.mjs'
 import { block, f1, fit, glow, grad, isLongAsk, text, widthOf, wordsOf } from '../kit.mjs'
 
 const PAGE = {
@@ -13,12 +13,6 @@ const PAGE = {
     ink: '#ffffff', soft: '#dcf6e8', name: '#dcf6e8', value: '#ffffff', hot: '#ffffff', hotInk: '#a00a13', dark: '#022e1b', edge: '#dcf6e8', bulb: '#e4fff1', halo: '#7fe6b4' },
 }
 const FONT = 'segoep600'
-// Large figures stand at their own widths, a wide "1" would tear a number apart
-const OWN = { more: 'style="font-variant-numeric:proportional-nums lining-nums"' }
-// The minutes of a trouble are never cut: rather smaller letters and a line more
-const whole = (t, font, o) => { const got = fit(t, font, o); return got.isCut ? fit(t, font, { ...o, min: 15, lines: 3 }) : got }
-// The px a line goes down for the accent of a capital, so that it does not run into what stands above
-const hat = (t, px) => (/[A-Z]\p{M}/u.test(t.normalize('NFD')) ? px : 0)
 const blink = p => p.move('c', 1, 8, k => `opacity:${k < 0.6 ? 1 : 0}`)
 
 // The letters are pressed into the paper: their lower edge catches the light, on dark paper the upper one lies in shadow
@@ -92,7 +86,7 @@ const main = (p, M, right) => {
     things: inline(p, { x: M, y: n ? 159 : 155, room, font: ['segoe400', 'segoe700'], size: 17, gap: [isSmall ? 15 : 18, isSmall ? 24 : 32], pad: 6 }),
     lights: { ask: () => {
       const { x, y, t, ...o } = turn, wide = widthOf(t, o.font, o.size)
-      if (mode === 'alert') return p.arrow(x, y, t, o, '#fff').replace('#ffd23c', '#ffe88f')
+      if (mode === 'alert') return litTag(p.arrow(x, y, t, o, '#fff'))
       // The arrow stands alone: "Your turn:" with anything behind it would come on the tag of a trouble
       return p.shine(x + wide / 2, y - o.size * 0.36, wide * 0.7 + 10, o.size * 0.6 + 14, 0.8) + text(x, y, t, { ...o, fill: c.ink }) + text(x + widthOf(t, o.font, o.size, o.track ?? 0) + o.size * 0.24, y, '›', { ...o, fill: c.ink })
     } },
@@ -107,4 +101,4 @@ const thumb = p => {
     `<g transform="translate(41 37) scale(.96)">${pressed(c, quote)}</g>` + line(19, 64) + line(33, 64) + line(47, 36) + rect(121, 42, 3.5, 15, c.ink)
 }
 
-export const sentence = skin({ look: PAGE, scene, thumb, place: p => (p.isSmall ? { x: 114 } : { x: p.w < 700 ? 156 : 176 }) })
+export const sentence = skin({ look: PAGE, scene, thumb, place: besideSign })

@@ -1,9 +1,8 @@
 // 23: the pinball table. The ball is in play while they work, and lies on the raised flipper when the shot is his. The inserts up the
 // print are the plan
-import { flat, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, glow, grad, H, text, widthOf } from '../kit.mjs'
+import { breath, CHIP, flat, many, mix, oval, path, rect, rnd, say, skin, u } from '../base.mjs'
+import { f1, glow, grad, H, listsOf, text, widthOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const TABLE = {
   work: { wood: ['#4a1a63', '#2c0f45', '#180726'], print: ['#6a2684', '#a2429c', '#2f7f9c'], cap: ['#e9fdff', '#6fd6e6', '#1f6f92'], star: '#f4feff', rubber: '#3fb4cc', bezel: '#eaffff', lamp: ['#f2ffff', '#7ce6f2'], apron: ['#1c1026', '#0a0510'],
     ink: '#fff', soft: '#e7d3f2', name: '#cdb8dc', value: '#fff6e4', ...CHIP, dark: '#0a0510', edge: '#efe0f8', bulb: '#f2ffff', halo: '#7ce6f2' },
@@ -15,7 +14,6 @@ const TABLE = {
     ink: '#04382a', soft: '#0b4a39', name: '#c6ead9', value: '#f4fff6', ...CHIP, dark: '#021f16', edge: '#d5f0e4', bulb: '#fff', halo: '#e2ffd0' },
 }
 const put = (x, y, more, inner) => `<g transform="translate(${f1(x)} ${f1(y)})${more ? ` ${more}` : ''}">${inner}</g>`
-const path = (d, fill, more = '') => `<path d="${d}" fill="${fill}" ${more}/>`
 
 // ---- The way of the ball: beat, place, how it gets there. A kick up to the slingshot, over to the bumper, down on the flipper, along it, a
 // kick against the bumper from below, over to the other flipper; then the same mirrored. In the compact form there are no slingshots
@@ -57,7 +55,7 @@ const thingsOf = ({ mode, c, url }) => ({
 const reels = (p, y) => {
   const { s, w, c, mode, isSmall, font: [semi, bold], url } = p
   const edge = isSmall ? 16 : 22, room = w - edge * 2
-  const lists = [...[['minor', 'chats'], ['chats'], ['minor'], []].map(e => figuresOf(s, 9, e)), ...[5, 4, 3, 2, 1].map(n => figuresOf(s, n))]
+  const lists = listsOf(s)
   const hot = lists[0].filter(i => i.isHot)
   const lay = (k, list) => {
     const name = Math.max(13, 14 * k), pad = 8 * k
@@ -135,7 +133,7 @@ const scene = p => {
   const lampAt = i => { const y = 123 - i * apart; return low ? [84 + i * apart, 60] : [isSmall ? w - 19 : cx + Math.sqrt((out + 19) ** 2 - (y - cy) ** 2), y] }
   const lamps = many(isMain ? n : 0, i => put(...lampAt(i), '', i < done
     ? oval(0, 0, low ? 10 : 15, low ? 8 : Math.max(9, half * 2.2), url('l')) + path(insert, url('i'), `stroke="${c.bezel}" stroke-width="${!low && n > 12 ? 0 : 1}" stroke-linejoin="round"`)
-    : path(insert, c.apron[1], `fill-opacity="${isLit ? 0.08 : 0.3}"`) + path(insert, 'none', `stroke="${i === now ? c.lamp[0] : c.ink}" stroke-opacity="${i === now ? 1 : 0.5}" stroke-width="${!low && n > 12 ? 0.8 : i === now ? 1.8 : 1}" ${i === now ? move('n', 3, 8, t => `opacity:${(0.625 + 0.375 * Math.cos(2 * Math.PI * t)).toFixed(3)}`) : ''}`)))
+    : path(insert, c.apron[1], `fill-opacity="${isLit ? 0.08 : 0.3}"`) + path(insert, 'none', `stroke="${i === now ? c.lamp[0] : c.ink}" stroke-opacity="${i === now ? 1 : 0.5}" stroke-width="${!low && n > 12 ? 0.8 : i === now ? 1.8 : 1}" ${i === now ? move('n', 3, 8, t => breath(0.25, t)) : ''}`)))
 
   return {
     emblem: low ? [8, 5, 56, 56] : [4, dy + 2, 204 * k, 118 * k], words, things,

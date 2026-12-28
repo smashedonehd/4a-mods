@@ -1,7 +1,7 @@
 // 9: the board of lamps over a platform. While the work goes on, a dot runs through the step that is being done and the arrows in the corner
 // light up one after another
 import { flat, many, skin, u } from '../base.mjs'
-import { esc, f1, figuresOf, glow, isLongAsk, keepMinutes, wordsOf } from '../kit.mjs'
+import { esc, f1, figuresOf, glow, isLongAsk, keepMinutes, loud, wordsOf } from '../kit.mjs'
 import { fold, pick, THIN } from './flaps.mjs'
 
 // a, b: the dark board; unlit, lit, core, mid: a lamp that is off, on, its heart, half lit; base: the light between lit lamps
@@ -224,7 +224,6 @@ const scene = p => {
   let isTight = held(close, ['plan']) < held(tight, ['plan']), isClose = isTight || held(usual, ['plan', 'agents', 'cache', 'context']) < held(close, ['plan', 'agents', 'cache', 'context'])
   let size = isTight ? tight : isClose ? close : usual
   // Three warnings with long names stand closer, and nearer to the sign: none may drop out
-  const loud = list => list.filter(i => i.isHot).length
   let long = room, list = pick(s, long, size, least)
   if (loud(list) < loud(figuresOf(s))) {
     isTight = isClose = true

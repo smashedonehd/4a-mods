@@ -1,15 +1,22 @@
 // What all skins of the display share: the clock and the beat, the sizes, the words and the figures, the bar, the other faces, the compact
 // form, what can be clicked and its light. A skin gives its colours for the four modes, its scene and a small picture
 import { barOf, faceOf, isBright } from './faces.mjs'
-import { block, f1, figuresOf, fit, glow, grad, H, isLongAsk, isTag, isNarrow, modeOf, open, rowOf, stepsOf, style, text, widthOf, wordsOf } from './kit.mjs'
+import { block, f1, figuresOf, fit, glow, grad, H, isLongAsk, isNarrow, isTag, listsOf, modeOf, open, rect, rowOf, stepsOf, style, text, widthOf, wordsOf } from './kit.mjs'
 
+// A figure in trouble in the skins whose red is the usual one
+export const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
+// Words in the colour a light gives them, in the shape of `p.arrow`, which stands in for it under the pointer
+export const inked = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })
+// The tag of a trouble, lit
+export const litTag = svg => svg.replace('#ffd23c', '#ffe88f')
 // The same "chance" every time: the picture is drawn anew at every change of a figure, and nothing may jump
 export const rnd = i => { const v = Math.sin(i * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v) }
 export const mix = (a, b, k) => a + (b - a) * k
 export const many = (n, draw) => Array.from({ length: Math.max(0, Math.ceil(n)) }, (_, i) => draw(i)).join('')
-export const rect = (x, y, w, h, fill, more = '') => `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" fill="${fill}" ${more}/>`
+export { rect }
 export const oval = (x, y, rx, ry, fill, more = '') => `<ellipse cx="${f1(x)}" cy="${f1(y)}" rx="${f1(rx)}" ry="${f1(ry)}" fill="${fill}" ${more}/>`
 export const line = (d, stroke, width, more = '') => `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}" ${more}/>`
+export const path = (d, fill, more = '') => `<path d="${d}" fill="${fill}" ${more}/>`
 export const at = 'gradientUnits="userSpaceOnUse"'
 export const flat = (id, stops, y1, y2) => grad(id, stops, { y1: f1(y1), x2: 0, y2: f1(y2), more: at })
 export const ease = k => { const t = Math.min(1, Math.max(0, k)); return t * t * (3 - 2 * t) }
@@ -32,10 +39,31 @@ export const curve = (fn, from, to, step, lean = () => 0) => {
 
 // The steps of the plan as marks in `wide` px: where one would have less than `least` px with its gap, a mark stands for several steps and is full
 // only when all of them are done
+// An opacity that goes from 1 down to `least` and back over a movement, `k` 0 to 1
+export const breath = (least, k) => `opacity:${((1 + least) / 2 + (1 - least) / 2 * Math.cos(2 * Math.PI * k)).toFixed(3)}`
+
 export const marksOf = ({ n, done, now }, wide, least) => {
   const all = Math.min(n, Math.floor(wide / least)), full = Math.floor((done / n) * all)
   return all === n ? { n, done, now } : { n: all, done: full, now: now < 0 ? -1 : full }
 }
+
+// The marks of the steps as a line of parts; the one at work is an outline, too narrow for an outline it is half full
+export const stepCells = ({ n, done, now }, x, y, wide, h, ink, moving = '') => {
+  const gap = n > 12 ? 1.5 : 3, cell = (wide - gap * (n - 1)) / n
+  return many(n, i => i === now && cell >= 7
+    ? rect(x + i * (cell + gap) + 0.5, y + 0.5, cell - 1, h - 1, 'none', `stroke="${ink}" ${moving}`)
+    : rect(x + i * (cell + gap), y, cell, h, ink, i < done ? '' : i === now ? `fill-opacity=".6" ${moving}` : 'fill-opacity=".24"'))
+}
+
+// Large figures stand at their own widths, a wide "1" would tear a number apart
+export const OWN = { more: 'style="font-variant-numeric:proportional-nums lining-nums"' }
+export const own = (x, y, t, o) => text(x, y, t, { ...o, ...OWN })
+// The minutes of a trouble are never cut: rather smaller letters and a line more
+export const whole = (t, font, o) => { const got = fit(t, font, o); return got.isCut ? fit(t, font, { ...o, min: 15, lines: 3 }) : got }
+// The px a line goes down for the accent of a capital, so that it does not run into what stands above
+export const hat = (t, px) => (/[A-Z]\p{M}/u.test(t.normalize('NFD')) ? px : 0)
+// Where the words of the other faces begin for a skin whose sign stands at their left
+export const besideSign = p => ({ x: p.isSmall ? 114 : p.w < 700 ? 156 : 176 })
 
 // Before every id and class. The app draws each picture alone, so its names need not differ from another's
 export const u = 'd'
@@ -122,7 +150,7 @@ export const pairs = (p, items, y, { name, value, fill = p.c.value, soft = p.c.n
 // does not fit, the whole line is set a little smaller, and at last only the troubles stay. `first`: the size of Tasks
 export const inline = (p, { x, y, room, font: [semi, bold] = p.font, size, first = size, skip = [], gap = [18, 44], pad = 9, anchor }) => {
   const { s, c, mode } = p
-  const all = [...[['minor', 'chats'], ['chats'], ['minor'], []].map(e => figuresOf(s, 9, e)), ...[5, 4, 3, 2, 1].map(n => figuresOf(s, n))].map(l => l.filter(i => !skip.includes(i.key)))
+  const all = listsOf(s).map(l => l.filter(i => !skip.includes(i.key)))
   const hot = all[0].filter(i => i.isHot)
   const lay = (k, list, chip = pad) => {
     const name = Math.max(13, 14 * k)
@@ -344,7 +372,7 @@ export const skin = ({ look, font = ['segoe600', 'segoe700'], scene, emblem, thu
       },
       ask: () => {
         const { x, y, t, size, font, anchor } = words.turn
-        return mode === 'alert' ? p.arrow(x, y, t, { size, font, anchor }, '#fff').replace('#ffd23c', '#ffe88f') : p.shine(anchor ? x : x + 44, y - size * 0.36, 78, 17, mode === 'ask' ? 0.9 : 0.35) + p.arrow(x, y, t, { size, font, anchor }, c.ink)
+        return mode === 'alert' ? litTag(p.arrow(x, y, t, { size, font, anchor }, '#fff')) : p.shine(anchor ? x : x + 44, y - size * 0.36, 78, 17, mode === 'ask' ? 0.9 : 0.35) + p.arrow(x, y, t, { size, font, anchor }, c.ink)
       },
       ...Object.fromEntries(things.map(i => [i.key, i.light])), ...drawn.lights, ...words.lights, ...bar.lights,
     }

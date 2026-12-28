@@ -1,8 +1,8 @@
 // 17: the music player. On the cover the bars play while the work goes on, and stand as "pause" when it is his turn. The timeline has a
 // chapter for each step and the playhead where the running one begins
-import { at, blend, ease, flat, line, many, marksOf, mix, oval, pairs, rect, skin, u } from '../base.mjs'
-import { chatsOf, f1, figuresOf, glow, grad, isLongAsk, rowOf, text, widthOf } from '../kit.mjs'
-import { breath, key, loud, tell } from './cockpit.mjs'
+import { at, blend, breath, ease, flat, inked, line, many, marksOf, mix, oval, pairs, rect, skin, u } from '../base.mjs'
+import { chatsOf, f1, figuresOf, glow, grad, isLongAsk, loud, rowOf, text, widthOf } from '../kit.mjs'
+import { key, tell } from './cockpit.mjs'
 
 const LOOK = {
   work: { a: '#47235f', b: '#17163f', artA: '#b48bff', artB: '#5a37d6', artC: '#22125c', spill: '#a06bff', spillO: 0.34, mark: '#ffffff', markB: '#cdb6ff', bar: '#e9deff',
@@ -66,14 +66,13 @@ const scene = p => {
   if (!isMain) return { ...drawn, emblem: low ? [4, 4, 56, 56] : [6, 6, T - 12, foot - 12], ...(low ? {} : { lights: { wheel: () => lit('‹ Back') } }) }
 
   const x = T + (isSmall ? 18 : 28), right = w - (isSmall ? 16 : 26), room = right - x
-  const plain = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })
 
   // The timeline with the playhead, Tasks at its end
   const size = isSmall ? 28 : w < 700 ? 32 : 40, gap = n > 12 ? 2 : 4
   const count = n ? widthOf(s.plan.value, 'franklin400', size) : 0
   const long = room - (n ? count + widthOf('Tasks', 'segoe600', 15) + 16 : 0) - (isSmall ? 14 : 22)
   const head = n && x + Math.min(long, done * ((long - gap * (n - 1)) / n + gap) - gap / 2)
-  const tasks = (soft, draw = plain) => text(right, y + size * 0.34, s.plan.value, { size, font: 'franklin400', fill: c.ink, anchor: 'end' }) + draw(right - count - 16, y + size * 0.34, 'Tasks', { size: 15, font: 'segoe600', anchor: 'end' }, soft)
+  const tasks = (soft, draw = inked) => text(right, y + size * 0.34, s.plan.value, { size, font: 'franklin400', fill: c.ink, anchor: 'end' }) + draw(right - count - 16, y + size * 0.34, 'Tasks', { size: 15, font: 'segoe600', anchor: 'end' }, soft)
   const knob = r => oval(head + 1, y + 2.5, r, r, '#000', 'fill-opacity=".28"') + oval(head, y, r, r, url('k'))
 
   const name = { font: 'segoe600', size: 14 }, value = { font: 'segoe700', size: isSmall ? 18 : 20 }

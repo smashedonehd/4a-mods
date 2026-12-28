@@ -1,5 +1,5 @@
 // 11: the tide. The sea rises with every finished task, the gauge at the right says how far. A trouble is a storm, his turn the sun on calm water
-import { curve, flat, inline, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { breath, curve, flat, inked, inline, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, figuresOf, fit, glow, isLongAsk, text, widthOf } from '../kit.mjs'
 
 const REST = { name: '#f1f6f6', value: '#fff', hot: '#cf1a24', hotInk: '#fff' }
@@ -73,7 +73,7 @@ const scene = p => {
   const each = n ? (foot - top) / n : 0, isFine = n > 12
   // The water laps at the field of the step at work: it comes up from behind the wave, a third to three quarters of the way. A field too low for that
   // comes and goes instead
-  const lap = now < 0 ? '' : isFine || low || each < 7 ? `<rect ${move('n', 3, 8, k => `opacity:${(0.6 + 0.4 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)} x="${f1(gx + 6)}" y="${f1(foot - each * (now + 1) + (isFine ? 0 : 1.6))}" width="${G - 12}" height="${f1(isFine ? each : each - 3.2)}" fill="${isFine ? c.staff : 'none'}" stroke="${c.staff}" stroke-width="${isFine ? 0 : 1.2}"/>`
+  const lap = now < 0 ? '' : isFine || low || each < 7 ? `<rect ${move('n', 3, 8, k => breath(0.2, k))} x="${f1(gx + 6)}" y="${f1(foot - each * (now + 1) + (isFine ? 0 : 1.6))}" width="${G - 12}" height="${f1(isFine ? each : each - 3.2)}" fill="${isFine ? c.staff : 'none'}" stroke="${c.staff}" stroke-width="${isFine ? 0 : 1.2}"/>`
     : `<rect ${move('n', 4, 16, k => `transform:translateY(${f1((each - 4) * (0.5 * Math.cos(2 * Math.PI * k) - 0.5))}px)`)} x="${gx + 6}" y="${f1(foot - each * now - 1)}" width="${G - 12}" height="${f1(each - 4)}" fill="${c.board}" fill-opacity=".8"/>` + rect(gx + 6, foot - each * (now + 1) + 3, G - 12, each - 6, 'none', `stroke="${c.staff}" stroke-opacity=".6" stroke-width="1.400"`)
   const board = n ? fieldsOf(c, n, gx, G, top, foot, isStorm) + lap : ''
   const sunk = n ? (low ? many(isFine ? 1 : done, i => rect(gx + 5, foot - each * (isFine ? done : i + 1) + (isFine ? 0 : 1), G - 10, isFine ? each * done : each - 2, isStorm ? c.board : c.b[1], 'rx="1"')) : sunkOf(n, done, gx, G, top, foot, level, Math.min(foot, 172), url('e'), isMain ? c.board : url('e'))) : ''
@@ -82,7 +82,7 @@ const scene = p => {
   const plan = isMain && n ? figuresOf(s)[0] : null
   const count = plan && fit(plan.value, 'segoe700', { width: isSmall ? 92 : 150, max: isSmall ? 38 : w < 700 ? 46 : 50, lines: 1 })
   const cx = gx - (isSmall ? 10 : 14), cy = brim - (isSmall ? 11 : 13)
-  const told = (soft, draw = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })) => text(cx, cy, plan.value, { size: count.size, font: 'segoe700', fill: c.ink, anchor: 'end', track: -0.5 }) + draw(cx - widthOf('Tasks', 'segoe600', 15), cy - count.size * 0.74 - 8, 'Tasks', { size: 15 }, soft)
+  const told = (soft, draw = inked) => text(cx, cy, plan.value, { size: count.size, font: 'segoe700', fill: c.ink, anchor: 'end', track: -0.5 }) + draw(cx - widthOf('Tasks', 'segoe600', 15), cy - count.size * 0.74 - 8, 'Tasks', { size: 15 }, soft)
 
   // The sun, or land far away, between the words and the count; without words of its own behind the gauge. A long question needs the room of
   // the sun: that one is then about to set, wide and low under the count

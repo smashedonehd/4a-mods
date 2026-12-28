@@ -1,8 +1,7 @@
 // 16: the lift. The cabin climbs with the tasks; when it is his turn its door stands open and the light falls on the question
-import { at, ease, feather, many, marksOf, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, fit, glow, grad, isLongAsk, rowOf, text } from '../kit.mjs'
+import { at, breath, CHIP, ease, feather, inked, many, marksOf, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
+import { f1, figuresOf, fit, glow, grad, isLongAsk, loud, rowOf, text } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const LIFT = {
   work: { wall: ['#0b3a48', '#0a2e3b'], build: ['#0d3542', '#07212b'], shaft: ['#03141b', '#06222c'], slab: '#1d5060', steel: ['#5f8d9b', '#b9d7de', '#4a7482'], room: ['#e6f7f8', '#a5d3da'], on: '#07303c', lamp: '#bdf0f5', win: '#bfe9ee', dim: '#134250',
     ink: '#fff', soft: '#c0dce3', name: '#b2d1d9', value: '#fff', ...CHIP, dark: '#051a22', edge: '#dcecf0', bulb: '#e2fbff', halo: '#7fd3de' },
@@ -40,7 +39,7 @@ const cabinOf = ({ c, mode, url, move }, { bx, floor, wide, tall, to, inset: [ix
     face(`M${f1(x1)} ${f1(y2)}L${f1(x1 + ix)} ${f1(y2 - id)}H${f1(xe)}L${f1(x2)} ${f1(y2)}`, isOpen ? 0.17 : 0.24) + face(`M${f1(x1)} ${f1(y1)}L${f1(x1 + ix)} ${f1(y1 + iy)}H${f1(xe)}L${f1(x2)} ${f1(y1)}`, isOpen ? 0.04 : 0.07) +
     // The two leaves of the door on the far side
     rect(mid - 0.6, y1 + iy, 1.2, y2 - y1 - iy - id, '#000', 'fill-opacity=".1"') + rect(mid + 0.6, y1 + iy, 0.8, y2 - y1 - iy - id, '#fff', 'fill-opacity=".35"') +
-    `<path d="M${f1(mid - wide * 0.27)} ${f1(y1 + 2.5 * z)}H${f1(mid + wide * 0.27)}L${f1(mid + wide * 0.23)} ${f1(y1 + iy - 2 * z)}H${f1(mid - wide * 0.23)}Z" fill="${isStuck ? c.lamp : '#fff'}" ${isStuck ? move('e', 1.5, 6, k => `opacity:${(0.625 + 0.375 * Math.cos(2 * Math.PI * k)).toFixed(3)}`) : ''}/>` + (isBare ? bare() : '')
+    `<path d="M${f1(mid - wide * 0.27)} ${f1(y1 + 2.5 * z)}H${f1(mid + wide * 0.27)}L${f1(mid + wide * 0.23)} ${f1(y1 + iy - 2 * z)}H${f1(mid - wide * 0.23)}Z" fill="${isStuck ? c.lamp : '#fff'}" ${isStuck ? move('e', 1.5, 6, k => breath(0.25, k)) : ''}/>` + (isBare ? bare() : '')
   const frame = isOpen ? to - bx + 1 : wide + 2, shoe = 5 * z
   return [[bx - shoe, by + 8 * z], [bx - shoe, floor - 18 * z], ...(isOpen ? [] : [[bx + wide, by + 8 * z], [bx + wide, floor - 18 * z]])].map(([x, y]) => rect(x, y, shoe, 10 * z, c.steel[2], 'rx="1"')).join('') +
     rect(mid - 16 * z, by - 8 * z, 32 * z, 8 * z, url('m'), 'rx="1.500"') + rect(bx - 1, by, frame, tall, url('m'), 'rx="2"') + inside +
@@ -81,7 +80,7 @@ const scene = p => {
   const ww = low ? 5 : isSmall ? 8 : 14, wx = (left - ww) / 2
   const windows = many(marks.n, i => {
     const y = W1 + (marks.n - 1 - i) * (tallest + apart), isFine = marks.n > 12 || low
-    if (i === marks.now) return `<rect ${move('n', 3, 8, k => `opacity:${(0.65 + 0.35 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)} x="${f1(wx + 0.7)}" y="${f1(y + (isFine ? 0 : 0.7))}" width="${f1(ww - 1.4)}" height="${f1(tallest - (isFine ? 0 : 1.4))}" fill="${marks.n > 12 ? c.win : 'none'}" stroke="${c.win}" stroke-width="${marks.n > 12 ? 0 : low ? 1 : 1.4}"/>`
+    if (i === marks.now) return `<rect ${move('n', 3, 8, k => breath(0.3, k))} x="${f1(wx + 0.7)}" y="${f1(y + (isFine ? 0 : 0.7))}" width="${f1(ww - 1.4)}" height="${f1(tallest - (isFine ? 0 : 1.4))}" fill="${marks.n > 12 ? c.win : 'none'}" stroke="${c.win}" stroke-width="${marks.n > 12 ? 0 : low ? 1 : 1.4}"/>`
     const isLit = i < marks.done
     return (isLit && !isFine ? oval(left / 2, y + tallest / 2, ww * 1.5, tallest * 0.95, url('l'), 'opacity=".45"') : '') + rect(wx, y, ww, tallest, isLit ? c.win : c.dim) +
       (tallest > 9 && !low ? rect(wx + ww / 2 - 0.5, y, 1, tallest, c.build[0], 'fill-opacity=".55"') + rect(wx, y + tallest * 0.42, ww, 1, c.build[0], 'fill-opacity=".55"') + rect(wx - 1.5, y + tallest, ww + 3, 1.2, c.steel[0], 'fill-opacity=".5"') : '')
@@ -91,7 +90,7 @@ const scene = p => {
   const plan = isMain && n ? figuresOf(s)[0] : null
   const tilted = body => (isStuck ? `<g transform="rotate(-5 ${f1(mid)} ${f1(floor - tall / 2)})">${body}</g>` : body)
   const count = plan && fit(plan.value, 'din700', { width: wide - (isSmall ? 20 : 31), max: isSmall ? 29 : 42, lines: 1 })
-  const told = (draw = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })) => draw(mid, by + (isSmall ? 26 : 30), 'Tasks', { size: isSmall ? 14 : 15, font: 'din400', anchor: 'middle' }, c.on) + text(mid, floor - (isSmall ? 20 : 24), plan.value, { size: count.size, font: 'din700', fill: c.on, anchor: 'middle' })
+  const told = (draw = inked) => draw(mid, by + (isSmall ? 26 : 30), 'Tasks', { size: isSmall ? 14 : 15, font: 'din400', anchor: 'middle' }, c.on) + text(mid, floor - (isSmall ? 20 : 24), plan.value, { size: count.size, font: 'din700', fill: c.on, anchor: 'middle' })
   const inset = low ? [3.5, 3.5, 5] : isSmall ? [5, 6, 8] : [9, 9, 12]
   const cabin = cabinOf(p, { bx, floor, wide, tall, to: P, inset, isBare: !plan })
 
@@ -105,7 +104,7 @@ const scene = p => {
   const tx = P + (isSmall ? 18 : 32), room = w - edge - tx
   const words = p.words ?? say(s, tx, 17, room, 94, { font: p.font, max: isSmall ? 38 : 52, ink: c.ink, soft: c.soft, rows: 3 })
   // Three troubles at once stand closer, none may drop out
-  const loud = list => list.filter(i => i.isHot).length, hot = loud(figuresOf(s))
+  const hot = loud(figuresOf(s))
   const rowIn = isFull => {
     const name = { font: 'din400', size: isFull ? 13 : 14 }, value = { font: 'din700', size: isSmall ? 20 : 23 }
     return { name, value, list: isMain && rowOf(s, tx, room, { name, value, skip: ['plan'], gap: [isFull ? 5 : isSmall ? 14 : 18, 44], pad: isFull ? 4 : 8 }) }

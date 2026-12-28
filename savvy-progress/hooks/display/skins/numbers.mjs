@@ -1,5 +1,5 @@
 // 1: big numbers. The figures are plates of one glass pane, side by side; while the work goes on a light glides over the plate it is counted on
-import { ease, many, oval, rect, skin, u } from '../base.mjs'
+import { besideSign, breath, ease, litTag, oval, own, OWN, rect, skin, stepCells, u, whole } from '../base.mjs'
 import { block, chatsOf, f1, figuresOf, fit, glow, grad, isLongAsk, text, widthOf, wordsOf } from '../kit.mjs'
 
 const GLASS = {
@@ -13,24 +13,16 @@ const GLASS = {
     ink: '#ffffff', soft: '#e0f7eb', name: '#e0f7eb', value: '#ffffff', dark: '#022c1a', edge: '#d3f3e2', bulb: '#e4fff2', halo: '#8ff0c4' },
 }
 const [REG, SEMI, BOLD] = ['segoep400', 'segoep600', 'segoep700']
-// Large figures stand at their own widths, a wide "1" would tear a number apart
-const OWN = { more: 'style="font-variant-numeric:proportional-nums lining-nums"' }
-// The minutes of a trouble are never cut: rather smaller letters and a line more
-const whole = (t, font, o) => { const got = fit(t, font, o); return got.isCut ? fit(t, font, { ...o, min: 15, lines: 3 }) : got }
-const own = (x, y, t, o) => text(x, y, t, { ...o, ...OWN })
 
-// The steps as a line of parts; the one at work is an outline, too narrow for an outline it is half full
 const stepLine = ({ n, done, now }, x, y, wide, h, ink, moving = '') => {
   const gapOf = m => (m > 12 ? 1.5 : 3), cellOf = m => (wide - gapOf(m) * (m - 1)) / m
   // Where a step gets less than a pixel one mark stands for several, and all are full only when all steps are done
   let marks = n
   while (marks > 1 && cellOf(marks) < 1) marks--
-  const gap = gapOf(marks), cell = cellOf(marks), full = Math.floor((done * marks) / n), at = now < 0 ? -1 : full
-  return many(marks, i => i === at && cell >= 7
-    ? rect(x + i * (cell + gap) + 0.5, y + 0.5, cell - 1, h - 1, 'none', `stroke="${ink}" ${moving}`)
-    : rect(x + i * (cell + gap), y, cell, h, ink, i < full ? '' : i === at ? `fill-opacity=".6" ${moving}` : 'fill-opacity=".24"'))
+  const full = Math.floor((done * marks) / n)
+  return stepCells({ n: marks, done: full, now: now < 0 ? -1 : full }, x, y, wide, h, ink, moving)
 }
-const breath = p => p.now < 0 ? '' : p.move('n', 3, 8, k => `opacity:${(0.675 + 0.325 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)
+const pulse = p => p.now < 0 ? '' : p.move('n', 3, 8, k => breath(0.35, k))
 
 // One plate of glass: light falls on its upper part and its upper edge
 const plate = (x, y, w, h, c) => rect(x, y, w, h, `url(#${u}q)`, 'rx="7"') + rect(x + 7, y, w - 14, 1, '#fff', `fill-opacity="${c.lip * 0.7}"`)
@@ -48,7 +40,7 @@ const sign = (p, isBare) => {
   const { c, n } = p, isLined = n > 0 && !isBare
   const glyph = fill => own(0, isLined ? 22 : 30, '#', { size: isLined ? 84 : 92, font: SEMI, fill, anchor: 'middle' })
   return {
-    svg: plate(-50, -50, 100, 100, c) + (p.face === 'main' && !p.low ? '' : gleam(p, -50, -50, 100, 100)) + glyph(`url(#${u}i)`) + (isLined ? stepLine(p, -34, 32, 68, 6, c.ink, breath(p)) : ''),
+    svg: plate(-50, -50, 100, 100, c) + (p.face === 'main' && !p.low ? '' : gleam(p, -50, -50, 100, 100)) + glyph(`url(#${u}i)`) + (isLined ? stepLine(p, -34, 32, 68, 6, c.ink, pulse(p)) : ''),
     lit: rect(-52, -52, 104, 104, c.bulb, `rx="9" fill-opacity="${p.mode === 'ask' ? 0.6 : 0.24}" stroke="${c.ink}" stroke-opacity=".7" stroke-width="2"`) + glyph(c.ink) + (isLined ? stepLine(p, -34, 32, 68, 6, c.ink) : ''),
   }
 }
@@ -162,12 +154,12 @@ const main = (p, M, right) => {
     if (i.isHot) under += card(url('h')) + rect(from + 7, pane, to - from - 14, 1, '#fff', 'fill-opacity=".7"')
     else under += plate(from, pane, to - from, tall, c)
     // The trouble the headline tells of: a light behind its plate comes and goes
-    if (i.isTold) under += `<g ${p.move('l', 2, 8, q => `opacity:${(0.5 + 0.5 * Math.cos(2 * Math.PI * q)).toFixed(3)}`)}>${card(url('t'))}</g>`
+    if (i.isTold) under += `<g ${p.move('l', 2, 8, q => breath(0, q))}>${card(url('t'))}</g>`
     // Over all plates, so that these stay out of the frame
     if (isLit) gleams = gleam(p, from, pane, to - from, tall)
     return {
       key: i.key, left: from + 6, width: to - from - 12, y: pane, h: tall,
-      svg: i.isHot ? draw(url('k'), c.hotInk, c.hotInk) : draw(url('i'), c.ink, c.soft, own, isPlan ? breath(p) : ''),
+      svg: i.isHot ? draw(url('k'), c.hotInk, c.hotInk) : draw(url('i'), c.ink, c.soft, own, isPlan ? pulse(p) : ''),
       light: () => i.isHot
         ? card(c.hot) + card(mode === 'alert' ? c.hotInk : '#fff', `fill-opacity="${mode === 'alert' ? 0.1 : 0.2}"`) + draw(c.hotInk, c.hotInk, c.hotInk, lit)
         : { defs: grad(`${u}z`, [[0, c.bulb, mode === 'ask' ? 0.85 : 0.42], [1, c.bulb, mode === 'ask' ? 0.35 : 0.08]]), body: card(`url(#${u}z)`, `stroke="${c.ink}" stroke-opacity=".55"`) + draw(c.ink, c.ink, c.ink, lit) },
@@ -178,7 +170,7 @@ const main = (p, M, right) => {
     lights: { ask: () => {
       const { x, y, t, anchor, ...o } = turn
       const on = p.arrow(x, y, t, { ...o, anchor, ...OWN }, mode === 'alert' ? '#fff' : c.ink)
-      return mode === 'alert' ? on.replace('#ffd23c', '#ffe88f') : p.shine(x + widthOf(t, o.font, o.size) / 2, y - o.size * 0.36, Math.min(200, widthOf(t, o.font, o.size) * 0.7), 26, 0.9) + on
+      return mode === 'alert' ? litTag(on) : p.shine(x + widthOf(t, o.font, o.size) / 2, y - o.size * 0.36, Math.min(200, widthOf(t, o.font, o.size) * 0.7), 26, 0.9) + on
     } },
   }
 }
@@ -193,4 +185,4 @@ const thumb = p => {
     figure(76, '38', 66, (x, wide) => rect(x, 59, wide, 3, c.ink, 'rx="1.500" fill-opacity=".24"') + rect(x, 59, wide * 0.62, 3, c.ink, 'rx="1.500"'))
 }
 
-export const numbers = skin({ look: GLASS, scene, thumb, place: p => (p.isSmall ? { x: 114 } : { x: p.w < 700 ? 156 : 176 }) })
+export const numbers = skin({ look: GLASS, scene, thumb, place: besideSign })

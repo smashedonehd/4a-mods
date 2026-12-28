@@ -1,9 +1,8 @@
 // 24: a valve radio. While the work goes on the needle looks for the next station on the dial, the knob turns with it and the magic eye closes
 // when it comes near one; on his turn the station is found and lights the whole glass
-import { at, blend, ease, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { at, blend, CHIP, ease, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, glow, grad, text } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const LOOK = {
   work: { wood: ['#4a2d1c', '#2b180e', '#1c0f08'], vein: '#0e0603', shine: '#b98457', glass: ['#123440', '#0c232c', '#081820'], lamp: ['#8fe3ea', '#3fa3b4'], print: '#9fd3da', needle: '#fdf6e3', brass: 0.62,
     ink: '#f4fcfb', soft: '#c2dcdf', name: '#c2dcdf', value: '#f4fcfb', ...CHIP, dark: '#180d07', edge: '#e9dcc4', bulb: '#e9fdff', halo: '#8fe3ea' },

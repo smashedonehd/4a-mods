@@ -1,6 +1,6 @@
 // 14: the front page: the more important the news, the larger the headline. While the work goes on the press runs
-import { ease, many, marksOf, pairs, rect, skin, u } from '../base.mjs'
-import { block, chatsOf, f1, figuresOf, fit, grad, isLongAsk, rowOf, text, widthOf, wordsOf } from '../kit.mjs'
+import { besideSign, breath, ease, hat, litTag, many, marksOf, own, OWN, pairs, rect, skin, stepCells, u, whole } from '../base.mjs'
+import { block, chatsOf, f1, figuresOf, fit, grad, isLongAsk, rowOf, widthOf, wordsOf } from '../kit.mjs'
 
 const PAPER = {
   work: { bg: '#262b33', shade: '#000', laid: '#fff', steel: ['#4a525d', '#d5dae2', '#20242b'], sheet: '#ece5d4', print: '#262b33',
@@ -13,22 +13,8 @@ const PAPER = {
     ink: '#ffffff', soft: '#def5e9', name: '#def5e9', value: '#ffffff', hot: '#ffffff', hotInk: '#a50d17', dark: '#04462a', edge: '#def5e9', bulb: '#e6fff2', halo: '#8fe6bd' },
 }
 const [REG, BOLD] = ['georgiap400', 'georgiap700']
-// Large figures stand at their own widths, a wide "1" would tear a number apart
-const OWN = { more: 'style="font-variant-numeric:proportional-nums lining-nums"' }
-// The minutes of a trouble are never cut: rather smaller letters and a line more
-const whole = (t, font, o) => { const got = fit(t, font, o); return got.isCut ? fit(t, font, { ...o, min: 15, lines: 3 }) : got }
-const own = (x, y, t, o) => text(x, y, t, { ...o, ...OWN })
-// The px a line goes down for the accent of a capital, so that it does not run into what stands above
-const hat = (t, px) => (/[A-Z]\p{M}/u.test(t.normalize('NFD')) ? px : 0)
 
-// The steps as a line of parts; the one at work is an outline, too narrow for an outline it is half full
-const stepLine = (p, x, y, wide, h, ink, moving = '') => {
-  const { n, done, now } = marksOf(p, wide, 3)
-  const gap = n > 12 ? 1.5 : 3, cell = (wide - gap * (n - 1)) / n
-  return many(n, i => i === now && cell >= 7
-    ? rect(x + i * (cell + gap) + 0.5, y + 0.5, cell - 1, h - 1, 'none', `stroke="${ink}" ${moving}`)
-    : rect(x + i * (cell + gap), y, cell, h, ink, i < done ? '' : i === now ? `fill-opacity=".6" ${moving}` : 'fill-opacity=".24"'))
-}
+const stepLine = (p, x, y, wide, h, ink, moving = '') => stepCells(marksOf(p, wide, 3), x, y, wide, h, ink, moving)
 
 // The press: a steel cylinder and the paper that runs out of it down to `foot`, one front page after the other
 const press = (p, x, y, wide, foot) => {
@@ -122,7 +108,7 @@ const main = p => {
     // Where a figure in trouble would have to go, those that are in trouble stand alone
     if (!hot.every(k => row.some(i => i.key === k))) row = rowOf(s, M, right - M, { ...o, skip: calm, gap: [8, 60] })
     const between = row.length > 1 ? row[1].left - row[0].left - row[0].width : 0
-    under2 += (n ? stepLine(p, M, 113, right - M, 5, c.ink, breath(p)) : rect(M, 114, right - M, 1, c.ink)) + row.map((i, k) => k && !i.isHot && !row[k - 1].isHot ? rect(i.left - between / 2, 124, 1, 40, c.ink, 'fill-opacity=".45"') : '').join('')
+    under2 += (n ? stepLine(p, M, 113, right - M, 5, c.ink, pulse(p)) : rect(M, 114, right - M, 1, c.ink)) + row.map((i, k) => k && !i.isHot && !row[k - 1].isHot ? rect(i.left - between / 2, 124, 1, 40, c.ink, 'fill-opacity=".45"') : '').join('')
     things = pairs(p, row, 160, o)
   } else {
     const x = right - BOX
@@ -144,7 +130,7 @@ const main = p => {
       // A plan of three digits beside its name
       const size = Math.min(37, 37 * (right - x - widthOf(plan.name, REG, 17) - 8) / widthOf(plan.value, BOLD, 37))
       const draw = name => name(x, 74, plan.name, { size: 17, font: REG, fill: c.ink }) + own(right, 74, plan.value, { size, font: BOLD, fill: c.ink, anchor: 'end', track: -0.8 })
-      things.unshift({ key: 'plan', left: x - 1, width: BOX + 2, y: 44, h: 47, svg: draw(own) + stepLine(p, x, 85, BOX, 5, c.ink, breath(p)),
+      things.unshift({ key: 'plan', left: x - 1, width: BOX + 2, y: 44, h: 47, svg: draw(own) + stepLine(p, x, 85, BOX, 5, c.ink, pulse(p)),
         light: () => card(x - 7, 43, BOX + 14, 48) + draw(lit) + stepLine(p, x, 85, BOX, 5, c.ink) })
     }
   }
@@ -156,11 +142,11 @@ const main = p => {
     words: { svg: '', left: M, end: Math.max(M + big.width, small ? M + small.width : 0, reach), y: top, h: isWide ? 30 : (isSmall ? 111 : 172) - top, turn },
     lights: { ask: () => {
       const { x, y, t, size, font } = turn, on = p.arrow(x, y, t, { size, font, ...OWN }, mode === 'alert' ? '#fff' : c.ink)
-      return mode === 'alert' ? on.replace('#ffd23c', '#ffe88f') : p.shine(x + widthOf(t, font, size) / 2, y - size * 0.36, widthOf(t, font, size) * 0.7 + 10, 24, 0.95) + on
+      return mode === 'alert' ? litTag(on) : p.shine(x + widthOf(t, font, size) / 2, y - size * 0.36, widthOf(t, font, size) * 0.7 + 10, 24, 0.95) + on
     } },
   }
 }
-const breath = p => p.now < 0 ? '' : p.move('n', 3, 8, k => `opacity:${(0.675 + 0.325 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)
+const pulse = p => p.now < 0 ? '' : p.move('n', 3, 8, k => breath(0.35, k))
 
 // The corner of the page: its rule, a large initial, a picture and the columns
 const thumb = p => {
@@ -170,4 +156,4 @@ const thumb = p => {
     rect(10, 8, 140, 3.4, c.ink) + rect(10, 13.4, 140, 1.2, c.ink) + own(8, 61, 'N', { size: 56, font: BOLD, fill: c.ink }) + rect(64, 22, 86, 9, c.ink) + col(64, 37, 40, 5, 0.6) + col(110, 37, 40, 5, 1)
 }
 
-export const frontPage = skin({ look: PAPER, font: ['georgia400', 'georgia700'], scene, thumb, place: p => (p.isSmall ? { x: 114 } : { x: p.w < 700 ? 156 : 176 }) })
+export const frontPage = skin({ look: PAPER, font: ['georgia400', 'georgia700'], scene, thumb, place: besideSign })

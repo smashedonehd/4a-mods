@@ -45,15 +45,9 @@ test('a picture that fails or is too large costs itself alone', () => {
   expect([all(section, 'Button').length, all(section, 'Svg').length]).toEqual([26, 24])
 })
 
-test('in no state a display loses its picture', () => {
-  for (const [id, s] of Object.entries({ ...PAGE, ...HARD, loud: LOUD, asked: { ...PAGE.now!, ask: LOUD.ask } })) {
-    expect([id, all(drawn(SKINS, 37, s), 'Svg').length]).toEqual([id, SKINS.length])
-  }
-})
-
 test('every display has its name, in each language of the mod, and a small still picture in every state', () => {
   const bad: string[] = []
-  for (const k of SKINS) for (const [id, s] of Object.entries({ ...PAGE, ...HARD, loud: LOUD })) {
+  for (const k of SKINS) for (const [id, s] of Object.entries({ ...PAGE, ...HARD, loud: LOUD, asked: { ...PAGE.now!, ask: LOUD.ask } })) {
     const svg = k.thumb(s)
     if (svg.length > PICTURE || !svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ') || !svg.endsWith('</svg>') || /NaN|undefined|Infinity|\[object|animat|@keyframes/.test(svg)) bad.push(`${k.id} ${id}: ${svg.length}`)
   }

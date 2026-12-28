@@ -1,6 +1,6 @@
 // The bar of buttons, and the other faces: the settings of one thing where the words and the figures were, `room` px wide from `x`.
 // There are two grounds to write on: that of the words down to 106 and that of the bar from 128 on
-import { bind, em, f1, fit, H, lay, text, widthOf } from './kit.mjs'
+import { bind, em, f1, fit, H, lay, rect, text, widthOf } from './kit.mjs'
 
 const BOLD = 'segoe700'
 // Is a colour light, so that dark letters stand on it
@@ -16,7 +16,6 @@ const GEAR = `M${Array.from({ length: 8 }, (_, i) => [[5.6, -14], [7.6, -8.5], [
 // Chips to click, with their zones and their lights
 const chipsOf = (c, mode) => {
   const zones = [], lights = {}
-  const rect = (left, y, w, h, fill, more = '') => `<rect x="${+left.toFixed(1)}" y="${+y.toFixed(1)}" width="${+w.toFixed(1)}" height="${+h.toFixed(1)}" fill="${fill}" ${more}/>`
   // The bar, and what stands on its ground; and the ground of the words, which is bright where their letters are dark
   const isLight = isBright(c.dark)
   const night = { isDay: isLight, ink: isLight ? c.edge : '#fff', back: c.dark, fill: mode === 'alert' ? c.hot : c.edge, on: mode === 'alert' ? c.hotInk : c.dark }
@@ -31,7 +30,7 @@ const chipsOf = (c, mode) => {
       : rect(left + 0.5, y + 0.5, w - 1, h - 1, ground.back, `rx="6" fill-opacity=".42" stroke="${ground.ink}" stroke-opacity=".5"`)) +
       words(isOn ? ground.on : ground.ink)
   }
-  return { zones, lights, rect, chip, night, sky }
+  return { zones, lights, chip, night, sky }
 }
 
 // The bar of buttons along the bottom from `top` down, the same on every face: on one line where they fit, else on two.
@@ -70,7 +69,7 @@ export const barOf = (set, face, { c, mode, w, edge, top, low }) => {
 // `font`: the letters of the titles and sentences; the buttons have the same ones in every skin. `drop`: how much further down the ground of the
 // bar begins
 export const faceOf = (s, face, set, { x, room, drop, isSmall, c, mode, font: [semi, bold], sheet: cover }) => {
-  const { zones, lights, rect, chip, night, sky } = chipsOf(c, mode)
+  const { zones, lights, chip, night, sky } = chipsOf(c, mode)
   // [key, label, is it on] side by side over `wide` px, `cols` in a line
   const chips = (list, y, h, { cols = list.length, wide = room, ...o } = {}) => {
     const w = (wide - 8 * (cols - 1)) / cols

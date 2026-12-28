@@ -1,8 +1,7 @@
 // 19: the leaded window. A tree in glass gets its leaves as the plan goes on; at night a light wanders behind it, on his turn the sun stands there
-import { at, ease, feather, flat, inline, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { at, CHIP, ease, feather, flat, inline, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, glow, grad, isLongAsk } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const PANES = {
   work: { clear: ['#14294f', '#0b1734'], sky: ['#3f74b4', '#2a5794', '#1f447d', '#18346a', '#2a2768', '#14294f'], hill: ['#1a3a6c', '#142c57', '#22316f'], disc: ['#c9e0ff', '#7fa9e0'], light: '#a9cfff', power: 0.34, leaf: ['#8fd8ff', '#62bdf7', '#c9eeff'], empty: '#2b5590', lead: '#040812', rim: '#7fa3d6', stone: ['#46536b', '#1b2331'],
     ink: '#fff', soft: '#d3e1f6', name: '#c0cde0', value: '#fff', ...CHIP, dark: '#0c1017', edge: '#dfe8f5', bulb: '#e6f3ff', halo: '#8fc4ff' },

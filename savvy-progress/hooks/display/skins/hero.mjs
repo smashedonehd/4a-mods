@@ -1,5 +1,5 @@
 // 7: one huge thing before the sunrise. At work the light under the horizon breathes and grows with the tasks; on his turn the sun is up
-import { at, many, oval, pairs, rnd, skin, u } from '../base.mjs'
+import { at, hat, many, oval, OWN, pairs, rnd, skin, u } from '../base.mjs'
 import { block, f1, figuresOf, fit, glow, grad, isLongAsk, rowOf, text, widthOf, wordsOf } from '../kit.mjs'
 
 const SKY = {
@@ -13,12 +13,8 @@ const SKY = {
     ink: '#ffffff', soft: '#e0f8ec', name: '#e0f8ec', value: '#ffffff', hot: '#ffffff', hotInk: '#a00a13', dark: '#02291b', edge: '#d6f5e5', bulb: '#e6fff1', halo: '#7fe6b4' },
 }
 const THIN = 'segoep300', SEMI = 'segoe600'
-// Large figures stand at their own widths, a wide "1" would tear a number apart
-const OWN = { more: 'style="font-variant-numeric:proportional-nums lining-nums"' }
 // The minutes of a trouble are never cut: rather smaller letters
 const whole = (t, font, o) => { const got = fit(t, font, o); return got.isCut ? fit(t, font, { ...o, min: 18 }) : got }
-// The px a line goes down for the accent of a capital, so that it does not run into what stands above
-const hat = (t, px) => (/[A-Z]\p{M}/u.test(t.normalize('NFD')) ? px : 0)
 
 // The old moon before the sunrise: its dark side in a faint light, the bright edge towards the sun
 const moon = (c, x, y, r, turn) => oval(x, y, r, r, c.orb, 'fill-opacity=".1"') + `<path transform="translate(${f1(x)} ${f1(y)}) rotate(${turn})" d="M0 ${-r}A${r} ${r} 0 0 1 0 ${r}A${f1(r * 1.25)} ${f1(r * 1.25)} 0 0 0 0 ${-r}Z" fill="${c.orb}"/>`

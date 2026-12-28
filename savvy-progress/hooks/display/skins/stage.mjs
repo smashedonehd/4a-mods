@@ -1,9 +1,8 @@
 // 22: the theatre. The curtain is closed while they build behind it and a follow spot wanders over it; it is drawn aside when the stage is his.
 // The footlights are the plan
-import { blend, feather, flat, inline, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { blend, breath, CHIP, feather, flat, inline, many, mix, oval, path, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, figuresOf, fit, glow, grad, H, isLongAsk, text, wordsOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 // velvet: hollow, body, lit side, sheen. gold: dark, body, light
 const STAGE = {
   work: { velvet: ['#050826', '#172180', '#3450cc', '#6c87f0'], gold: ['#4a3212', '#b98a3c', '#ffe3a0'], floor: ['#4a3550', '#17102c'], front: ['#0d1136', '#060818'], lamp: ['#fff2c4', '#ffc766'],
@@ -15,7 +14,6 @@ const STAGE = {
   done: { velvet: ['#021a12', '#075238', '#12855a', '#54d09c'], gold: ['#4a3a12', '#c39a44', '#fff0bd'], back: ['#bff0d2', '#8fdeb9', '#4db48b', '#136a4b'], light: '#ffffff', floor: ['#c9f2d2', '#2b8a63'], front: ['#06442f', '#02241a'], lamp: ['#ffffff', '#f2ffd0'],
     ink: '#04382a', soft: '#0b4a39', name: '#c6ead9', value: '#fff', ...CHIP, dark: '#02241a', edge: '#d5f0e4', bulb: '#fff', halo: '#e4ffd8' },
 }
-const path = (d, fill, more = '') => `<path d="${d}" fill="${fill}" ${more}/>`
 const stroke = (d, ink, wide, more = '') => path(d, 'none', `stroke="${ink}" stroke-width="${wide}" ${more}`)
 const NIGHT = '#02030f'
 
@@ -125,7 +123,7 @@ const scene = p => {
   const far = isSmall ? 30 : 60, from = 86
   const pitch = n > 1 ? (low ? Math.min(28, (w - edge - from) / (n - 1)) : Math.min(110, (w - far * 2) / (n - 1))) : 0
   const lampX = i => (low ? from + i * pitch : w / 2 + (i - (n - 1) / 2) * pitch), size2 = low ? Math.min(5.5, pitch * 0.4 || 5.5) : Math.min(11, Math.max(6, pitch * 0.4 || 11))
-  const lamps = many(face === 'ask' ? 0 : n, i => `<g transform="translate(${f1(lampX(i))} ${EDGE + 1})">${footlight(p, size2, i < done, i === now ? move('n', 3, 8, t => `opacity:${(0.625 + 0.375 * Math.cos(2 * Math.PI * t)).toFixed(3)}`, false, 32) : undefined)}</g>`)
+  const lamps = many(face === 'ask' ? 0 : n, i => `<g transform="translate(${f1(lampX(i))} ${EDGE + 1})">${footlight(p, size2, i < done, i === now ? move('n', 3, 8, t => breath(0.25, t), false, 32) : undefined)}</g>`)
   const lit = done ? Math.min(1, (lampX(done - 1) + pitch) / w) : 0
 
   // The half at the left is what one clicks; beside a long question little of it is to be seen

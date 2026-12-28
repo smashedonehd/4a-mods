@@ -1,8 +1,7 @@
 // 13: day and night. At night the others work and the moon grows with the tasks, by day it is his turn, a trouble is an eclipse
-import { at, blend, curve, ease, flat, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, fit, glow, H, text, widthOf } from '../kit.mjs'
+import { at, blend, breath, CHIP, curve, ease, flat, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { f1, figuresOf, fit, glow, H, listsOf, text, widthOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const DAY = {
   work: { sky: ['#0c0a29', '#231c5b', '#5b4b97'], disc: ['#fbf4de', '#f3e8c9', '#e2d3ab'], halo: '#cfc3ff', fir: '#120d38', back: ['#2c2468', '#1c1750'], front: ['#1a1548', '#080621'],
     ink: '#fbf5e6', soft: '#ddd5f2', on: '#191240', name: '#cdc6e6', value: '#fbf5e6', ...CHIP, dark: '#07051c', edge: '#e9e3f7', bulb: '#fffaf0' },
@@ -42,7 +41,7 @@ const lightOf = (c, mode, R, far) => glow(`${u}d`, [[0, c.disc[0]], [0.6, c.disc
 const columns = (p, cx, valley) => {
   const { s, w, c, mode, isSmall } = p
   const edge = isSmall ? 12 : 22, room = cx - valley - 24 - edge, V = isSmall ? 20 : 23
-  const lists = [...[['minor', 'chats'], ['chats'], ['minor'], []].map(e => figuresOf(s, 9, e)), ...[5, 4, 3, 2, 1].map(k => figuresOf(s, k))].map(l => l.filter(i => i.key !== 'plan'))
+  const lists = listsOf(s).map(l => l.filter(i => i.key !== 'plan'))
   const hot = lists[0].filter(i => i.isHot), pad = hot.length > 2 ? 5 : 8
   const wide = i => Math.max(widthOf(i.name, ROMAN, 14), widthOf(i.value, BOLD, V)) + (i.isHot ? pad * 2 : 0)
   const halves = l => { const h = Math.ceil(l.length / 2); return [l.slice(0, h), l.slice(h)] }
@@ -112,7 +111,7 @@ const scene = p => {
     // Around the words the sky once more, without stars: one before a line looks like a dot of the text
     work: () => disc(stars()) + (isMain ? rect(words.left - 14, words.y, words.end - words.left + 28, words.h, url('s')) : '') + (low ? '' : oval(isMain ? cx : (p.words.left + w) / 2, 50, w * (isMain ? 0.46 : 0.4), 62, url('q'))) + disc(halo(VALLEY * (low ? 0.9 : 2.7), VALLEY * (low ? 0.8 : 2.1), VALLEY - R)),
     ask: () => disc(raysOf(url, low ? 190 : 460) + halo(R * 3.2, R * 2.2)),
-    alert: () => disc(halo(R * 2.6, R * 1.75) + `<g ${move('m', 3, 12, k => `opacity:${(0.78 + 0.22 * wave(k)).toFixed(3)}`)}>${fireOf(url, R, low ? 40 : 72)}</g>`),
+    alert: () => disc(halo(R * 2.6, R * 1.75) + `<g ${move('m', 3, 12, k => breath(0.56, k))}>${fireOf(url, R, low ? 40 : 72)}</g>`),
     done: () => disc(halo(R * 4, R * 2.4)),
   }[mode]()
 

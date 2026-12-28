@@ -1,6 +1,6 @@
 // 10: the lit sign over an airport walkway. The arrow says whose turn it is
-import { ease, many, marksOf, pairs, rect, skin, u } from '../base.mjs'
-import { block, f1, figuresOf, fit, grad, H, isLongAsk, rowOf, text, widthOf, wordsOf } from '../kit.mjs'
+import { breath, ease, inked, many, marksOf, pairs, rect, skin, u } from '../base.mjs'
+import { block, f1, figuresOf, fit, grad, H, isLongAsk, loud, rowOf, text, widthOf, wordsOf } from '../kit.mjs'
 
 const LOOK = {
   work: { a: '#2a2f37', b: '#1b1f25', tileA: '#363c46', tileB: '#23282f', ink: '#fff', soft: '#b9c1cc', name: '#b9c1cc', value: '#fff', mark: '#fff', plate: '#0f1216', plateInk: '#fff', plateSoft: '#b9c1cc', hot: '#d81e27', hotInk: '#fff', dark: '#14171b', edge: '#eef1f5', bulb: '#fff', halo: '#aab3bf', ground: ['#1b1f25', '#2a2f37', '#1b1f25'] },
@@ -54,7 +54,6 @@ const scene = p => {
   const name = { font: 'segoe600', size: 14 }, value = { font: 'segoe700', size: isSmall ? 21 : 23 }
   const rowIn = (least, pad, skip, more = 0) => rowOf(s, x, right - x - (plate ? plate + 12 : 0) + more, { name, value, skip, gap: [least, 44], pad })
   // No figure in trouble may be lost: rather the row gets tighter, at last without Tasks (the squares still tell them)
-  const loud = list => list.filter(i => i.isHot).length
   const rows = [rowIn(isSmall ? 14 : 18, 8, isSmall ? [] : ['plan']), rowIn(6, 3, isSmall ? [] : ['plan']), rowIn(6, 3, ['plan']), rowIn(3, 2, ['plan'], plate && 8)]
   const row = pairs(p, rows.find(l => loud(l) === loud(figuresOf(s))) ?? rows[2], 158, { name, value })
 
@@ -62,14 +61,14 @@ const scene = p => {
   const squares = (left, top, wide, ink) => {
     const { n, done, now } = marksOf(p, wide, 3), gap = n > 12 ? 1.5 : 4, cell = (wide - gap * (n - 1)) / n
     return many(n, i => i === now
-      ? `<rect ${move('n', 2.5, 10, k => `opacity:${(0.675 + 0.325 * Math.cos(2 * Math.PI * k)).toFixed(3)}`)} x="${f1(left + i * (cell + gap) + (n > 12 ? 0 : 1))}" y="${n > 12 ? top : top + 1}" width="${f1(cell - (n > 12 ? 0 : 2))}" height="${n > 12 ? 10 : 8}" fill="${n > 12 ? ink : 'none'}" ${n > 12 ? '' : `stroke="${ink}" stroke-width="2"`}/>`
+      ? `<rect ${move('n', 2.5, 10, k => breath(0.35, k))} x="${f1(left + i * (cell + gap) + (n > 12 ? 0 : 1))}" y="${n > 12 ? top : top + 1}" width="${f1(cell - (n > 12 ? 0 : 2))}" height="${n > 12 ? 10 : 8}" fill="${n > 12 ? ink : 'none'}" ${n > 12 ? '' : `stroke="${ink}" stroke-width="2"`}/>`
       : rect(left + i * (cell + gap), top, cell, 10, ink, i < done ? '' : 'fill-opacity=".24"'))
   }
   // The plate: tasks and the squares. Narrow: the figure goes into the row and the squares under the pictogram
   const px = w - 14 - plate
   const tasks = plate && figuresOf(s)[0]
   const count = tasks && fit(tasks.value, 'segoe700', { width: plate - 24, max: 50, lines: 1 })
-  const told = (soft, draw = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })) => draw(px + plate / 2, 46, 'Tasks', { size: 17, anchor: 'middle' }, soft) + text(px + plate / 2, 90 + count.size * 0.36, tasks.value, { size: count.size, font: 'segoe700', fill: c.plateInk, anchor: 'middle', track: -0.5 })
+  const told = (soft, draw = inked) => draw(px + plate / 2, 46, 'Tasks', { size: 17, anchor: 'middle' }, soft) + text(px + plate / 2, 90 + count.size * 0.36, tasks.value, { size: count.size, font: 'segoe700', fill: c.plateInk, anchor: 'middle', track: -0.5 })
   const things = plate ? [...row, { key: 'plan', left: px + 6, width: plate - 12, y: 14, h: TALL - 28,
     svg: rect(px, 14, plate, TALL - 28, c.plate, 'rx="4"') + `<rect x="${px + 0.5}" y="14.500" width="${plate - 1}" height="${TALL - 29}" rx="3.500" fill="none" stroke="#fff" stroke-opacity=".12"/>` + told(c.plateSoft) + squares(px + 14, 138, plate - 28, c.plateInk),
     light: () => rect(px + 1, 15, plate - 2, TALL - 30, c.plateInk, `rx="4" fill-opacity=".1" stroke="${c.plateInk}" stroke-width="1.500"`) + told(c.plateInk, p.arrow) }] : row

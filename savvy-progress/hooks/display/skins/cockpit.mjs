@@ -1,7 +1,7 @@
 // 8: the car's cluster at night. Two gauges, what is left of the cache and to the handoff, and the lit screen between them. While the work
 // goes on the engine runs: the needles tremble and a light goes along the finished steps. He clicks a gauge to set what it shows
-import { flat, line, many, marksOf, oval, rect, skin, u } from '../base.mjs'
-import { block, f1, figuresOf, fit, glow, grad, isLongAsk, modeOf, text, widthOf, wordsOf } from '../kit.mjs'
+import { breath, flat, inked, line, many, marksOf, oval, rect, skin, u } from '../base.mjs'
+import { block, f1, figuresOf, fit, glow, grad, isLongAsk, listsOf, loud, modeOf, text, widthOf, wordsOf } from '../kit.mjs'
 
 const LOOK = {
   work: { house: '#0a0c10', screenA: '#142233', screenB: '#0a1018', shine: 0.08, slot: '#04070b', light: '#8fdcff', core: '#ffffff', faceA: '#0d1219', faceB: '#1b2a3a', num: '#d5e6f5', scale: '#7fb4d6', needle: '#eaf8ff', glow: '#59c3ff',
@@ -22,7 +22,6 @@ export const spot = (r, deg) => [f1(r * Math.sin(deg * Math.PI / 180)), f1(-r * 
 export const arc = (r, a, b) => `M${spot(r, a).join(' ')}A${f1(r)} ${f1(r)} 0 0 1 ${spot(r, (a + b) / 2).join(' ')}A${f1(r)} ${f1(r)} 0 0 1 ${spot(r, b).join(' ')}`
 // A soft light around a line, without a filter
 export const halo = (d, width, color, k = 1, soft = [[22, 0.03], [17, 0.035], [12, 0.045], [8, 0.06], [4, 0.09]]) => soft.map(([more, o]) => line(d, color, f1(width + more), `stroke-linecap="round" stroke-opacity="${f1(o * k * 100) / 100}"`)).join('')
-export const breath = (least, k) => `opacity:${((1 + least) / 2 + (1 - least) / 2 * Math.cos(2 * Math.PI * k)).toFixed(3)}`
 
 // A trouble whose headline needs more than one line
 const isTall = (s, font, room) => Boolean(s.alert) && widthOf(s.alert.say, font, 22) > room
@@ -64,16 +63,13 @@ export const tell = (s, { x, y, room, height, font, font2 = 'segoe600', ink, sof
 
 // `rowOf` for figures that are not two lines of text: `size` says how wide one is
 export const spread = (s, x, room, size, [least, most], { skip = [], extra = [], max = 9 } = {}) => {
-  const tries = [extra, extra.filter(e => e !== 'minor'), extra.filter(e => e !== 'chats'), []].map(e => figuresOf(s, 9, e))
-    .concat([5, 4, 3, 2, 1].map(n => figuresOf(s, n))).map(l => l.filter(i => i.key !== 'plan' && !skip.includes(i.key))).filter(l => l.length <= max)
+  const tries = listsOf(s, extra).map(l => l.filter(i => i.key !== 'plan' && !skip.includes(i.key))).filter(l => l.length <= max)
   const sum = l => l.reduce((a, i) => a + size(i), 0)
   const list = tries.find(l => sum(l) + (l.length - 1) * least <= room) ?? tries.at(-1)
   const between = Math.min(most, (room - sum(list)) / Math.max(1, list.length - 1))
   let left = x
   return list.map(i => { const got = { ...i, left, width: size(i) }; left += size(i) + between; return got })
 }
-// How many figures in trouble a row holds: none of them may be lost, rather the row gets tighter
-export const loud = list => list.filter(i => i.isHot).length
 
 // What a click on the thing opens, on a pill in its foot
 export const key = ({ c }, x, y, label, ground, wide = 66, tall = 23) => rect(x - wide / 2, y - tall / 2, wide, tall, ground, `rx="${tall / 2}" stroke="${c.bulb}" stroke-width="1.500"`) + text(x, y + 5, label, { size: 14, font: 'segoe700', fill: '#fff', anchor: 'middle' })
@@ -89,7 +85,7 @@ const scaleOf = it => {
   return { max, step: max <= 200 ? 50 : max <= 500 ? 100 : 200 }
 }
 // The value and the name in the foot of a gauge
-const lettersOf = (it, R, isPlain, value, name, draw = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })) =>
+const lettersOf = (it, R, isPlain, value, name, draw = inked) =>
   text(0, isPlain ? 55 : R * 0.808 + 4, it.value, { size: R < 78 ? 21 : 27, font: 'din700', fill: value, anchor: 'middle' }) + draw(0, isPlain ? 36 : R * 0.513 + 5, it.name, { size: 13, font: 'din700', anchor: 'middle' }, name)
 // One gauge around 0 0. `isPlain`: without the numbers, `isBare`: without any letters. The numbers stand outside the scale, so the needle
 // never covers one. `quiver` goes on the needle, `beat` on the ring of one in trouble
@@ -194,7 +190,7 @@ const scene = p => {
   const { size, taskWidth, figures } = rows.find(r => loud(r.figures) + loud(dials) === loud(all)) ?? rows[2]
   const total = figures.length ? figures.at(-1).left + figures.at(-1).width - x0 : taskWidth
   const shift = isOne ? 0 : (room - total) / 2
-  const put = (x, i, big, ink, soft, name = (x, y, t, o, fill) => text(x, y, t, { ...o, fill })) => text(x, 144, i.value, { size: big, font: 'din700', fill: ink }) + name(x, 160, i.name, { size: big === size ? 14 : 13, font: 'din700' }, soft)
+  const put = (x, i, big, ink, soft, name = inked) => text(x, 144, i.value, { size: big, font: 'din700', fill: ink }) + name(x, 160, i.name, { size: big === size ? 14 : 13, font: 'din700' }, soft)
   const figure = (i, left, width, big, pad = 0) => {
     const tag = (more = 0, o = '') => rect(left, 125.5, width + more, 41, o ? (s.alert ? c.hotInk : '#fff') : c.hot, `rx="6" ${o}`)
     return {

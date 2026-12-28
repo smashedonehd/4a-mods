@@ -1,8 +1,7 @@
 // 12: the lighthouse. The beam goes round while the work does, and stops on what is wanted of him. The lamps on the shore are the plan
-import { at, curve, ease, feather, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
+import { at, breath, CHIP, curve, ease, feather, flat, inline, line, many, mix, oval, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, figuresOf, glow, grad, H, isLongAsk } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const LAMP = {
   work: { sky: ['#0a1530', '#18305a', '#39638b'], sea: ['#2f587f', '#122a4b'], rock: ['#1d3150', '#0a1427'], land: ['#0d1b32', '#060d1b'], tower: ['#33455f', '#a3b5cc', '#42566f'], band: '#14233d', glass: '#fff0bd', beam: ['#ffe5ab', '#ffe9b0'],
     ink: '#fff', soft: '#dbe6f3', name: '#b9c9dd', value: '#fff', ...CHIP, dark: '#050b17', edge: '#dbe6f3', bulb: '#fff0bd', halo: '#ffe5ab' },
@@ -50,11 +49,11 @@ const scene = p => {
   // Lower where the words begin near the tower, and where a long question has three lines
   const down = low ? 1.1 : isSmall ? (mode === 'ask' && isLongAsk(s) ? 1.6 : 1.02) : 0.64
   // The light ends under the edge of the land: further down it would shine through at the round corner of the picture
-  const light = mode === 'done' ? '' : mode === 'work' ? `<g mask="${url('q')}">${from(`<g ${move('m', 16, 32, k => `transform:scaleX(${wave(k).toFixed(3)});opacity:${(0.775 + 0.225 * wave(k)).toFixed(3)}`)}>${beam(-0.03, 0.1, 0.13, 0.34)}${shine(16, 0.55)}</g>`)}</g>`
+  const light = mode === 'done' ? '' : mode === 'work' ? `<g mask="${url('q')}">${from(`<g ${move('m', 16, 32, k => `transform:scaleX(${wave(k).toFixed(3)});${breath(0.55, k)}`)}>${beam(-0.03, 0.1, 0.13, 0.34)}${shine(16, 0.55)}</g>`)}</g>`
     : `<g clip-path="${url('y')}">${from(beam(low || isSmall ? -0.42 : -0.27, down, 0.24, 1))}</g>`
   // The lamp flashes when the beam comes round to the eye, and blinks in a trouble
   const pulse = mode === 'work' ? move('l', 16, 32, k => `opacity:${(0.6 + 0.4 * ease(1 - Math.abs(k - 0.25) / 0.11)).toFixed(3)}`)
-    : mode === 'alert' ? move('l', 1.5, 6, k => `opacity:${(0.675 + 0.325 * wave(k)).toFixed(3)}`) : ''
+    : mode === 'alert' ? move('l', 1.5, 6, k => breath(0.35, k)) : ''
   const halo = mode === 'done' ? oval(w * 0.66, SEA, w * 0.4, low ? 40 : 70, url('h')) : oval(lx, ly, 62 * k, 62 * k, url('h'), pulse)
   const bloom = mode === 'done' ? '' : oval(lx, ly, 24 * k, 24 * k, url('h'), pulse)
   // Where the standing beam falls on the water, the sea is lit as well
@@ -88,7 +87,7 @@ const scene = p => {
     const glass = more => `<path d="M-2.600 -14.500H2.600L1.900 -8.500H-1.900Z" ${more}/>`
     return `<g transform="translate(${f1(x)} ${f1(y)}) scale(${size.toFixed(2)})">${i < done && mode !== 'done' ? oval(0, -11.5, 11, 11, url('h'), 'opacity=".75"') : ''}` +
       `<path d="M-0.700 1V-8.500H0.700V1ZM-3.500 -14.500L0 -17.500L3.500 -14.500Z" fill="${c.land[1]}"/>${glass(`fill="${i >= done ? c.land[0] : mode === 'done' ? '#fffbe0' : c.glass}" stroke="${c.land[1]}" stroke-width=".8"`)}` +
-      (i === now ? glass(`fill="none" stroke="${c.glass}" stroke-width="1.100" ${move('n', 3, 8, k => `opacity:${(0.625 + 0.375 * wave(k)).toFixed(3)}`)}`) : '') + '</g>'
+      (i === now ? glass(`fill="none" stroke="${c.glass}" stroke-width="1.100" ${move('n', 3, 8, k => breath(0.25, k))}`) : '') + '</g>'
   })
 
   return {

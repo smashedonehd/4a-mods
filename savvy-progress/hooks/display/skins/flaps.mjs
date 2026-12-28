@@ -1,7 +1,7 @@
 // 5: the split-flap board of a station. While the work goes on, the blank flaps at the end of the first row and the one in the corner turn
 // through a few letters, as if the next line were on its way
 import { flat, many, rect, skin, u } from '../base.mjs'
-import { chatsOf, css, esc, f1, figuresOf, fit, glow, grad, isLongAsk, text, widthOf, wordsOf } from '../kit.mjs'
+import { bind, chatsOf, css, esc, f1, figuresOf, fit, glow, grad, isLongAsk, text, widthOf, wordsOf } from '../kit.mjs'
 
 // Upper half from t1 to t2, lower half from b1 to b2, letters, the light on the upper edge
 const FLAP = {
@@ -22,7 +22,7 @@ const LOOK = {
 // ---- What the two boards share: they measure their letters in cells and in dots, not in ems
 // Lines at most `room` wide by the measure `size`, at most `max`, about equally long; the rest is cut after a whole word
 export const fold = (words, room, size, max) => {
-  const all = words.replace(/(^| )(\p{L}) (?=\S)/gu, '$1$2\u00a0').replace(/(^|\s)(\d+) (?=\p{L})/gu, '$1$2\u00a0').split(' ')
+  const all = bind(words).split(' ')
   const into = most => all.reduce((lines, word) => {
     const next = lines.at(-1) ? `${lines.at(-1)} ${word}` : word
     return !lines.at(-1) || size(next) <= most ? [...lines.slice(0, -1), next] : [...lines, word]

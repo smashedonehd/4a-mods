@@ -1,9 +1,8 @@
 // 21: the hourglass. While the work goes on it rocks on its side in the ring and no time runs; when it is his turn it stands and the sand
 // falls: the upper half holds what is left of the cache. The studs on the ring are the plan
-import { at, ease, feather, flat, line, many, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
-import { f1, figuresOf, glow, grad, rowOf, widthOf } from '../kit.mjs'
+import { at, breath, CHIP, ease, feather, flat, line, many, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
+import { f1, figuresOf, glow, grad, loud, rowOf, widthOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const HOUR = {
   work: { wall: ['#0c1230', '#1a2759', '#2f4686'], lit: '#7f9fff', outline: '#dfe9ff', wood: ['#30437c', '#141d42'], rim: '#9db7ff', brass: ['#141c3c', '#4d62a0', '#a9bdf2', '#f2f6ff'], glass: '#d5e3ff', sand: ['#fff0c9', '#d9bd88', '#8d7a68'],
     ink: '#fff', soft: '#dbe4ff', name: '#b9c6ea', value: '#fff', ...CHIP, dark: '#090d23', edge: '#e6ecff', bulb: '#eaf0ff', halo: '#7f9fff' },
@@ -72,7 +71,6 @@ const figures = (p, y) => {
   const { s, w, isSmall } = p, x = leftOf(p), end = isSmall ? w - 16 : endOf(p) + 6
   const name = { font: 'segoe600', size: 14 }, value = { font: 'segoe700', size: 21 }, big = { font: 'segoe700', size: 25 }
   const [first] = figuresOf(s), plan = first.key === 'plan' && { ...first, x, left: x, width: Math.max(widthOf(first.name, name.font, 14), widthOf(first.value, big.font, 27)) }
-  const loud = list => list.filter(i => i.isHot).length
   const rowIn = (isWith, least, pad) => { const from = plan && isWith ? x + plan.width + least + 6 : x; return { plan: isWith && plan, row: rowOf(s, from, end - from, { name, value, skip: ['plan'], gap: [least, 40], pad }) } }
   const rows = [[true, 17, 8], [true, 12, 5], [false, 12, 6], [false, 12, 3]].map(a => rowIn(...a)), got = rows.find(r => loud(r.row) === loud(figuresOf(s))) ?? rows[3]
   return [...(got.plan ? pairs(p, [got.plan], y, { name, value: big }) : []), ...pairs(p, got.row, y, { name, value })]
@@ -94,10 +92,10 @@ const scene = p => {
   })
 
   // The ring it hangs in, with a stud for each step of the plan, on its foot
-  const breath = now < 0 ? '' : move('n', 3, 8, t => `opacity:${(0.625 + 0.375 * Math.cos(2 * Math.PI * t)).toFixed(3)}`)
+  const pulse = now < 0 ? '' : move('n', 3, 8, t => breath(0.25, t))
   const studs = many(n, i => {
     const a = ((i + 0.5) / n) * Math.PI * 2 - Math.PI / 2, r = n > 12 ? 2.7 : low ? 4.4 : 3.4, q = `cx="${f1(Math.cos(a) * R)}" cy="${f1(Math.sin(a) * R)}"`
-    return `<circle ${q} r="${i < done || i === now ? r + 1 : f1(r * 0.62)}" fill="${c.brass[0]}"/>` + (i < done ? `<circle ${q} r="${r}" fill="${url('v')}"/>` : i === now ? `<circle ${breath} ${q} r="${r}" fill="none" stroke="${c.brass[3]}" stroke-width="1.600"/>` : '')
+    return `<circle ${q} r="${i < done || i === now ? r + 1 : f1(r * 0.62)}" fill="${c.brass[0]}"/>` + (i < done ? `<circle ${q} r="${r}" fill="${url('v')}"/>` : i === now ? `<circle ${pulse} ${q} r="${r}" fill="none" stroke="${c.brass[3]}" stroke-width="1.600"/>` : '')
   })
   const stand = `<path d="M-13 ${R - 3}Q-15 ${R + 7} -30 ${R + 10}V${R + 13}H30V${R + 10}Q15 ${R + 7} 13 ${R - 3}Z" fill="${url('m')}"/>${rect(-30, R + 10, 60, 0.9, c.brass[3], 'opacity=".75"')}` +
     ringOf(p)

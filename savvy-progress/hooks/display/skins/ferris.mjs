@@ -1,9 +1,8 @@
 // 20: a Ferris wheel at night by the water. It turns while the work goes on; when it is his turn it stands, a cabin is open at the
 // bottom, and the ring of its bulbs floods the evening over the words. The plan is the light in the wheel, a sector for each step
-import { at, flat, line, many, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
+import { at, CHIP, flat, line, many, mix, oval, pairs, rect, rnd, say, skin, u } from '../base.mjs'
 import { f1, figuresOf, glow, grad, rowOf, text, widthOf } from '../kit.mjs'
 
-const CHIP = { hot: '#cf1a24', hotInk: '#fff' }
 const FAIR = {
   work: {
     sky: ['#070a24', '#17235c', '#6872c4'], cloud: '#a3a8ee', far: ['#4d5eab', '#36478a'], near: ['#1d2a5e', '#121a40'], town: '#0b1130', win: '#cfe0ff', water: ['#2c3f86', '#101a45', '#060a20'], quay: ['#26366f', '#0a0f2a'],
