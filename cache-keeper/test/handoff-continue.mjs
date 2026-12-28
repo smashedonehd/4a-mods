@@ -3900,6 +3900,89 @@ await check('a handoff that ages out on the way to /clear clears nothing', async
   says(s, /^toast:The last handoff is older than 12 hours/)
 })
 
+await check('back with /resume in the chat whose handoff is still written: it is that chat\'s own once it is in, and what ran there meanwhile makes it out of date', async () => {
+  const works = { typed: async (s) => (await typeIn(s, 'new work'), await ranTurn(s)), report: async (s) => (await peer(s, 'done'), await ranTurn(s)) }
+  const ways = {
+    nothing: async (_s, go) => (await go('b'), await go('a')),
+    typed: async (s, go) => (await go('b'), await go('a'), await works.typed(s)),
+    report: async (s, go) => (await go('b'), await go('a'), await works.report(s)),
+    inB: async (s, go) => (await go('b'), await works.typed(s), await go('a')),
+    gone: async (s, go) => (await go('b'), await go('a'), await works.typed(s), await go('b')), // and back only once it is in
+  }
+  for (const [args, [name, way]] of ['', 'keep'].flatMap((a) => Object.entries(ways).map((w) => [a, w]))) {
+    const id = `back${args}${name}`
+    const { s, write, clears, writes } = await waiting('/w/' + id, id + 'a-0')
+    await s.run('handoff', args)
+    const go = (chat) => s.clearChat(`${id}${chat}-0`, 'resume')
+    await way(s, go)
+    s.log.length = 0
+    await write()
+    assert.equal(clears(), 0, id)
+    says(s, name === 'gone' ? /^toast:The handoff of the chat you left is saved at .*continue in that chat clears it/ : /^toast:The handoff is saved at .*continue clears this chat/)
+    if (name === 'gone') await go('a')
+    assert.equal(await bandLabel(s), 'clear and continue', id)
+    // The handoff's file knows it too
+    const isFresh = ['nothing', 'inB'].includes(name)
+    assert.equal(!!latestOf('/w/' + id, id + 'a').isStale, !isFresh, id)
+    await goOnIn(s)
+    if (!isFresh) await write()
+    assert.deepEqual([clears(), writes(), s.asked], [1, [isFresh ? 'write 1' : 'write 2'], []], id)
+  }
+})
+
+await check('a chat gone to and come back from, cleared, then its old self resumed: each files its handoff under its own id', async () => {
+  const cwd = '/w/backid'
+  const s = await saveAs(cwd, 'backid01-0', 'chat A')
+  for (const [id, source] of [['backid02-0', 'resume'], ['backid01-0', 'resume'], ['backid03-0', 'clear'], ['backid01-0', 'resume']]) await s.clearChat(id, source)
+  await goOnIn(s)
+  assert.deepEqual([s.asked, whoSent(s), s.prompts.length], [[], ['chat A'], 1], 'its own, no question')
+  await s.run('handoff', 'keep')
+  assert.match(latestOf(cwd, 'backid01').fid, /^backid01-0:/)
+  assert.equal(latestFor(cwd, 'backid03'), undefined)
+})
+
+await check('the toast about the handoff of a chat you left promises no continue there when its latest copy could not be written, and names the draft when it was not written at all', async () => {
+  const { s, write } = await waiting('/w/nocopy', 'nocopy01-0')
+  const { write: put } = s.fs
+  s.fs.write = async (p, t) => {
+    if (p.includes('/latest-')) throw new Error('EPERM')
+    return put(p, t)
+  }
+  await s.run('handoff')
+  await s.clearChat('nocopy02-0', 'resume')
+  await write()
+  says(s, /^toast:The handoff of the chat you left is saved at \S+\.md\. Its latest copy could not be written/)
+  assert.ok(!s.log.some((l) => /continue in that chat/.test(l)), s.log.join(' | '))
+  // Back in that chat it is at hand all the same, and the toast says so
+  await s.run('handoff', 'keep')
+  await s.clearChat('nocopy03-0', 'resume')
+  await s.clearChat('nocopy02-0', 'resume')
+  s.log.length = 0
+  await write()
+  says(s, /^toast:The handoff is saved at \S+\.md\. \/handoff continue clears this chat/)
+  await goOnIn(s)
+  assert.deepEqual([clearsOf(s), s.asked], [1, []])
+  // Failed at the end: the draft is the other chat's no more than its card is
+  const open = []
+  const c = await boot('/w/nodraft', 'nodraft1-0', { fork: () => new Promise((r) => open.push(r)) })
+  await c.run('handoff')
+  await c.clearChat('nodraft2-0', 'resume')
+  await c.run('handoff', 'keep')
+  T += 7e3
+  open[0]({ isAnswered: true, text: '# Session Handoff\nno sections' })
+  await settle()
+  says(c, /^toast:The handoff of the chat you left was not written: the handoff lacks .* A draft is at \S+nodraft1\.draft\.md\./)
+  const card = texts(await c.render())
+  assert.match(card, /5\. Writing the handoff +[━─ ]*7 s/, 'its own step goes on, with its own seconds')
+  assert.match(card, /✓ +4\./)
+  assert.doesNotMatch(card, /✓ +[56]\./)
+  open[1]({ isAnswered: false, reason: 'api-error' })
+  await settle()
+  const failed = texts(await c.render())
+  assert.match(failed, /nodraft2\.draft\.md/)
+  assert.ok(!failed.includes('nodraft1'), failed)
+})
+
 await check('a reload while what was held is being sent loses and doubles none of it', async () => {
   const { s, write, writes } = await waiting('/w/late7', 'late0080-0')
   await s.run('handoff')

@@ -24,6 +24,7 @@ function errText(err, max = 100) {
 }
 
 let runs = 0 // the last number given out for S.chat.ran
+const chats = new Map() // the chats left with /resume, by id: back in one, it stands as it was left
 
 // This session
 const S = {
@@ -917,7 +918,9 @@ async function runPipeline($, after = 'ask') {
   // Both stay this handoff's when the person goes to another chat
   const p = P
   const { chat } = S
-  const isLeft = () => S.chat !== chat
+  const isLeft = () => P !== p // also once back in that chat: this run's card and what follows it went with the leaving
+  const isHere = () => S.chat === chat
+  const whose = () => (isHere() ? 'The handoff' : 'The handoff of the chat you left')
   Object.assign(p, { phase: 'working', pending: '', after, steps: freshSteps(), file: '', draft: '', words: 0, error: '', ran: chat.ran })
   H.clearDue = false
   startTicker($)
@@ -980,8 +983,11 @@ async function runPipeline($, after = 'ask') {
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
     // Something ran while it was written
     if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
-    if (isLeft()) return void $.ui.toast(`The handoff of the chat you left is saved at ${saved.path}. /${names.handoff} continue in that chat clears it and goes on with it.`, { timeoutMs: 15000 })
-    Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, ran: p.ran, at: now, fromDisk: false, kept: false })
+    if (isHere()) Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, ran: p.ran, at: now, fromDisk: false, kept: false })
+    if (isLeft()) {
+      const next = isHere() ? 'continue clears this chat' : 'continue in that chat clears it'
+      return void $.ui.toast(`${whose()} is saved at ${saved.path}. ${isHere() || saved.file ? `/${names.handoff} ${next} and goes on with it.` : 'Its latest copy could not be written, so that chat does not find it.'}`, { timeoutMs: 15000 })
+    }
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'
     if (P.after === 'clear') {
@@ -996,7 +1002,7 @@ async function runPipeline($, after = 'ask') {
       await settleHold($)
     }
   } catch (err) {
-    if (isLeft()) return void $.ui.toast(`The handoff of the chat you left was not written: ${errText(err)}.${p.draft ? ` A draft is at ${p.draft}.` : ''}`, { timeoutMs: 15000 })
+    if (isLeft()) return void $.ui.toast(`${whose()} was not written: ${errText(err)}.${p.draft ? ` A draft is at ${p.draft}.` : ''}`, { timeoutMs: 15000 })
     // Taken over: what is held waits for that module's handoff
     if (!(await keepDue($, ''))) return
     const i = p.steps.findIndex((s) => s.status === 'run')
@@ -2640,8 +2646,11 @@ export function register(on, options) {
     // The event names the new chat; after /resume and /branch $.session.id() still gives the old one here
     const id = e.session_id || S.id
     const isLeft = e.source === 'resume' && id !== S.id
-    if (isLeft) S.chat = { id, ran: ++runs }
-    else S.chat.id = id
+    if (isLeft) {
+      chats.set(S.id, S.chat)
+      S.chat = chats.get(id) || { id, ran: ++runs }
+      chats.delete(id)
+    } else S.chat.id = id
     S.lastActivity = 0
     S.keepWarm = false
     // A new chat: a hidden offer and a closed card start over; a handoff being
