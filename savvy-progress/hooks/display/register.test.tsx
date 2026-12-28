@@ -110,6 +110,11 @@ test('no skin costs one look at the choice for each drawing of the band and noth
   expect(await said(() => hook('classic.SessionStart')($, { source: 'clear' }, pass))).toEqual(['state.set skin'])
 })
 
+test('a start goes on with the store and the state out of reach: the rest of the mod starts after it', async () => {
+  const lost = () => Promise.reject(new Error('locked'))
+  await startDisplay({ store: { get: lost }, state: { get: lost, set: lost } } as never)
+})
+
 test('nothing new: no picture is drawn; something new: it is drawn once, and the string that was there stays when it looks the same', async () => {
   // The hooks run in here, for the mod that is mounted has skins of its own, whose drawings nobody can count
   const first = SKINS[0]!, { draw } = first, hook = hooksOf()
@@ -722,7 +727,10 @@ test('a clear takes the question and leaves the skin, though the state is empty 
   await lay(ui)
   await click(ui, 'ask')
   expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['ask', true])
+  const before = w.wrote.length
   await $.session.end({ reason: 'clear' } as never)
+  // The end of a session is short, and its state goes anyway
+  expect(w.wrote.slice(before).filter(([key]) => ['question', 'bell', 'skin'].includes(key))).toEqual([])
   w.wipe()
   const wrote = w.wrote.length
   await $.classic.SessionStart({ source: 'clear' } as never)

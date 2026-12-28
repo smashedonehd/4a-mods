@@ -2062,7 +2062,6 @@ export const register: Register = (on, options) => {
   // A reported list is not carried over a /clear: the row is then the runs still at work.
   // An open one is kept aside for a handoff, with the titles its runs had started.
   on('session.end', async ($, e, next) => {
-    await endDisplay($, e.reason)
     // A linked session goes on under a new id after a clear; between turns its end, or that of a worker in a terminal, is told already
     if (w.isOn && (w.rec.isLinked || isInteractive ? w.rec.status === 'running' : e.reason !== 'clear')) {
       try {
@@ -2089,6 +2088,7 @@ export const register: Register = (on, options) => {
         // The end's short bound ran out: the engine's own clear takes the state
       }
     }
+    await endDisplay($, e.reason)
     return next(e)
   })
 

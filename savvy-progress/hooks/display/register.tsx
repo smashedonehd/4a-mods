@@ -94,7 +94,7 @@ type Read = [usage: SessionUsage, agents: Agents, cli: boolean, shared: Shared |
 let lastRead: Read | undefined
 let isClicked = false
 const failed = new Set<string>() // the displays that threw, each told once
-let lastClick = 0
+let lastClick = '' // what was clicked, and when
 let grownAt = 0 // the click that made the small wheel large
 // The width of the picture in px: 8 to a cell until the ruler and the glass have told, then corrected twice at most for each width of the band
 let width = 0
@@ -244,7 +244,7 @@ async function endAsk($: any, behind = '') {
 
 // Called by the mod's own hooks: an event without a matcher takes one hook of a mod
 export async function startDisplay($: EngineInterface) {
-  const kept = await $.store.get('skin').catch(async () => (await $.state.get(SKIN_REF)).value)
+  const kept = await $.store.get('skin').catch(async () => (await $.state.get(SKIN_REF)).value).catch(() => undefined)
   if (!picks) skin = knownOf(kept)
   // A reload forgets the question
   if (isOn()) ask ||= clean((await $.state.get(QUESTION_REF).catch(() => undefined))?.value)
@@ -255,7 +255,11 @@ export async function turnDisplay($: EngineInterface) {
   await endAsk($)
 }
 export async function endDisplay($: EngineInterface, reason: string) {
-  await endAsk($)
+  // The state goes with a /clear, whose end is short: nothing is written
+  if (reason === 'clear') {
+    ask = ''
+    if (face === 'ask') face = 'main'
+  }
   // Turned off: plugin-toggles offers the tab Skins no longer
   if (reason === 'unload') await $.state.set(SKIN_REF, '').catch(() => {})
 }
@@ -306,8 +310,9 @@ export function registerDisplay(on: On) {
       const key = last?.zones.find(z => spot(z.key) === e.element)?.key
       if (!key) return next(e)
       const { clickedAt } = e.data as { clickedAt: number }
-      if (clickedAt === lastClick) return {}
-      lastClick = clickedAt
+      // The same click told twice
+      if (`${e.element} ${clickedAt}` === lastClick) return {}
+      lastClick = `${e.element} ${clickedAt}`
       // The large wheel comes to stand under the pointer: the rest of a double click must not open its face
       if (key === 'wheel' && clickedAt - grownAt < 400) return {}
       if (key === 'wheel' && isLow()) grownAt = clickedAt
