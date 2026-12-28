@@ -92,7 +92,7 @@ When Claude names no model all the same, a `general-purpose` or `claude` agent g
 
 ## Tests of fixes
 
-One rule in the system prompt of every chat, about 70 tokens (0.4.1): if the project has tests, a fix of logic starts with a failing one there, not in a scratch script. Then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green. Changes of look or text need none. A subagent does not read the system prompt of the chat, so the rule also has Claude tell it to one that fixes logic. Before, only the orders to fix after a review asked for a test, so a fix you asked for in the chat itself began without the rule.
+One rule in the system prompt of every chat, about 70 tokens (0.4.1): if the project has tests, a fix of logic starts with a failing one there, not in a scratch script. Then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green. Changes of look or text need none. An agent with a prompt of its own does not read it, so the rule also has Claude tell a subagent that fixes logic the same. Before, only the orders to fix after a review asked for a test, so a fix you asked for in the chat itself began without the rule.
 
 It is a request: nothing checks that the test came first, or that there is one. The kept tests are run by you, by a CI, or by Next Step itself, once you set them with `/next-step tests`.
 
