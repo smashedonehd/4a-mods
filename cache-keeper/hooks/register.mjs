@@ -3126,11 +3126,11 @@ export function register(on, options) {
   // An empty value tells that mod that the press was taken
   on('state.set', { plugin: 'savvy-progress', key: 'press' }, async ($, e, next) => {
     // Written through an atom with a shape, the value lies one level deeper
-    const work = pressWork($, (e.value && e.value.value) || e.value)
+    const work = pressWork($, e.value?.value || e.value)
     if (!work) return next(e)
     const r = await next({ ...e, value: '' })
     // Not when the write was refused: then that mod runs the command
-    if (r && r.value && r.value.isSet) {
+    if (r?.value?.isSet) {
       offHook($, async () => {
         now = await $.clock.now()
         await work()
