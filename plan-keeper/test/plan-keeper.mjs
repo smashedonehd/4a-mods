@@ -3066,6 +3066,57 @@ test('a wrap-up that stops on a question keeps the last step open over its turn 
   assert.equal(disk.text(path), BOTH)
 })
 
+// The order of calls of a real chat: a background agent does the running step, and every turn meanwhile ends in a wrap-up
+const WRAP = 'mcp__ccd_turn__wrap_up'
+const IMPORT = (status = 'in_progress') => [{ content: 'Import the old orders', status }, { content: 'Send the receipts', status: 'pending' }]
+async function delegated() {
+  const disk = makeFs({})
+  const s = await boot(disk, { sid: 's1' })
+  await s.call(UP, { items: [{ content: 'Pick a parser', status: 'completed' }, ...IMPORT()], scope: 'first_task' })
+  const path = genPath(disk)
+  s.agents.push({ id: 'a1', status: 'running' })
+  const wrap = async () => {
+    await s.call(WRAP, { recap: 'The import is running.' })
+    await s.turnEnd()
+  }
+  await wrap()
+  return { disk, s, path, wrap, box: () => disk.text(path).match(/- \[(.)\] Import/)?.[1] }
+}
+
+test('a wrap-up leaves the running step open while an agent works, also over a new list and a /clear, and checks it off once none does', async () => {
+  const { disk, s, path, wrap, box } = await delegated()
+  assert.equal(box(), ' ', 'the agent is still at it')
+  assert.match(disk.text(path), /- \[x\] Pick a parser/, 'a step the list calls done is ticked')
+  assert.equal(await denied(s), undefined, 'a step is in progress: no reminder')
+  await s.call(UP, { items: IMPORT(), scope: 'continuation' })
+  await wrap()
+  assert.equal(box(), ' ', 'listed again, wrapped up again')
+  assert.match(await s.start('clear'), /- \[ \] Import the old orders/)
+  await s.call(UP, { items: IMPORT(), scope: 'continuation' })
+  await wrap()
+  assert.equal(box(), ' ', 'the agent outlives the /clear')
+  s.agents[0].status = 'completed'
+  s.agents.fail = true
+  await wrap()
+  assert.equal(box(), ' ', 'no word on the agents')
+  s.agents.fail = false
+  await wrap()
+  assert.equal(box(), 'x')
+})
+
+test('a step a wrap-up left open for an agent ticks once the list says it is done; a list without it marks it left out and Claude is told', async () => {
+  for (const call of [{ advance: true }, { items: IMPORT('completed'), scope: 'continuation' }]) {
+    const { s, box } = await delegated()
+    await s.call(UP, call)
+    await s.turnEnd()
+    assert.equal(box(), 'x')
+  }
+  const { disk, s, path } = await delegated()
+  await s.call(UP, { items: IMPORT().slice(1), scope: 'continuation' })
+  assert.match(disk.text(path), /- \[ \] \(left out of a newer task list\) Import/)
+  assert.match(await s.batch(), /left these open items out.*\n.*Import the old orders/)
+})
+
 test('a new list completes the old list\'s running last step instead of removing it, unless it carries it on', async () => {
   const disk = makeFs({})
   const s = await boot(disk, { sid: 's1' })

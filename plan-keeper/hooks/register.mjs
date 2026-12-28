@@ -960,8 +960,9 @@ async function observe($, e, result) {
   }
   else if (t === WRAP_TOOL) {
     // The wrap-up checks the running step off, unless the turn stops on a question
+    // or an agent works on: the app then leaves its list as it is
     wrapped = true
-    if (!e.blocked && !e.ask) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
+    if (!e.blocked && !e.ask && running(tasks) && !(await busy($))) for (const x of tasks) if (x.status === 'in_progress') x.status = 'completed'
   } else return
   const changed = JSON.stringify(tasks) !== before
   if (changed) armed = moved = true
