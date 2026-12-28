@@ -46,8 +46,8 @@ const S = {
   coldRestarts: [],
   working: false,
   turnId: '', // the main loop's running (or last) turn
-  waitingSince: 0,
-  waitingFor: '',
+  askedAt: 0, // since when a prompt waits for the person, by the host's word (session.state); 0: none does
+  waitingFor: '', // what that prompt asks
   tool: '',
   lastTurnEnd: 0,
   keepWarm: false,
@@ -78,6 +78,7 @@ let mask = (s) => s
 let fleet = [] // heartbeats of every session, this one included
 const alerted = new Map() // sessionId -> state or warning key already announced
 let paneOpen = false
+let isUp = false // this session's start has read the settings and the keep warm before a reload
 let justCompacted = false
 
 // The handoff. Cache Keeper writes it itself, in six steps shown on a card
@@ -1564,12 +1565,28 @@ async function startAutoHandoff($) {
   return runPipeline($, 'auto')
 }
 
+// Stores one setting over what stands there now. This chat's copy of the others may be old, as another chat changes
+// them too, or the mod's own, when its start could not read them. In turn: two at once would each miss the other's.
+// One the store never answers holds up the next for LIVE_TIMEOUT only
+const changed = {} // the settings changed here: a start that read the saved ones just before keeps these
+let storing = Promise.resolve()
+function storeSetting($, key) {
+  changed[key] = settings[key]
+  const store = async (before) => {
+    await soon($, before)
+    const saved = await $.store.get('settings')
+    await $.store.set('settings', { ...(saved && typeof saved === 'object' ? saved : settings), [key]: settings[key] })
+  }
+  return (storing = store(storing))
+}
+
 // Auto clear or the auto handoff turned on or off: a countdown that no longer
 // counts down for the ready card's handoff stops, and what it held goes on
 async function setAutoSetting($, key, on) {
   settings[key] = !!on
   if (!countsDown(P.after)) cancelAutoClear()
-  await $.store.set('settings', settings)
+  await storeSetting($, key)
+  await share($)
   await releaseIfFree($)
   $.ui.invalidate('ui.render')
 }
@@ -1679,6 +1696,7 @@ async function setOfferAt($, choice) {
     }
   }
   await $.store.set('offerAt', choice)
+  await share($) // after a config write the reloaded module does
   return true
 }
 
@@ -1741,8 +1759,16 @@ async function cardAction($, key) {
 const SLOW_KEYS = new Set(['ck-ho-start', 'ck-ho-retry', 'ck-ho-clear', 'ck-ho-open'])
 
 // Runs `work` once the calling hook has returned, `ms` later. Never throws.
-function offHook($, work, ms = 0) {
-  $.clock.after(ms, () => void Promise.resolve().then(work).catch((err) => $.ui.toast('Handoff: ' + errText(err), { timeoutMs: 8000 })))
+function offHook($, work, ms = 0, what = 'Handoff') {
+  $.clock.after(ms, () => void Promise.resolve().then(work).catch((err) => $.ui.toast(`${what}: ` + errText(err), { timeoutMs: 8000 })))
+}
+
+// What a press in Savvy Progress's display asks of this mod, as the command does it; undefined: not for this mod
+function pressWork($, press) {
+  if (press === 'auto:on' || press === 'auto:off') return () => setAutoHandoff($, press === 'auto:on')
+  if (press === 'handoff:') return () => void handoffRequest($, afterFromArgs(''))
+  const [, hours] = /^warm:(off|[\d.]+)$/.exec(press) || []
+  if (hours === 'off' || Number(hours) > 0) return () => setKeepWarm($, hours)
 }
 
 async function cardPress($, key) {
@@ -1860,6 +1886,7 @@ const keepWarmPress = ($, fn) => async () => {
   fn()
   cacheMenu = false
   await heartbeat($, true)
+  await share($)
   $.ui.invalidate('ui.render')
 }
 
@@ -2362,7 +2389,8 @@ function cacheState(hb) {
 function myHeartbeat() {
   const coldUsd = S.coldRestarts.reduce((a, c) => a + c.usd, 0)
   let state = 'idle'
-  if (S.waitingSince && now - S.waitingSince > 5000) state = 'waiting'
+  // By the host's word alone: auto mode settles an `ask` by itself, a call allowed runs on, and an agent's calls end while a question is open
+  if (S.askedAt && now - S.askedAt > 5000) state = 'waiting'
   else if (S.working) state = 'working'
   return {
     id: S.id,
@@ -2472,6 +2500,24 @@ async function readFleet($) {
   }
   list.push({ ...myHeartbeat(), self: true })
   fleet = list
+  await share($)
+}
+
+// Three figures of this chat for other mods to draw; undefined or null: nobody tells. Written only when
+// they differ from what stands there, as a reader draws again at each write: a /clear empties it, a reload
+// leaves what the module before told. Never throws and holds nothing up: the next tick tries again.
+const SHARED_REF = { plugin: 'cache-keeper', key: 'shared' }
+const share = ($) => soon($, writeShared($))
+async function writeShared($) {
+  if (!fleet.length) return // not read yet: readFleet comes here again
+  const { value: was } = await $.state.get(SHARED_REF)
+  const figures = {
+    waiting: fleet.filter((hb) => !hb.self && !hb.stale && hb.state === 'waiting').length,
+    warmUntil: S.keepWarm ? S.keepWarmUntil : 0,
+    // What autoHandoffDue goes by, whatever the context's size: with the offer off, no turn's end starts one
+    auto: !!settings.autoHandoff && offerAt() > 0,
+  }
+  if (!was || Object.keys(figures).some((k) => figures[k] !== was[k])) await $.state.set(SHARED_REF, figures)
 }
 
 // Commands another session's board sent this one, through the shared store
@@ -2488,6 +2534,19 @@ function startKeepWarm($, hours) {
   S.keepWarmHours = hours
   S.keepWarmUntil = now + hours * 60 * MIN
   $.ui.toast(`Keeping this cache warm until ${clock(S.keepWarmUntil)}. A ping reads the cache before it expires.`)
+}
+
+// arg: the hours, 'off', or '' to turn it over
+async function setKeepWarm($, arg) {
+  if (arg === 'off' || (arg === '' && S.keepWarm)) {
+    stopKeepWarm($, 'turned off')
+  } else {
+    const hours = Number(arg) > 0 ? Math.min(24, Number(arg)) : settings.keepWarmHours
+    startKeepWarm($, hours)
+  }
+  await heartbeat($, true)
+  await share($)
+  $.ui.invalidate('ui.render')
 }
 
 function stopKeepWarm($, why) {
@@ -2600,11 +2659,9 @@ async function healStore($, err) {
 async function loadSettings($) {
   const saved = await $.store.get('settings')
   if (saved && typeof saved === 'object') {
-    Object.assign(settings, saved)
-    if (!(saved.autoV >= AUTO_V)) {
-      Object.assign(settings, { autoClear: true, autoHandoff: true, autoV: AUTO_V })
-      await $.store.set('settings', settings).catch(() => {})
-    }
+    const isOld = !(saved.autoV >= AUTO_V)
+    Object.assign(settings, saved, isOld && { autoClear: true, autoHandoff: true, autoV: AUTO_V }, changed)
+    if (isOld) await $.store.set('settings', settings).catch(() => {})
   }
   const rates = await $.store.get(CAL_KEY)
   if (rates && typeof rates === 'object') cal = { ...rates }
@@ -2694,6 +2751,9 @@ export function register(on, options) {
     names.handoff = (await registerCommand($, 'handoff', 'Write a session handoff, then clear this chat and continue with it (/handoff keep: keep the chat, /handoff continue)', '[continue|keep]')) || names.handoff
     $.clock.every(HEARTBEAT_EVERY, () => tick($).catch(() => {}))
     restoreKeepWarm(was)
+    isUp = true
+    // The first figures for other mods, off the start: it does not wait for the other chats' heartbeats
+    $.clock.after(0, () => void readFleet($).catch(() => {}))
     await heartbeat($, true)
     // Old handoffs go once the session is up, off its start
     $.clock.after(15000, () => void pruneHandoffs($))
@@ -2751,11 +2811,14 @@ export function register(on, options) {
       await loadLatestHandoff($)
       $.ui.invalidate('ui.render')
     }
+    await share($)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     if (S.id) await $.store.delete('hb:' + S.id)
+    // Turned off: nobody tells any more. The engine takes no undefined. Last: a slow hook on it uses up the end's short time
+    if (e.reason === 'unload') await $.state.set(SHARED_REF, null).catch(() => {})
     return next(e)
   })
 
@@ -2914,7 +2977,6 @@ export function register(on, options) {
       S.working = false
       S.tool = ''
     }
-    S.waitingSince = 0
     S.lastTurnEnd = now
     await readUsage($)
     // A handoff queued behind this turn starts now, off this hook (the fork
@@ -2964,12 +3026,17 @@ export function register(on, options) {
   // Waiting on the person: a permission prompt or a question
   on('tool.check', async ($, e, next) => {
     const d = await next(e)
-    if (d && d.decision === 'ask' && !S.waitingSince) {
-      now = await $.clock.now()
-      S.waitingSince = now
-      S.waitingFor = 'permission for ' + e.tool
-    }
+    if (d && d.decision === 'ask' && !S.askedAt && e.tool !== 'AskUserQuestion') S.waitingFor = 'permission for ' + e.tool
     return d
+  })
+
+  on('session.state', async ($, e, next) => {
+    // Read for each event, so that two in a row keep their order
+    const at = await $.clock.now()
+    // `dialog open` is one the person opened, as with /help
+    S.askedAt = e.status === 'waiting' && e.waitingFor !== 'dialog open' ? S.askedAt || at : 0
+    if (!S.askedAt) S.waitingFor = '' // the call that asked may have ended before
+    return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
@@ -2982,18 +3049,11 @@ export function register(on, options) {
       // "keep"; one queued already keeps its own choice.
       if (HANDOFF_SKILL.test(String(e.skill || '')) && !isContinueArg(args)) await queueSkillHandoff($, args)
     }
-    if (e.tool === 'AskUserQuestion') {
-      now = await $.clock.now()
-      S.waitingSince = now
-      S.waitingFor = 'a question'
-    }
+    if (e.tool === 'AskUserQuestion') S.waitingFor = 'a question'
     try {
       return await next(e)
     } finally {
-      if (S.waitingSince) {
-        S.waitingSince = 0
-        S.waitingFor = ''
-      }
+      if (!S.askedAt) S.waitingFor = '' // while a prompt is open this is the end of another call
     }
   })
 
@@ -3038,11 +3098,16 @@ export function register(on, options) {
     const [key, value, pick] = String(e.args || '').trim().toLowerCase().split(/\s+/)
     if (key === 'ttl') {
       settings.ttlMin = value === '5' ? 5 : value === '60' ? 60 : 0
+      await storeSetting($, 'ttlMin')
     } else if (key === 'guard' || key === 'alerts') {
       settings[key] = value !== 'off'
+      await storeSetting($, key)
     } else if (key === 'big') {
       const n = parseTokens(value)
-      if (n) settings.bigTokens = n
+      if (n) {
+        settings.bigTokens = n
+        await storeSetting($, 'bigTokens')
+      }
     } else if (key === 'handoff' && value === 'auto') {
       if (pick !== 'on' && pick !== 'off') return { text: 'Pick one of: on, off.' }
       await setAutoHandoff($, pick === 'on')
@@ -3055,25 +3120,31 @@ export function register(on, options) {
       await setAutoClear($, value === 'on')
       return { text: statusText() }
     }
-    if (key) {
-      await $.store.set('settings', settings)
-      $.ui.invalidate('ui.render')
-    }
+    if (key) $.ui.invalidate('ui.render')
     return { text: statusText() }
   })
 
   on('command.run', { command: ['keepwarm', 'ck-keepwarm'] }, async ($, e) => {
     now = await $.clock.now()
-    const arg = String(e.args || '').trim().toLowerCase()
-    if (arg === 'off' || (arg === '' && S.keepWarm)) {
-      stopKeepWarm($, 'turned off')
-    } else {
-      const hours = Number(arg) > 0 ? Math.min(24, Number(arg)) : settings.keepWarmHours
-      startKeepWarm($, hours)
-    }
-    await heartbeat($, true)
-    $.ui.invalidate('ui.render')
+    await setKeepWarm($, String(e.args || '').trim().toLowerCase())
     return {}
+  })
+
+  // A press in Savvy Progress's display. A command waits for the end of a running turn and prints; this does neither.
+  // An empty value tells that mod that the press was taken. None is taken before the start is through: that mod then runs the command
+  on('state.set', { plugin: 'savvy-progress', key: 'press' }, async ($, e, next) => {
+    // Written through an atom with a shape, the value lies one level deeper
+    const work = pressWork($, e.value?.value || e.value)
+    if (!work || !isUp) return next(e)
+    const r = await next({ ...e, value: '' })
+    // Not when the write was refused: then that mod runs the command
+    if (r?.value?.isSet) {
+      offHook($, async () => {
+        now = await $.clock.now()
+        await work()
+      }, 0, 'Cache Keeper')
+    }
+    return r
   })
 
   on('command.run', { command: ['board', 'ck-board'] }, async ($, e) => {
