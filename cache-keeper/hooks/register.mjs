@@ -1010,8 +1010,8 @@ async function runPipeline($, after = 'ask') {
     if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
     if (isHere()) Object.assign(H, { text: saved.text, path: saved.path, fid: saved.fid, file: saved.file, chat, ran: p.ran, at: now, fromDisk: false, kept: false })
     if (isLeft()) {
-      const next = isHere() ? 'continue clears this chat' : 'continue in that chat clears it'
-      return void $.ui.toast(`${whose()} is saved at ${saved.path}. ${isHere() || saved.file ? `/${names.handoff} ${next} and goes on with it.` : 'Its latest copy could not be written, so that chat does not find it.'}`, { timeoutMs: 15000 })
+      const then = isHere() ? `/${names.handoff} continue clears this chat and goes on with it.` : saved.file ? `/${names.handoff} continue in that chat clears it and goes on with it.` : 'Its latest copy could not be written, so that chat does not find it.'
+      return void $.ui.toast(`${whose()} is saved at ${saved.path}. ${then}`, { timeoutMs: 15000 })
     }
     Object.assign(P, { phase: 'ready', file: saved.path, words: wordCount(saved.text) })
     const lost = saved.file ? '' : ' It will not survive a restart: the latest copy could not be written.'

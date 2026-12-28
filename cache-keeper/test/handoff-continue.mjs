@@ -3128,6 +3128,28 @@ const holdGoalRead = (s) => {
   return open
 }
 
+// The same for the writes of a handoff's latest copy
+const holdLatestWrite = (s) => {
+  let open
+  const gate = new Promise((r) => (open = r))
+  const { write } = s.fs
+  s.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  return open
+}
+
+// Calls go once, right after the next write of what is held, as when a message is taken out of it
+const afterHeldWrite = (s, go) => {
+  const { set } = s.state
+  s.state.set = async (ref, v, o) => {
+    const r = await set(ref, v, o)
+    if (ref.key === 'held') {
+      s.state.set = set
+      go()
+    }
+    return r
+  }
+}
+
 await check('/handoff: a turn that runs while it is written is in the handoff the chat clears with, whenever it ends', async () => {
   for (const endsFirst of [true, false]) {
     const { s, write, slipIn, clears, writes } = await waiting('/w/late1', `late00${endsFirst ? 1 : 2}0-0`)
@@ -3977,16 +3999,11 @@ await check('a typed message on its way out as the person goes to another chat w
     assert.ok((await (first === 'words one' ? typeIn(s, first) : peer(s, 'done')))?.drop)
     assert.ok((await typeIn(s, 'words two'))?.drop)
     // The write fails and lets them go; the person goes just as the first is taken out
-    const { set } = s.state
     let isGone = false
-    s.state.set = async (ref, v, o) => {
-      const r = await set(ref, v, o)
-      if (ref.key === 'held' && !isGone) {
-        isGone = true
-        void s.clearChat('onwayto-0', 'resume')
-      }
-      return r
-    }
+    afterHeldWrite(s, () => {
+      isGone = true
+      void s.clearChat('onwayto-0', 'resume')
+    })
     fail()
     await settle()
     assert.ok(isGone)
@@ -4015,15 +4032,7 @@ await check('/resume to another chat between /clear and the send: nothing is sen
       // Typed in that chat meanwhile: held as long as the clear is not through, then sent there
       here = await typeIn(s, 'typed in B')
       assert.ok(here?.drop)
-    } else {
-      const { set } = s.state
-      s.state.set = async (ref, v, o) => {
-        const r = await set(ref, v, o)
-        s.state.set = set
-        void leave()
-        return r
-      }
-    }
+    } else afterHeldWrite(s, () => void leave())
     s.log.length = 0
     goGit()
     await settle()
@@ -4075,10 +4084,7 @@ await check('a prompt and its turn heard while the module still loads, before it
 
 await check('the old module\'s word that its handoff is out of date counts though the new one has read the entry before it', async () => {
   const old = await saveAs('/w/lateword', 'lateword-0', 'chat OLD')
-  let go
-  const gate = new Promise((r) => (go = r))
-  const { write } = old.fs
-  old.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  const go = holdLatestWrite(old)
   const started = peer(old, 'done').then(() => old.fire('turn.start', { turnId: 't5' }))
   const s = await loadedIn('/w/lateword', 'lateword-0', { status: 'busy' })
   go()
@@ -4148,10 +4154,7 @@ await check('a turn counts from its start, not only once the file of the handoff
   await s.run('handoff', 'keep')
   const readOn = holdGoalRead(s)
   await s.press('ck-ho-clear')
-  let go
-  const gate = new Promise((r) => (go = r))
-  const { write } = s.fs
-  s.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  const go = holdLatestWrite(s)
   const turn = s.fire('turn.start', { turnId: 't1' })
   await settle()
   readOn()
