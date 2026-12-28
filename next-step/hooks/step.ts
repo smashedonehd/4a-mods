@@ -200,7 +200,7 @@ const VERDICT = 'READY (nothing of medium weight or worse is open; small finding
 const LOOKS =
   ' Ask it to break the code and see tests fail, to run it twice, interrupted, with a missing value and with a lot of data, and to try real data, not only read.'
 /** For the system prompt, so that it is known before a first fix too; the orders to fix say it again. */
-export const testsText = 'If the project has tests, a fix of logic starts with one there, not in a scratch script: first it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green; changes of look or text need none.'
+export const testsText = 'If the project has tests, a fix of logic starts with a failing one there, not in a scratch script; then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green; changes of look or text need none. Tell a subagent that fixes logic the same.'
 const TESTED = ` ${testsText}`
 
 /** The notes of several branches that are read together: what holds for every fix is said with the first. */

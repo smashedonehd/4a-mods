@@ -1,6 +1,6 @@
 # Next Step
 
-After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work, and start a fix of logic with a test that stays (0.4.1). If you set them, it also runs your project's own tests when Claude is about to stop (0.4.0). It starts no simplify pass and no review itself, calls no model and never asks you.
+After a piece of work Claude has to decide whether the change needs a simplify pass, a review (by which model), a second look, or nothing, and it guesses. Next Step works it out from the branch's diff and from the checks that really ran, and tells Claude at the moment the decision is due. It holds back `gh pr merge` until the checks are done or you let it through. It also has Claude name the model of each subagent by the kind of work, and, where the project has tests, start a fix of logic with one that stays (0.4.1). If you set them, it also runs your project's own tests when Claude is about to stop (0.4.0). It starts no simplify pass and no review itself, calls no model and never asks you.
 
 ```bash
 claude plugin install next-step@4a-mods
@@ -86,13 +86,13 @@ The same agent, asked again with the branch (or that range and the folder) in th
 
 ## Models of subagents
 
-One sentence in the system prompt, about 60 tokens: Haiku for searches and mechanical edits, Sonnet for clear edits, Opus for building, reviews and judgement. A chat on Sonnet is told of nothing dearer than Sonnet, a chat on Haiku reads nothing. They are families, so there is no list to keep up to date.
+One sentence in the system prompt, about 60 tokens: Haiku for searches and mechanical edits, Sonnet for clear edits, Opus for building, reviews and judgement. A chat on Sonnet is told of nothing dearer than Sonnet, a chat on Haiku reads none of this. They are families, so there is no list to keep up to date.
 
 When Claude names no model all the same, a `general-purpose` or `claude` agent gets Opus if the chat runs on none of the three families, so that a dearer one is not passed on. A model that is named always stays.
 
 ## Tests of fixes
 
-One rule in the system prompt of every chat, about 60 tokens (0.4.1): if the project has tests, a fix of logic starts with one there, not in a scratch script. First it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green. Changes of look or text need none. Before, only the orders to fix after a review asked for a test, so a fix you asked for in the chat itself began without the rule.
+One rule in the system prompt of every chat, about 70 tokens (0.4.1): if the project has tests, a fix of logic starts with a failing one there, not in a scratch script. Then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green. Changes of look or text need none. A subagent does not read the system prompt of the chat, so the rule also has Claude tell it to one that fixes logic. Before, only the orders to fix after a review asked for a test, so a fix you asked for in the chat itself began without the rule.
 
 It is a request: nothing checks that the test came first, or that there is one. The kept tests are run by you, by a CI, or by Next Step itself, once you set them with `/next-step tests`.
 

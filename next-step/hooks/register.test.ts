@@ -293,7 +293,7 @@ function world(on: On, repos: Record<string, Repo> = { '/w/x': repo() }, stored 
   on('classic.Stop', () => w.beneath as never)
   on('classic.SessionStart', () => ({}) as never)
   on('prompt.submit', (_$, e) => ({ text: e.text }) as never)
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }, { id: 'other:x', text: 'Of another mod.', scope: 'session' }] }) as never)
   return w
 }
 type World = ReturnType<typeof world>
@@ -1369,9 +1369,10 @@ test('the system prompt gets a section on models, none for a chat on Haiku, and 
   await start($)
   const sections = async (model: string) => (await $.prompt.compose({ model, promptModel: model, surfaces: [], tools: [], outputStyle: null, traits: [] } as never)).sections
   const ids = async (model: string) => (await sections(model)).map(s => `${s.id} ${s.scope}`)
-  expect(await ids('claude-opus-5-6')).toEqual(['intro shared', 'next-step:models session', 'next-step:tests session'])
-  expect(await ids('claude-haiku-5-5')).toEqual(['intro shared', 'next-step:tests session'])
-  expect((await sections('claude-haiku-5-5')).at(-1)?.text, 'known before the first fix, not only after a review').toBe('If the project has tests, a fix of logic starts with one there, not in a scratch script: first it fails, then the fix makes it pass. It stays in the project, and no test is deleted or weakened to get green; changes of look or text need none.')
+  expect(await ids('claude-opus-5-6')).toEqual(['intro shared', 'other:x session', 'next-step:models session', 'next-step:tests session'])
+  expect(await ids('claude-haiku-5-5')).toEqual(['intro shared', 'other:x session', 'next-step:tests session'])
+  expect((await sections('claude-opus-5-6')).find(s => s.id === 'next-step:models')?.text).toMatch(/name its model by the work/)
+  expect((await sections('claude-haiku-5-5')).at(-1)?.text, 'known before the first fix, not only after a review').toBe('If the project has tests, a fix of logic starts with a failing one there, not in a scratch script; then the fix makes it pass. It stays in the project, and no test is deleted or weakened just to get green; changes of look or text need none. Tell a subagent that fixes logic the same.')
 })
 
 test('a subagent with no model gets Opus only below a chat on a dearer family', async ($, on) => {
@@ -1906,7 +1907,7 @@ test('a merge denied under a refusal by one that saw only what was new: done as 
   await check($, PART, 'Simplify')
   await report($, await spawn($, 'Review', PART), 'NOT READY')
   const deny = await mergeAt($, w, 'c2')
-  expect(deny).toContain('need none. Then one agent on Sonnet simplifies all the changed code of feat/x (')
+  expect(deny).toContain('fixes logic the same. Then one agent on Sonnet simplifies all the changed code of feat/x (')
   expect(deny).toContain('goes over all of feat/x, old and new, and ends with READY or NOT READY. Its READY lifts the refusal too.')
   expect(deny).not.toContain('SendMessage')
   grow(w, ['c3 c2', 'c2 c1'], { c1: [['src/a.ts', 460]], c2: [['src/a.ts', 10]] })
