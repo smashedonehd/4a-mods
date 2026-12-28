@@ -1126,7 +1126,7 @@ export function withLate(head, n) {
 // start again the work they are about
 export function withReports(head, from) {
   const what = from.length > 1 ? `${from.length} reports that came while this chat was cleared follow` : 'A report that came while this chat was cleared follows'
-  return from.length ? head.replace(/(?=\n|$)/, () => ` ${what} right after this turn, from ${[...new Set(from)].join(', ')}: do not do that work again.`) : head
+  return from.length ? head.replace(/(?=\n|$)/, () => ` ${what} right after this turn, from ${[...new Set(from)].map((name) => clip(name, 60)).join(', ')}: do not do that work again.`) : head
 }
 
 // The goal (/goal) active in this chat, or '': /clear takes it off, so clear and

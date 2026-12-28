@@ -4130,6 +4130,41 @@ await check('the toast about the handoff of a chat you left promises no continue
   assert.ok(!failed.includes('nodraft1'), failed)
 })
 
+await check('a pick made in one chat is no pick in another, however much ran in each', async () => {
+  for (const turns of [0, 1, 2, 3]) {
+    const s = await waitingIn('picked' + turns, 1, { onClear: refuse })
+    for (let i = 0; i < turns; i++) await ranTurn(s)
+    await s.run('handoff', 'continue')
+    await s.answer(s.asked[0].options[0])
+    s.opts.onClear = null
+    await s.clearChat(`picked${turns}to-0`, 'resume')
+    await s.run('handoff', 'continue')
+    assert.deepEqual([s.asked.length, s.clears()], [2, 1], `asked anew, ${turns}`)
+  }
+})
+
+await check('a turn counts from its start, not only once the file of the handoff says so', async () => {
+  const s = await boot('/w/counts', 'counts01-0', { transcript: '/t/counts01-0.jsonl', fork: async () => ({ isAnswered: true, text: goodFor('chat OLD') }) })
+  await s.run('handoff', 'keep')
+  const readOn = holdGoalRead(s)
+  await s.press('ck-ho-clear')
+  let go
+  const gate = new Promise((r) => (go = r))
+  const { write } = s.fs
+  s.fs.write = async (p, t) => (p.includes('/latest-') && (await gate), write(p, t))
+  const turn = s.fire('turn.start', { turnId: 't1' })
+  await settle()
+  readOn()
+  await settle()
+  assert.equal(clearsOf(s), 0)
+  go()
+  await turn
+})
+
+await check('a sender\'s name goes into the handoff\'s first line as it is, on that line', () => {
+  assert.match(withReports('Head.\nBody', ['$& $1', 'two\nlines']), /^Head\. 2 reports .*, from \$& \$1, two lines: do not do that work again\.\nBody$/)
+})
+
 await check('the start of a resumed session heard while the module still loads leaves the chat\'s handoff good', async () => {
   // Before the module has read the session's id, and as it reads the folder
   for (const on of ['onEnv', 'onList']) {
@@ -4154,6 +4189,16 @@ await check('a chat after /clear puts no mark on the file of the chat before it 
   await goOnIn(s)
   assert.equal(s.prompts.length, 1, 'read again, and a fresh one first')
   assert.deepEqual([!!latestOf('/w/nomark', 'nomark01').at, latestOf('/w/nomark', 'nomark01').isStale], [true, undefined])
+})
+
+await check('a handoff out of date for its own chat still goes to another one that picks it, as it is', async () => {
+  const s = await saveAs('/w/staleto', 'stale001-0', 'chat OLD')
+  await peer(s, 'done')
+  await ranTurn(s)
+  assert.equal(latestOf('/w/staleto', 'stale001').isStale, true)
+  const other = await loadedIn('/w/staleto', 'stale002-0')
+  await goOnIn(other)
+  assert.deepEqual([other.asked.length, whoSent(other), other.prompts.length], [1, ['chat OLD'], 0])
 })
 
 await check('a reload while what was held is being sent loses and doubles none of it', async () => {
