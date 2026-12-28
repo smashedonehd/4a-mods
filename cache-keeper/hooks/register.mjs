@@ -46,9 +46,8 @@ const S = {
   coldRestarts: [],
   working: false,
   turnId: '', // the main loop's running (or last) turn
-  waitingSince: 0,
-  waitingFor: '',
-  isAsked: false, // the host says that a prompt waits for the person (session.state)
+  askedAt: 0, // since when a prompt waits for the person, by the host's word (session.state); 0: none does
+  waitingFor: '', // what that prompt asks; once it is closed, what the last one asked
   tool: '',
   lastTurnEnd: 0,
   keepWarm: false,
@@ -2386,8 +2385,8 @@ function cacheState(hb) {
 function myHeartbeat() {
   const coldUsd = S.coldRestarts.reduce((a, c) => a + c.usd, 0)
   let state = 'idle'
-  // A permission counts while its prompt is open: auto mode settles an `ask` by itself, and one allowed runs on
-  if (S.waitingSince && now - S.waitingSince > 5000 && (S.isAsked || S.waitingFor === 'a question')) state = 'waiting'
+  // By the host's word alone: auto mode settles an `ask` by itself, a call allowed runs on, and an agent's calls end while a question is open
+  if (S.askedAt && now - S.askedAt > 5000) state = 'waiting'
   else if (S.working) state = 'working'
   return {
     id: S.id,
@@ -2976,7 +2975,6 @@ export function register(on, options) {
       S.working = false
       S.tool = ''
     }
-    S.waitingSince = 0
     S.lastTurnEnd = now
     await readUsage($)
     // A handoff queued behind this turn starts now, off this hook (the fork
@@ -3026,16 +3024,15 @@ export function register(on, options) {
   // Waiting on the person: a permission prompt or a question
   on('tool.check', async ($, e, next) => {
     const d = await next(e)
-    if (d && d.decision === 'ask' && !S.waitingSince) {
-      now = await $.clock.now()
-      S.waitingSince = now
-      S.waitingFor = 'permission for ' + e.tool
-    }
+    if (d && d.decision === 'ask' && !S.askedAt && e.tool !== 'AskUserQuestion') S.waitingFor = 'permission for ' + e.tool
     return d
   })
 
-  on('session.state', ($, e, next) => {
-    S.isAsked = e.status === 'waiting'
+  on('session.state', async ($, e, next) => {
+    // Read for each event, so that two in a row keep their order
+    const at = await $.clock.now()
+    // `dialog open` is one the person opened, as with /help
+    S.askedAt = e.status === 'waiting' && e.waitingFor !== 'dialog open' ? S.askedAt || at : 0
     return next(e)
   })
 
@@ -3049,19 +3046,8 @@ export function register(on, options) {
       // "keep"; one queued already keeps its own choice.
       if (HANDOFF_SKILL.test(String(e.skill || '')) && !isContinueArg(args)) await queueSkillHandoff($, args)
     }
-    if (e.tool === 'AskUserQuestion') {
-      now = await $.clock.now()
-      S.waitingSince = now
-      S.waitingFor = 'a question'
-    }
-    try {
-      return await next(e)
-    } finally {
-      if (S.waitingSince) {
-        S.waitingSince = 0
-        S.waitingFor = ''
-      }
-    }
+    if (e.tool === 'AskUserQuestion') S.waitingFor = 'a question'
+    return next(e)
   })
 
   on('command.run', { command: ['resume'] }, async ($, e, next) => {

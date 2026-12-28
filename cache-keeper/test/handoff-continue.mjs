@@ -6389,7 +6389,11 @@ await check('a reload on the 5-minute cache pings in time for it', async () => {
 // What $.state holds for them, and its version: up by one with each write
 const told = (id) => (states.get(`${id}:shared`) || {}).value
 const writes = (id) => (states.get(`${id}:shared`) || { version: 0 }).version
-const QUESTION = { tool: 'AskUserQuestion', questions: [{ question: 'Which colour?' }] }
+const QUESTIONS = [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' }], multiSelect: false }]
+const QUESTION = { questions: QUESTIONS, tool: 'AskUserQuestion', tool_use_id: 'toolu_q1' }
+// What the host says once a question is open, and once it is answered: just before that call ends
+const ASKS = { status: 'waiting', waitingFor: 'input needed' }
+const BUSY = { status: 'busy' }
 // Runs fn with no heartbeat of the chats before
 const alone = async (fn) => {
   const was = [...store].filter(([k]) => k.startsWith('hb:'))
@@ -6408,11 +6412,13 @@ const asking = async (id) => {
   return {
     open: async () => {
       s.fire('tool.call', QUESTION, () => true, () => new Promise((r) => (answer = r)))
+      await s.fire('session.state', ASKS)
       await settle()
       T += 6000
       await ticks[0]()
     },
     answer: async () => {
+      await s.fire('session.state', BUSY)
       answer({ result: {} })
       await settle()
       await ticks[0]()
@@ -6435,6 +6441,7 @@ await check('shared: the other chats that wait are counted, not this one and non
   assert.equal(writes('sh000001-0'), 2, 'nothing changed')
   // A question of this chat is not one of the others'
   s.fire('tool.call', QUESTION, () => true, () => new Promise(() => {}))
+  await s.fire('session.state', ASKS)
   await settle()
   T += 6000
   await ticks[0]()
@@ -6468,33 +6475,69 @@ const IN_DEFAULT = [
   { s: 40.2, what: 'tool.call ends', tool: 'Bash' },
   { s: 41.8, what: 'session.state', status: 'idle' },
 ]
-for (const [mode, record, looks] of [
-  ['auto mode', IN_AUTO, { 2: 0, 12: 0, 22: 0, 30: 0 }],
-  ['the default mode', IN_DEFAULT, { 2: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
-]) await check(`a chat waits for a permission only while its prompt is open, on the board, in the toast and in shared (${mode})`, () => alone(async () => {
+// A question that stands open while an agent of the chat works on in the background: its calls begin and end meanwhile
+const READ = { file_path: 'C:/w/note.txt', tool: 'Read', tool_use_id: 'toolu_r1', agentId: 'a1' }
+const WAIT = { command: 'sleep 3', description: 'Wait 3 seconds', tool: 'Bash', tool_use_id: 'toolu_b1', agentId: 'a1' }
+const checked = ({ tool, tool_use_id, agentId, ...input }, decision) => ({ what: 'tool.check', tool, input, tool_use_id, ...(agentId && { agentId }), approver: 'host', isReadOnly: true, decision })
+const BESIDE_AN_AGENT = [
+  { s: 0, what: 'session.state', ...BUSY },
+  { s: 2.4, what: 'tool.call begins', ...QUESTION },
+  { s: 2.4, ...checked(QUESTION, 'ask') },
+  { s: 2.4, what: 'session.state', ...ASKS },
+  { s: 4.5, what: 'tool.call begins', ...READ },
+  { s: 4.5, ...checked(READ, 'allow') },
+  { s: 4.6, what: 'tool.call ends', tool: 'Read', tool_use_id: 'toolu_r1' },
+  { s: 45.9, what: 'tool.call begins', ...WAIT },
+  { s: 45.9, ...checked(WAIT, 'allow') },
+  { s: 47.4, what: 'session.state', ...BUSY },
+  { s: 47.4, what: 'tool.call ends', tool: 'AskUserQuestion', tool_use_id: 'toolu_q1' },
+  { s: 49.1, what: 'tool.call ends', tool: 'Bash', tool_use_id: 'toolu_b1' },
+  { s: 51.5, what: 'session.state', status: 'idle' },
+]
+for (const [mode, record, looks, reason = 'permission for Bash'] of [
+  ['a permission in auto mode', IN_AUTO, { 2: 0, 12: 0, 22: 0, 30: 0 }],
+  ['a permission in the default mode', IN_DEFAULT, { 2: 0, 15: 1, 25: 0, 38: 0, 45: 0 }],
+  ['a question beside an agent at work', BESIDE_AN_AGENT, { 2: 0, 10: 1, 40: 1, 46.5: 1, 48: 0, 50: 0, 55: 0 }, 'a question'],
+  // As IN_AUTO: there the check of the agent's command says `ask`, and nobody is asked
+  ['the same in auto mode', BESIDE_AN_AGENT.map((e) => (e.what === 'tool.check' && e.agentId ? { ...e, decision: 'ask' } : e)), { 2: 0, 10: 1, 46.5: 1, 48: 0, 55: 0 }, 'a question'],
+]) await check(`a chat waits for the person only while a prompt is open in it, on the board, in the toast and in shared (${mode})`, () => alone(async () => {
   const [theirs, mine] = [[], []]
   const b = await boot('/w/perm', 'sh000015-0', { ticks: theirs, working: true })
   const s = await boot('/w/perm2', 'sh000016-0', { ticks: mine })
   const start = T
-  let done
-  let toasts = 0
+  const open = new Map()
+  let isToasted = false
   for (const { s: at, what, decision, ...e } of [...record, ...Object.keys(looks).map((k) => ({ s: Number(k) }))].sort((x, y) => x.s - y.s)) {
     T = start + at * 1000
-    if (what === 'tool.call begins') b.fire('tool.call', e, () => true, () => new Promise((r) => (done = r)))
-    else if (what === 'tool.call ends') done({ result: {} })
+    if (what === 'tool.call begins') b.fire('tool.call', e, () => true, () => new Promise((r) => open.set(e.tool_use_id, r)))
+    else if (what === 'tool.call ends') open.get(e.tool_use_id)({ result: {} })
     else if (what) await b.fire(what, e, () => true, decision ? { decision } : {})
     else {
       await theirs[0]()
       await mine[0]()
       await settle()
       const isWaiting = looks[at]
-      if (isWaiting) toasts++
+      isToasted ||= !!isWaiting
       assert.equal(told('sh000016-0').waiting, isWaiting, `after ${at} s`)
       const board = texts(await s.fire('ui.render', { component: 'Pane', requestId: 'cache-board', props: {} }, (h) => h.filter && h.filter.component === 'Pane'))
-      assert.equal(/⏳ waiting/.test(board) && /needs you: permission for Bash/.test(board), !!isWaiting, `${at} s: ${board}`)
-      assert.equal(s.log.filter((l) => l.includes('is waiting on you: permission for Bash')).length, toasts, `after ${at} s`)
+      assert.equal(/⏳ waiting/.test(board) && board.includes('needs you: ' + reason), !!isWaiting, `${at} s: ${board}`)
+      assert.equal(s.log.filter((l) => l.includes('is waiting on you: ' + reason)).length, +isToasted, `after ${at} s`)
     }
     await settle()
+  }
+}))
+
+await check('a dialog the person opened is no wait for them, and session.state goes on to the other mods as it came', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/dialog', 'sh000021-0', { ticks })
+  for (const [e, state] of [[ASKS, 'waiting'], [{ status: 'idle' }, 'idle'], [{ status: 'waiting', waitingFor: 'dialog open' }, 'idle']]) {
+    let got
+    const below = {}
+    assert.equal(await s.fire('session.state', e, () => true, (x) => ((got = x), below)), below)
+    assert.equal(got, e)
+    T += 6000
+    await ticks[0]()
+    assert.equal(store.get('hb:sh000021-0').state, state, JSON.stringify(e))
   }
 }))
 
