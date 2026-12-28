@@ -105,9 +105,12 @@ const scene = p => {
   const tx = P + (isSmall ? 18 : 32), room = w - edge - tx
   const words = p.words ?? say(s, tx, 17, room, 94, { font: p.font, max: isSmall ? 38 : 52, ink: c.ink, soft: c.soft, rows: 3 })
   // Three troubles at once stand closer, none may drop out
-  const isFull = room < 330 && figuresOf(s).filter(i => i.isHot).length > 2
-  const name = { font: 'din400', size: isFull ? 13 : 14 }, value = { font: 'din700', size: isSmall ? 20 : 23 }
-  const list = isMain && rowOf(s, tx, room, { name, value, skip: ['plan'], gap: [isFull ? 5 : isSmall ? 14 : 18, 44], pad: isFull ? 4 : 8 })
+  const loud = list => list.filter(i => i.isHot).length, hot = loud(figuresOf(s))
+  const rowIn = isFull => {
+    const name = { font: 'din400', size: isFull ? 13 : 14 }, value = { font: 'din700', size: isSmall ? 20 : 23 }
+    return { name, value, list: isMain && rowOf(s, tx, room, { name, value, skip: ['plan'], gap: [isFull ? 5 : isSmall ? 14 : 18, 44], pad: isFull ? 4 : 8 }) }
+  }
+  const loose = rowIn(false), { name, value, list } = isMain && hot > 2 && (room < 330 || loud(loose.list) < hot) ? rowIn(true) : loose
   const things = p.things ?? [...pairs(p, list, 159, { name, value }), ...(plan ? [{ key: 'plan', left: bx + 6, width: wide - 12, y: by, h: tall, svg: tilted(told()),
     // The room is as bright as light can be: under the pointer it gets a shade darker and its frame shines
     light: () => tilted(rect(bx + 4, by + 6, (isOpen ? P - bx + 1 : wide) - 4, tall - 12, c.on, 'fill-opacity=".09"') + rect(bx - 1.5, by - 0.5, isOpen ? P - bx + 2 : wide + 3, tall + 1, 'none', `rx="2.500" stroke="${c.bulb}" stroke-width="2.500"`) + told(p.arrow) + rect(mid - 25, floor - (isSmall ? 13 : 15), 50, 2, c.on, 'rx="1"')) }] : [])]

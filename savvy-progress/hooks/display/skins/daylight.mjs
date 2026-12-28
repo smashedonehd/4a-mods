@@ -51,10 +51,10 @@ const columns = (p, cx, valley) => {
   const tag = (x, y, wd, h, more = '') => rect(x, y, wd, h, c.hot, 'rx="4"') + more
   const shade = mode === 'alert' ? c.hotInk : '#fff'
   // `row`: 0 or 1 when two tags stand one over the other, each with its name before the value
-  const one = (i, left, width, trim, row) => {
+  const one = (i, left, width, trim, row, side = pad) => {
     const mid = left + width / 2, [y, h] = row === undefined ? [123, 46] : [121.5 + row * 26, 24]
     const draw = (soft, ink) => row === undefined ? text(mid, 145, i.value, { size: V, font: BOLD, fill: ink, anchor: 'middle' }) + text(mid, 163, i.name, { size: 14, font: ROMAN, fill: soft, anchor: 'middle' })
-      : text(left + pad, y + 17, i.name, { size: 14, font: ROMAN, fill: soft }) + text(left + width - pad, y + 17.5, i.value, { size: 16, font: BOLD, fill: ink, anchor: 'end' })
+      : text(left + side, y + 17, i.name, { size: 14, font: ROMAN, fill: soft }) + text(left + width - side, y + 17.5, i.value, { size: 16, font: BOLD, fill: ink, anchor: 'end' })
     const mark = fill => text(row === undefined ? mid + widthOf(i.name, ROMAN, 14) / 2 + 3 : left + width + 1, row === undefined ? 163 : y + 17, '›', { size: 15, font: 'segoe700', fill })
     return {
       key: i.key, left: left + trim, width: width - trim * 2, y: row === undefined ? 121 : y - 1, h: row === undefined ? 50 : 26,
@@ -65,7 +65,10 @@ const columns = (p, cx, valley) => {
   }
   if (!list) {
     // Three troubles at once in a narrow picture: two of them one over the other, and none drops out
-    const got = hot.slice(0, 2).map((i, row) => { const wd = widthOf(i.name, ROMAN, 14) + 7 + widthOf(i.value, BOLD, 16) + pad * 2; return one(i, edge, wd, 0, row) })
+    const long = (i, side, gap) => widthOf(i.name, ROMAN, 14) + gap + widthOf(i.value, BOLD, 16) + side * 2, two = hot.slice(0, 2)
+    // A long name draws its tag closer round it, or that would lie on the moon
+    const [side, gap] = two.every(i => long(i, pad, 7) <= room) ? [pad, 7] : [2.5, 5]
+    const got = two.map((i, row) => one(i, edge, long(i, side, gap), 0, row, side))
     return [...got, ...hot.slice(2).map(i => one(i, w - edge - (room + wide(i)) / 2, wide(i), 0))]
   }
   return halves(list).flatMap((part, k) => {

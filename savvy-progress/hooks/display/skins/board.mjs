@@ -221,10 +221,17 @@ const scene = p => {
   // What a form of the row holds: the warnings first, then the figures of `keys`; the cache counts least, or it would take turns with the handoff
   // from one width to the next
   const held = (size, keys) => pick(s, room, size, least).reduce((a, i) => a + (i.isHot ? 9 : keys.includes(i.key) * (i.key === 'cache' ? 0.5 : 1)), 0)
-  const isTight = held(close, ['plan']) < held(tight, ['plan']), isClose = isTight || held(usual, ['plan', 'agents', 'cache', 'context']) < held(close, ['plan', 'agents', 'cache', 'context'])
-  const size = isTight ? tight : isClose ? close : usual
-  const list = pick(s, room, size, least)
-  const gap = Math.min(20, Math.floor((room - list.reduce((a, i) => a + size(i), 0)) / Math.max(1, list.length - 1)))
+  let isTight = held(close, ['plan']) < held(tight, ['plan']), isClose = isTight || held(usual, ['plan', 'agents', 'cache', 'context']) < held(close, ['plan', 'agents', 'cache', 'context'])
+  let size = isTight ? tight : isClose ? close : usual
+  // Three warnings with long names stand closer, and nearer to the sign: none may drop out
+  const loud = list => list.filter(i => i.isHot).length
+  let long = room, list = pick(s, long, size, least)
+  if (loud(list) < loud(figuresOf(s))) {
+    isTight = isClose = true
+    ;[size, long] = [tight, room + 4]
+    list = pick(s, long, size, 3)
+  }
+  const gap = Math.min(20, Math.floor((long - list.reduce((a, i) => a + size(i), 0)) / Math.max(1, list.length - 1)))
   const [NAME, VALUE, TOP, TALL] = [42, 49, 40, isTight ? 19 : 17]
   // On a red or green board a trouble is a white patch with dark letters, else a red one with white letters
   const [patch, onPatch] = mode === 'alert' || mode === 'done' ? ['w', 'x'] : ['h', 'w']

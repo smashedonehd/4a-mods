@@ -109,7 +109,7 @@ const scene = p => {
   // The other figures in one row; one in trouble stands in a lit block, as a clock shows what is being set
   const hs = isSmall ? 24 : 29, end = n ? (isSmall ? right : px - 34) : isSmall ? right : right - 140
   const rowIn = (least, pad) => spread(s, x, end - x, i => Math.max(widthOf(i.name, 'din700', 14), digitsWidth(i.value, hs) + hs * 0.09) + (i.isHot ? pad * 2 : 0), [least, 46], { extra: isSmall ? [] : ['minor', 'chats'] }).map(i => ({ ...i, pad: i.isHot ? pad : 0 }))
-  const rows = [rowIn(isSmall ? 14 : 18, 8), rowIn(12, 4)]
+  const rows = [rowIn(isSmall ? 14 : 18, 8), rowIn(12, 4), rowIn(6, 2)]
   const row = (rows.find(l => loud(l) === loud(figuresOf(s))) ?? rows[1]).map(i => {
     const tile = (more = 0) => rect(i.left, 109, i.width + more, 56, c.ink, 'rx="3"')
     const put = (ink, draw, isPlain) => draw(i.left + i.pad, 124, i.name, { size: 14, font: 'din700' }, ink) + digits(i.value, i.left + i.pad, 160, hs, i.isHot ? c.hi : c.ink, isPlain)

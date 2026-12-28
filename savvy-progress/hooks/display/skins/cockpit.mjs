@@ -190,7 +190,7 @@ const scene = p => {
     const wide = i => Math.max(widthOf(i.name, 'din700', 13), widthOf(i.value, 'din700', other)) + (i.isHot ? pad * 2 : 0)
     return { size, taskWidth, figures: spread(s, x0 + start, room - start, wide, [least, 30], { skip: dials.map(d => d.key), extra: isOne ? [] : w < 700 ? ['minor'] : ['minor', 'chats'] }).map(i => ({ ...i, pad: i.isHot ? pad : 0 })) }
   }
-  const rows = [isOne ? rowIn(30, 22, 12, 8) : rowIn(34, 34, 16, 8), rowIn(isOne ? 30 : 34, 12, 12, 3), rowIn(22, 12, 12, 2)]
+  const rows = [isOne ? rowIn(30, 22, 12, 8) : rowIn(34, 34, 16, 8), rowIn(isOne ? 30 : 34, 12, 12, 3), rowIn(22, 12, 12, 2), rowIn(22, 9, 6, 2)]
   const { size, taskWidth, figures } = rows.find(r => loud(r.figures) + loud(dials) === loud(all)) ?? rows[2]
   const total = figures.length ? figures.at(-1).left + figures.at(-1).width - x0 : taskWidth
   const shift = isOne ? 0 : (room - total) / 2

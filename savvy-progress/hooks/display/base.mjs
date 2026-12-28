@@ -124,16 +124,16 @@ export const inline = (p, { x, y, room, font: [semi, bold] = p.font, size, first
   const { s, c, mode } = p
   const all = [...[['minor', 'chats'], ['chats'], ['minor'], []].map(e => figuresOf(s, 9, e)), ...[5, 4, 3, 2, 1].map(n => figuresOf(s, n))].map(l => l.filter(i => !skip.includes(i.key)))
   const hot = all[0].filter(i => i.isHot)
-  const lay = (k, list) => {
+  const lay = (k, list, chip = pad) => {
     const name = Math.max(13, 14 * k)
     const px = i => (i.key === 'plan' ? first : size) * k
     const nameOf = i => widthOf(i.name, semi, name) + 6 * k
-    const wide = i => nameOf(i) + widthOf(i.value, bold, px(i)) + (i.isHot ? pad * k * 2 : 0)
+    const wide = i => nameOf(i) + widthOf(i.value, bold, px(i)) + (i.isHot ? chip * k * 2 : 0)
     const sum = list.reduce((a, i) => a + wide(i), 0)
     const between = (room - sum) / Math.max(1, list.length - 1)
-    return { name, px, nameOf, wide, list, sum, pad: pad * k, between: Math.min(gap[1], between), isGood: between >= gap[0] * k && hot.every(h => list.some(i => i.key === h.key)) }
+    return { name, px, nameOf, wide, list, sum, pad: chip * k, between: Math.min(gap[1], between), isGood: between >= gap[0] * k && hot.every(h => list.some(i => i.key === h.key)) }
   }
-  const o = [1, 0.95, 0.9].flatMap(k => all.map(l => lay(k, l))).find(l => l.isGood) ?? lay(0.85, hot.length ? hot : all.at(-1))
+  const o = [1, 0.95, 0.9].flatMap(k => all.map(l => lay(k, l))).find(l => l.isGood) ?? [pad, 2.5].map(chip => lay(0.85, hot.length ? hot : all.at(-1), chip)).find((l, i) => i || l.between >= 1) // chips that would touch get closer round their words
   let to = anchor === 'middle' ? x + (room - o.sum - o.between * (o.list.length - 1)) / 2 : x
   return o.list.map(i => {
     const width = o.wide(i), left = to, from = left + (i.isHot ? o.pad : 0), px = o.px(i), top = y - size * 0.36 - 14

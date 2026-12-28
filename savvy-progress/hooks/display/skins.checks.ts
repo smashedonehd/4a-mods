@@ -24,11 +24,14 @@ const NO_PLAN = { value: '0', p: 0, steps: 0, note: '' }
 export const STATES = Object.entries({ ...PAGE, ...HARD })
 // Three figures in trouble at once, the same under a trouble of its own that waits for the person, and that with an agent's name of 60 characters
 const THREE: State = { ...HARD.long!, cache: { ...HARD.long!.cache, value: '3m', p: 0.05 } }
+// Two and three warnings that go by their longer names
+const near = (s: State): State => ({ ...s, context: { ...s.context, value: '14k', p: 14 / 250 }, week: { ...s.week, value: '92%', p: 0.92 } })
+const TWO_NEAR = near(HARD.long!), NEAR = near(THREE)
 // One warning beside a wide figure, and two under a trouble with a question whose first word just fits or is too long
 const ONE: State = { ...HARD.long!, context: PAGE.work!.context, week: { ...HARD.long!.week!, value: '92%', p: 0.92 } }
 const ASKED = ['Smazat nepoužívané obrázky?', 'Nejproblematičtější obrázky smazat?'].map((ask): State => ({ ...HARD.long!, ask, alert: HARD.stuck!.alert! }))
 const BOTH: State = { ...THREE, ask: HARD.asking!.ask!, alert: HARD.stuck!.alert! }
-const NAMED: State = { ...HARD.stuck!, ask: HARD.asking!.ask!, alert: { say: 'Zkontrolovat vyhledávání a opravit nadpisy ve všech oknech ihned is quiet for 14 min', sub: 'it may be stuck' } }
+const NAMED: State = { ...HARD.stuck!, ask: HARD.asking!.ask!, alert: { say: 'Zkontrolovat vyhledávání a opravit nadpisy v malém okně ihned is quiet for 14 min', sub: 'it may be stuck' } }
 // Plans with more steps than there is room for marks
 const MANY = [12, 60, 100].map((n): [string, State] => [`${n} steps`, { ...PAGE.work!, plan: { ...PAGE.work!.plan, value: `${n / 2}/${n}`, p: 0.5, steps: n } }])
 const ALL = STATES.flatMap(([id, s]): [string, State][] => [[id, s], [`${id} without a plan`, { ...s, plan: NO_PLAN }]])
@@ -75,9 +78,9 @@ const shapes = ({ id, draw }: Skin) => test(`${id}: at every width and in every 
       for (const b of zones.slice(k + 1)) if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) fault(`${a.key} lies over ${b.key}`)
     })
   }
-  for (const o of FORMS) for (const w of o.face === 'main' ? [440, 600, 744, 1100] : [440, 744]) ALL.forEach(([state, s], i) => look(o, w, state, s, (i + w) % 3 ? SET : OTHER))
+  for (const o of FORMS) for (const w of [440, 600, 744, 1100]) ALL.forEach(([state, s], i) => look(o, w, state, s, (i + w) % 3 ? SET : OTHER))
   // Where a sweep over every tenth pixel found places over each other or too small letters
-  for (const o of FORMS.slice(0, 2)) for (const w of [440, 450, 460, 500, 520, 560, 600]) for (const [state, s] of [['three', THREE], ['both', BOTH], ['named', NAMED]] as const) look(o, w, state, s, SET)
+  for (const o of FORMS.slice(0, 2)) for (const w of [440, 450, 460, 500, 520, 560, 600]) for (const [state, s] of [['three', THREE], ['near', NEAR], ['both', BOTH], ['named', NAMED]] as const) look(o, w, state, s, SET)
   for (const o of FORMS) for (const w of o.face === 'main' ? [440, 744] : [744]) for (const [state, s] of MANY) look(o, w, state, s, SET)
   expect(bad).toEqual([])
 })
@@ -109,6 +112,10 @@ const told = ({ id, draw }: Skin) => test(`${id}: at no width the minutes of wha
     // The compact form has room for two tags
     const loud = draw(low ? HARD.long! : THREE, w, { set: SET, low }).svg
     for (const t of [...(low ? [] : ['Cache cools']), 'Handoff now', 'Week used up']) if (!says(loud, t)) bad.push(`${at}: ${t}`)
+    if (!low) for (const [s, names] of [[TWO_NEAR, ['Handoff soon', 'Week nearly out']], [NEAR, ['Cache cools', 'Handoff soon', 'Week nearly out']], [{ ...NEAR, plan: NO_PLAN }, ['Cache cools', 'Handoff soon', 'Week nearly out']]] as const) {
+      const { svg } = draw(s, w, { set: SET })
+      for (const t of names) if (!says(svg, t)) bad.push(`${at}, ${names.length} warnings${s.plan.steps ? '' : ', no plan'}: ${t}`)
+    }
     if (low && !says(draw(ONE, w, { set: SET, low }).svg, 'Week nearly out')) bad.push(`${at}: Week nearly out`)
     if (low && ASKED.some(s => !says(draw(s, w, { set: SET, low }).svg, 'Your turn:'))) bad.push(`${at}: Your turn, cut without its question`)
   }
@@ -137,7 +144,7 @@ const isShaped = (id: string, key: string) => key === 'settings' || (id === 'boa
 
 const lights = ({ id, draw }: Skin) => test(`${id}: the light of every zone is a valid picture in which nothing moves, its words stand where the picture has them and in the zone, and it leaves the drawing as it was`, LONG, () => {
   const bad: string[] = []
-  for (const o of FORMS) for (const w of [440, 744]) for (const [state, s] of STATES) {
+  for (const o of FORMS) for (const w of [440, 600, 744]) for (const [state, s] of STATES) {
     const p = draw(s, w, { ...o, set: SET }), there = wordsIn(p.svg)
     for (const z of p.zones) {
       const svg = p.light(z.key)
@@ -190,8 +197,7 @@ const parts = ({ id, draw }: Skin) => test(`${id}: a picture with more than 3 ne
     const tail = [...Array(9).keys()].map(k => openAt(body.slice(0, body.length - ends[2].length + (ends[2].match(new RegExp(`^(?:<g\\b[^>]*>){${k}}`))?.[0].length ?? NaN)))).find((tags, k) => tags?.length === k && ends[2].startsWith(tags.join('')))
     if (!wraps || !tail) fault('a group lost its place at a cut')
     else if (ends[0].slice(0, ends[0].length - 4 * wraps.length) + ends[1].slice(wraps.join('').length, ends[1].length - 4 * tail.length) + ends[2].slice(tail.join('').length) !== body) fault('the three are not the whole')
-    // The other faces share their frames
-    if (o.face === 'main') for (const [what, change] of CHANGES) { const next = change(s); if (next && !IN_FRAME[id]?.test(what) && at(0, next).parts()?.frame !== cut.frame) fault(`${what} changes the frame`) }
+    for (const [what, change] of CHANGES) { const next = change(s); if (next && !IN_FRAME[id]?.test(what) && at(0, next).parts()?.frame !== cut.frame) fault(`${what} changes the frame`) }
   }
   expect(bad).toEqual([])
 })

@@ -131,7 +131,7 @@ const main = p => {
   let row = rowOf(s, from, room, o)
   // Where a figure in trouble would have to go, those that are in trouble stand alone
   const loud = all.filter(i => i !== it && i.isHot)
-  if (!loud.every(h => row.some(i => i.key === h.key))) row = rowOf(s, from, room, { ...o, skip: [...o.skip, ...all.filter(i => !i.isHot).map(i => i.key)], gap: [8, 44], extra: [] })
+  for (const closer of [{ gap: [8, 44] }, { gap: [6, 44], pad: 5 }]) if (!loud.every(h => row.some(i => i.key === h.key))) row = rowOf(s, from, room, { ...o, skip: [...o.skip, ...all.filter(i => !i.isHot).map(i => i.key)], extra: [], ...closer })
   return { cx, sun, moon: right - 12, things: [...things, ...pairs(p, row, 152, o)], words: { svg: (huge ?? '') + svg, left: x, end: mode === 'alert' ? Math.min(end, high - 12) : end, y: 8, h: 101, turn } }
 }
 

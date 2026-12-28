@@ -52,10 +52,10 @@ const scene = p => {
   }
 
   const name = { font: 'segoe600', size: 14 }, value = { font: 'segoe700', size: isSmall ? 21 : 23 }
-  const rowIn = (least, pad, skip) => rowOf(s, x, right - x - (plate ? plate + 12 : 0), { name, value, skip, gap: [least, 44], pad })
+  const rowIn = (least, pad, skip, more = 0) => rowOf(s, x, right - x - (plate ? plate + 12 : 0) + more, { name, value, skip, gap: [least, 44], pad })
   // No figure in trouble may be lost: rather the row gets tighter, at last without Tasks (the squares still tell them)
   const loud = list => list.filter(i => i.isHot).length
-  const rows = [rowIn(isSmall ? 14 : 18, 8, isSmall ? [] : ['plan']), rowIn(6, 3, isSmall ? [] : ['plan']), rowIn(6, 3, ['plan'])]
+  const rows = [rowIn(isSmall ? 14 : 18, 8, isSmall ? [] : ['plan']), rowIn(6, 3, isSmall ? [] : ['plan']), rowIn(6, 3, ['plan']), rowIn(3, 2, ['plan'], plate && 8)]
   const row = pairs(p, rows.find(l => loud(l) === loud(figuresOf(s))) ?? rows[2], 158, { name, value })
 
   // One square for each step, the one at work an empty square that breathes

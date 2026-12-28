@@ -82,7 +82,7 @@ const scene = p => {
   const under = n && !isSmall ? long : room
   const rows = [rowIn(under), rowIn(under, 12, 4), rowIn(room), rowIn(room, 12, 3)]
   const isLoud = l => loud(l) === loud(figuresOf(s)), isWhole = l => isLoud(l) && ['cache', 'context'].every(key => l.some(i => i.key === key))
-  const row = rows.find(isWhole) ?? rows.find(isLoud) ?? rows[3]
+  const row = rows.find(isWhole) ?? rows.find(isLoud) ?? rowIn(room, 5, 2)
   // The tag of a trouble under the large count keeps off it
   const isTight = n && row.some(i => i.isHot && i.left + i.width > right - count), y = isTight ? 105 : 110
   const things = pairs(p, row, isTight ? 166 : 164, { name, value })
