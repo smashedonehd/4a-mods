@@ -172,6 +172,3 @@ export const namedIn = <L extends Local>(locals: readonly L[], text: string, hom
   }
   return inner.length ? only(inner.filter(l => !l.isBase)) : undefined
 }
-
-/** As `namedIn`, for a message to a check that ran before: a folder alone names none there, as it may be one to look into. */
-export const renamedIn = <L extends Local>(locals: readonly L[], text: string, home: string): L | null | undefined => (byName(locals, plain(text)).length ? namedIn(locals, text, home) : undefined)
