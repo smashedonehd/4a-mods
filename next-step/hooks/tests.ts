@@ -6,6 +6,8 @@ export const LIMIT_MS = 180_000
 export const HOLDS = 2
 /** Lines of each output stream that Claude reads, shared by the red results of one stop */
 const TAIL = 15
+/** Red results of one stop whose output Claude reads; of any more only what failed */
+const SHOWN = 3
 /** What makes a folder one that `{dir}` can stand for */
 const MARKERS = ['.claude-plugin/plugin.json', 'package.json', 'pyproject.toml']
 
@@ -86,7 +88,7 @@ export const redLine = (r: Red): string => {
 /** What Claude reads when the stop is held: all of it, or a few words when this chat was told of the same failure last. */
 export const redText = (reds: readonly Red[], isSame: boolean, isLast: boolean): string => {
   const n = Math.max(5, Math.floor(TAIL / reds.length))
-  const shown = reds.map(r => (isSame ? redLine(r) : `${redLine(r)}. The end of its output:\n\`\`\`\n${[...lastLines(r.stdout, n), ...lastLines(r.stderr, n)].join('\n')}\n\`\`\``))
+  const shown = reds.map((r, i) => (isSame || i >= SHOWN ? redLine(r) : `${redLine(r)}. The end of its output:\n\`\`\`\n${[...lastLines(r.stdout, n), ...lastLines(r.stderr, n)].join('\n')}\n\`\`\``))
   return (
     `next-step: the project's tests are ${isSame ? 'still red, with the same failure' : 'red'}: ${shown.join('\n')}\n` +
     'Fix the cause, not the test. If it fails without this change too, say so to the person and go on.' +

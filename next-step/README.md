@@ -55,13 +55,13 @@ New in 0.4.0, and off until you set it. A bug that was fixed with a test cannot 
 **When:** Claude is about to end its turn, and since the last green run this chat or its subagents changed code: with Edit, Write or NotebookEdit, or in a commit of theirs. It does not matter whether that is committed, on which branch it is or whether there is a remote. The run happens in the checkout where the files are.
 
 - **Green:** not a word to Claude.
-- **Red:** the stop is held, and Claude reads the command, the names of the failed tests and the end of the output (up to 30 lines), with the order to fix the cause and not the test, or to tell you when it fails without the change too. The same failure as last time in this chat is told in two lines. While nothing changes in the checkout after that, the tests do not run again and Claude may end.
+- **Red:** the stop is held, and Claude reads the command, the names of the failed tests and the end of the output (up to 30 lines, for the first three folders), with the order to fix the cause and not the test, or to tell you when it fails without the change too. The same failure as last time in this chat is told in two lines. While nothing changes in the checkout after that, the tests do not run again and Claude may end.
 - **Two red runs in a row** hold the stop for one prompt of yours. After a third the turn ends, and a line in the chat tells you what is red.
 - **No result:** a run over 3 minutes (all folders of one stop together) is killed with everything it started; a command may be missing, or the runner crash. That holds nothing up, a line in the chat says it once, and the tests run again after the next change.
 - **Later, not never:** while a subagent, teammate or workflow runs, in plan mode, after a question to you, and while another chat runs tests, for which a stop waits 3 seconds. Only one chat of the computer runs tests at a time. A chat that died while it ran them blocks the others for 190 seconds at most.
 - **Never:** in a headless `claude -p`, and in a session that is itself a check.
 
-**What it costs:** the time of your tests at the end of every turn that changed code, up to 3 minutes, and their load on the computer. The line under the prompt says what is running; Escape ends the wait. A stop after which nothing changed costs next to nothing. Set a fast command, or one with `{dir}`, where all tests take long.
+**What it costs:** the time of your tests at the end of every turn that changed code, up to 3 minutes, and their load on the computer. The line under the prompt says what is running. A stop after which nothing changed costs next to nothing. Set a fast command, or one with `{dir}`, where all tests take long.
 
 **What it does not see:** files that a shell command wrote and nobody committed; files changed while the checkout is on no branch; a change of data, settings or text only, as these are no code here; a merge or a pull. A merge is not held back by red tests. When Claude ran the same tests itself just before, they run once more.
 
@@ -133,7 +133,7 @@ Records are kept per repository and branch, so they outlive `/clear` and a hando
 - A terminal opened without Claude's environment, and started with the command (`claude "/next-step skip feat/x"`), looks like you typing. So does a program that types into a terminal, or that feeds the app's message format to a `claude` under the app's name. The lock is for a Claude that forgets, not for one that sets out to get around it.
 - In a repository that belongs to another user of the computer and that git trusts by the checkout's folder only (`safe.directory`), git refuses to answer in its `.git` folder, so the mod is silent there.
 - On Windows the test command runs in `cmd`, elsewhere in `sh`. A `%NAME%` in it is not filled in on Windows.
-- The names of failed tests are read from the output of node, vitest, jest, TAP, bun, `claude plugin test`, go, cargo, pytest and unittest. Of any other runner Claude reads the end of the output only, and two failures with the same exit code count as the same one.
+- The names of failed tests are read from the output of node (its own form and TAP), pytest, unittest and `claude plugin test`, tried on what they really write, and of vitest, jest, bun, go and cargo, by the form they are known for. Of any other runner Claude reads the end of the output only, and two failures with the same exit code count as the same one.
 - Tests are red when the command ends with an exit code other than 0. It counts as a missing command or a crash, and so as no result, only when no failed test is named and the code is 126, 127, 9009 or that of a signal, or `cmd` says that a command is not recognized.
 - An agent that waits for its own background command is not known as running, so the tests may run on its half-done work.
 - Built and tried on Claude Code 2.1.358, 0.2 on 2.1.357; the first version also on 2.1.355, older ones not.

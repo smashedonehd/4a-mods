@@ -2544,6 +2544,19 @@ test('tests: two red runs hold the stop, the third lets go and the person reads 
   expect(await turn('six')).toContain('The stop is not held for this again: if the tests are still red after your next fix, tell the person which ones are')
 })
 
+test('tests: after /clear what waits is still tested, and a failure is told in full', async ($, on) => {
+  const w = world(on, { '/w/x': solo() }, SET)
+  await start($)
+  w.suite = () => red()
+  for (let n = 0; n < 2; n++) (await edit($), await stop($))
+  await edit($)
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  w.session = 's2'
+  const text = await stop($)
+  expect(text).toContain('Received')
+  expect(text).not.toContain('not held for this again')
+})
+
 test('tests: a green run in between counts the red ones anew', async ($, on) => {
   const w = world(on, { '/w/x': solo() }, SET)
   await start($)
@@ -2552,6 +2565,12 @@ test('tests: a green run in between counts the red ones anew', async ($, on) => 
     w.suite = () => r
     expect((await stop($)) === undefined).toBe(r === GREEN)
   }
+  await edit($)
+  w.suite = () => GREEN
+  await stop($)
+  await edit($)
+  w.suite = () => red('three')
+  expect(await stop($), 'it was green since, so it is told in full').toContain('Received')
 })
 
 test('tests: the same failure as last time is told in a few words, whatever the times in its output', async ($, on) => {
@@ -2770,11 +2789,14 @@ test('tests: a worktree that is gone, or a git that fails, holds nothing up', as
   await edit($, '/w/t/a.ts')
   delete w.repos['/w/t']
   expect(await stop($)).toBeUndefined()
+  w.files.add('/w/x')
   await edit($)
   w.isBroken = true
   expect(await stop($)).toBeUndefined()
-  w.isBroken = false
   expect(w.suites).toEqual([])
+  w.isBroken = false
+  await stop($)
+  expect(w.suites, 'a git that did not answer forgets nothing').toEqual([RAN])
 })
 
 test('the command of a repository and the lock are no records of branches: they outlive the sweep, and a review is recorded beside them', async ($, on) => {

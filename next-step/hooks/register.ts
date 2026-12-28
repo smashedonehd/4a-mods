@@ -626,8 +626,10 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
     if (!command) continue
     // After a run that was not green there is nothing new to say of the same files
     if (seen && seen === (await attempt($, () => lookOf($, top)))) continue
-    // A worktree may be gone by now
-    const found = (await placeOf($, top)) ? await runsIn($, top, files, command) : []
+    const isThere = !!(await placeOf($, top))
+    // A worktree may be gone by now; where git only did not answer, the next stop asks again
+    if (!isThere && (await $.fs.exists(top))) continue
+    const found = isThere ? await runsIn($, top, files, command) : []
     runs.push(...found)
     done.set(top, new Set(files.filter(f => !found.some(r => r.files.includes(f)))))
   }
@@ -663,6 +665,7 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   const looks = new Map<string, string | undefined>()
   for (const [top, files] of done) if (before.changed[top]?.files.some(f => !files.has(f))) looks.set(top, await attempt($, () => lookOf($, top)))
   const failure = reds.length ? failureKey(reds) : undefined
+  const isGreen = greens > 0 && greens === runs.length
   const { reds: count } = await update($, testsRun, t => ({
     changed: Object.fromEntries(
       Object.entries(t.changed).flatMap(([top, c]) => {
@@ -670,8 +673,8 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
         return files.length ? [[top, done.has(top) ? { repo: c.repo, files, seen: looks.get(top) } : c]] : []
       }),
     ),
-    reds: reds.length ? t.reds + 1 : greens && greens === runs.length ? 0 : t.reds,
-    failure: failure ?? t.failure,
+    reds: reds.length ? t.reds + 1 : isGreen ? 0 : t.reds,
+    failure: isGreen ? undefined : (failure ?? t.failure),
   }))
   if (!reds.length) return undefined
   if (count <= HOLDS) return { text: redText(reds, failure === before.failure, count === HOLDS) }
@@ -723,10 +726,12 @@ const stopNote = async ($: EngineInterface, w: Watched, isContinued: boolean): P
 
 export const register: Register = on => {
   // The next conversation watches what it works on itself
-  on('session.end', ($, e, next) => {
+  on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
       watched.clear()
       folders.clear()
+      // What is to be tested still is, but nobody has read of a red run
+      await attempt($, () => update($, testsRun, t => ({ changed: t.changed, reds: 0 })))
     }
     return next(e)
   })

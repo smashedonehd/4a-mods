@@ -67,9 +67,10 @@ test('the same failure is known by what failed, not by the times it took', () =>
 
 test('what Claude reads stays short, however long the output and however many the red runs', () => {
   const long = Array.from({ length: 500 }, (_, i) => `${i} ${'x'.repeat(i === 499 ? 5000 : 5)}\n\n`).join('')
-  for (const n of [1, 2, 3]) {
+  for (const n of [1, 2, 3, 6]) {
     const text = redText(Array.from({ length: n }, (_, i) => red({ top: `/w/${i}`, stdout: long, stderr: long })), false, true)
-    expect(text.split('\n').length, String(n)).toBeLessThanOrEqual(42)
+    expect(text.split('\n').length, String(n)).toBeLessThanOrEqual(45)
+    expect(text, 'the last one').toContain(`/w/${n - 1} (exit code 1)`)
     expect(text).toContain('499 xxx')
     expect(text.length).toBeLessThan(6000)
   }
