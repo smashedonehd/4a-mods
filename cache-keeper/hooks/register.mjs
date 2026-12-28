@@ -549,6 +549,12 @@ function isForeign() {
   return H.fromDisk && !H.mine
 }
 
+// A pick holds for the chat as it stood: once a turn ran in it, or another chat took its
+// place, the handoff is another chat's again. This chat's own file stays its own
+function endPick() {
+  if (H.file !== latestPath()) H.mine = false
+}
+
 // Makes H hold this chat's latest handoff when it made none of its own; a chat
 // with no file under its id (a new chat, a fork, any chat since its last /clear)
 // takes the folder's newest unused one, another chat's (isForeign). Resolves to ''
@@ -558,7 +564,7 @@ async function loadLatestHandoff($) {
   if (!folderKey()) return 'No folder is known for this chat, so there is no saved handoff.'
   const { own, others, unreadable } = await latestEntries($)
   const unused = unusedOf(others)
-  // The id changed since this chat took its handoff (/clear, a failed send): that one is still its own
+  // The id changed since this chat took its handoff (/clear, a failed send): that one is its own until a turn runs (endPick)
   const held = H.mine ? H.file : ''
   // An incomplete newest one must not hide an older good one
   const pick = own || unused.find((e) => e.file === held && isFresh(e)) || unused.find(isComplete) || unused[0] || null
@@ -1173,11 +1179,6 @@ async function handoffReady($) {
     $.ui.toast('Claude is still working. Clear and continue once this turn ends.', { timeoutMs: 8000 })
     return false
   }
-  // Not the one picked: that one was used or ran out meanwhile
-  if (isForeign()) {
-    $.ui.toast(`Nothing was cleared: the handoff you picked is used or out of date by now. Type /${names.handoff} continue to pick another.`, { timeoutMs: 8000 })
-    return false
-  }
   return true
 }
 
@@ -1187,7 +1188,7 @@ const PICKS_MAX = 3 // the dialog takes four options, one of them keeps the chat
 // Asks which other chat's handoff to clear this chat for, and makes the picked one the held one, for
 // handoffReady to read again. False when nothing is to be cleared.
 async function pickForeign($) {
-  const { id } = S
+  const { id, turnId } = S
   const waiting = unusedOf((await latestEntries($)).others).filter((e) => isComplete(e) && isFresh(e))
   if (!waiting.length) return true // used up meanwhile: handoffReady says so
   const picks = new Map()
@@ -1212,7 +1213,7 @@ async function pickForeign($) {
     return false
   }
   const isOut = await isReplaced($)
-  if (isOut || S.id !== id || S.working || handoffInFlight() || (H.text && !H.fromDisk)) {
+  if (isOut || S.id !== id || S.working || S.turnId !== turnId || handoffInFlight() || (H.text && !H.fromDisk)) {
     $.ui.toast(`Nothing was cleared: this chat went on, or Cache Keeper reloaded, while the question was open. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 10000 })
     return false
   }
@@ -1292,6 +1293,11 @@ async function clearAndSend($) {
   const latest = H.file
   // Reading the above took a while
   if (!H.fromDisk && (S.working || S.turnId !== turnId)) return true
+  // Not the one picked (that one was used or ran out meanwhile), or a turn ended the pick
+  if (isForeign()) {
+    $.ui.toast(`Nothing was cleared: the handoff you picked is used or out of date by now, or this chat went on. Type /${names.handoff} continue to be asked again.`, { timeoutMs: 8000 })
+    return
+  }
   H.mine = true
   setPhase($, 'clearing chat')
   try {
@@ -2626,6 +2632,7 @@ export function register(on, options) {
       // keep the old id
     }
     S.label = basename(S.cwd)
+    if (e.source === 'resume') endPick()
     return next(e)
   })
 
@@ -2722,6 +2729,7 @@ export function register(on, options) {
     now = await $.clock.now()
     S.working = true
     S.turnId = e.turnId || ''
+    endPick()
     // A turn before the due clear: what it does is not in the handoff the chat
     // would clear with
     if (H.clearDue) H.clearDue = 'stale'

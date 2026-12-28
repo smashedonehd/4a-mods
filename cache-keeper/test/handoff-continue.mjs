@@ -245,10 +245,10 @@ async function boot(cwd, id, opts = {}) {
     await fire('turn.complete', { reason: 'answer', ...e })
     await settle()
   }
-  // The person types /clear: the chat gets a new session id
-  const clearChat = async (newId) => {
+  // The person types /clear (or /resume): the chat gets a new session id
+  const clearChat = async (newId, source = 'clear') => {
     id = newId
-    await fire('classic.SessionStart', { source: 'clear' })
+    await fire('classic.SessionStart', { source })
   }
   return { state: $.state, fs: $.fs, opts, fire, run, step, render, press, end, clearChat, log, sent, prompts, configSets, ran, buttons, selects, commands, fills, reads, asked }
 }
@@ -2627,7 +2627,9 @@ await check('a chat\'s own handoff after a restart goes without a question, thou
   T += 60e3
   await saveAs('/w/askown', 'askown02-0', 'chat NEWER')
   const s = await boot('/w/askown', 'askown01-0', {})
-  await s.step()
+  await s.fire('turn.start', { turnId: 't1' })
+  await s.step('t1')
+  await s.end({ turnId: 't1' })
   await s.render()
   assert.equal(s.buttons.get('continue').label, 'clear and continue')
   assert.match((await s.run('handoff', 'continue')).text, /^Clearing this chat/)
@@ -2651,10 +2653,11 @@ await check('continue pressed again while the question is open, or twice at once
   assert.deepEqual(whoSent(s), ['chat ASKC1'])
 })
 
-await check('a chat that went on while the question was open is not cleared: a turn runs, a handoff is written or in, /clear was typed, a reload', async () => {
+await check('a chat that went on while the question was open is not cleared: a turn runs or ran, a handoff is written or in, /clear was typed, a reload', async () => {
   let write
   const wentOn = {
     turn: (s) => s.fire('turn.start', { turnId: 't1' }),
+    ran: async (s) => (await s.fire('turn.start', { turnId: 't1' }), await s.end({ turnId: 't1' })),
     writing: (s) => s.run('handoff', 'keep'),
     written: async (s) => (await s.run('handoff', 'keep'), write(), await settle()),
     clear: (s) => s.clearChat('askdother-0'),
@@ -2757,6 +2760,52 @@ await check('a clear that fails after the pick: the next continue sends the pick
   await s.run('handoff', 'continue')
   assert.equal(s.asked.length, 1)
   assert.deepEqual(whoSent(s), ['chat ASKI1'])
+})
+
+await check('a pick holds only for the chat as it stood: once a turn ran in it, or another chat was resumed, the next continue asks again', async () => {
+  const refused = () => Promise.reject(new Error('refused'))
+  const turn = async (s) => (await s.fire('turn.start', { turnId: 't1' }), await s.end({ turnId: 't1' }))
+  const wentOn = {
+    // /clear is refused, and the person goes on in the chat
+    refused: [{ onClear: refused }, turn],
+    // It is refused for a turn that began meanwhile
+    during: [{}, (s) => s.end({ turnId: 't1' }), (s) => (s.opts.onClear = async () => (await s.fire('turn.start', { turnId: 't1' }), refused()))],
+    // The chat is cleared, the send fails, and the person sends the handoff from the prompt box
+    box: [{ idAfterClear: 'askmboxcleared-0', submitFail: true, box: true }, async (s) => {
+      assert.ok(s.fills[0].text.includes('chat ASKMBOX1'))
+      await s.fire('prompt.submit', { text: s.fills[0].text, origin: { kind: 'composer' } })
+      await turn(s)
+    }],
+    resumed: [{ onClear: refused }, (s) => s.clearChat('askmother-0', 'resume')],
+  }
+  for (const [name, [opts, happens, before = () => {}]] of Object.entries(wentOn)) {
+    const s = await waitingIn('askm' + name, 1, opts)
+    before(s)
+    await s.run('handoff', 'continue')
+    await s.answer(s.asked[0].options[0])
+    assert.equal(s.clears(), 1, name)
+    await happens(s)
+    Object.assign(s.opts, { onClear: null, submitFail: false })
+    await s.step('t1')
+    await s.render()
+    // Sent by hand, it is off the band
+    assert.equal(s.buttons.get('continue')?.label, name === 'box' ? undefined : 'continue another chat', name)
+    assert.match((await s.run('handoff', 'continue')).text, /Nothing is cleared before that/, name)
+    assert.equal(s.asked.length, 2, name)
+    assert.equal(s.clears(), 1, name)
+    await s.answer(s.asked[1].options[0])
+    assert.equal(s.clears(), 2, name)
+    assert.deepEqual(whoSent(s), [`chat ASKM${name.toUpperCase()}1`], name)
+  }
+})
+
+await check('a turn that starts between the pick and /clear keeps the chat', async () => {
+  const s = await waitingIn('askn', 1, { proc: () => (s.fire('turn.start', { turnId: 't1' }), { exitCode: 1, stdout: '', stderr: '' }) })
+  await s.run('handoff', 'continue')
+  await s.answer(s.asked[0].options[0])
+  assert.equal(s.clears(), 0)
+  assert.ok(s.log.some((l) => l.startsWith('toast:Nothing was cleared')), s.log.join(' | '))
+  assert.deepEqual(s.unused(), [1])
 })
 
 await check('a prompt that comes while the question is open goes on: typed, or another chat\'s', async () => {
