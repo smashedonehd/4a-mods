@@ -31,20 +31,17 @@ export const projectOf = async (file: string, exists: (path: string) => Promise<
 }
 
 /**
- * The command for one folder. Its name comes from the repository: in a word that is plain or in quotes, nothing in it is
- * read as a command or as an option.
- * shortcut: `$(…)` within double quotes and `^"` in cmd are not told apart, read the shell's grammar if people need them
+ * Whether a folder's name, which comes from the repository, says nothing to a shell. Quotes would not keep the others apart:
+ * a command may hand the name on to a second shell (`bash -c "npm test --prefix {dir}"`).
  */
-export const commandFor = (command: string, name: string, isWindows: boolean): string => {
+export const isPlain = (name: string) => /^[\p{L}\p{M}\p{N} _.,+@=\/-]*$/u.test(name)
+
+/** The command for one folder with a plain name. One with a space is put in quotes where it stands in none; any other is not, as `.\"one"` is no path on Windows. */
+export const commandFor = (command: string, name: string): string => {
   const dir = name.startsWith('-') ? `./${name}` : name
-  const single = dir.replace(/'/g, () => `'\\''`)
-  // What stands in quotes and what does not, as the shell reads it: each place asks for other quotes around the name
-  const parts = isWindows ? /"[^"]*"?|[^"]+/g : /"(?:\\[^]|[^"\\])*"?|'[^']*'?|(?:\\[^]|[^"'\\])+/g
-  const quoted = (part: string) => {
-    if (isWindows) return part.startsWith('"') ? dir : `"${dir}"`
-    return part.startsWith('"') ? `"'${single}'"` : part.startsWith("'") ? single : `'${single}'`
-  }
-  return command.replace(parts, part => part.replaceAll('{dir}', () => quoted(part)))
+  const word = dir.includes(' ') ? `"${dir}"` : dir
+  // What stands in quotes and what does not
+  return command.replace(/"(?:\\[^]|[^"\\])*"?|'[^']*'?|(?:\\[^]|[^"'\\])+/g, part => part.replaceAll('{dir}', /^["']/.test(part) ? dir : word))
 }
 
 /**

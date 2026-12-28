@@ -5,8 +5,8 @@ import type { Tests } from '../types'
 import { kindOf, nameIn, namedIn, namesPr, notesIn, sessionKind, skillKind, verdictOf, type Local } from './checks'
 import { generatedIn, isCode, isOnlyBase, isSensitive, ownIn, parseNumstat, type Changed, type Own as OwnDiff } from './files'
 import { findWork, type Dirs, type Merge } from './shell'
-import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, reminder, stepKey, stepText, type Check, type Facts } from './step'
-import { commandFor, failureKey, HOLDS, isBroken, isByFolder, LIMIT_MS, outputOf, projectOf, reasonOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
+import { due, dueReason, isForLater, isLocked, isPressing, isQuiet, lastReview, lockText, LONG, modelsText, once, openReview, passRanges, quotedNames, reminder, stepKey, stepText, type Check, type Facts } from './step'
+import { commandFor, failureKey, HOLDS, isBroken, isByFolder, isPlain, LIMIT_MS, outputOf, projectOf, reasonOf, redLine, redText, runName, shellFor, testsArgs, type Red } from './tests'
 
 type Branch = { repo: string; branch: string }
 type Watched = Branch & { top: string }
@@ -605,7 +605,7 @@ const lock = async ($: EngineInterface): Promise<number | undefined> => {
   return undefined
 }
 
-type TestRun = { top: string; command: string; files: readonly string[] }
+type TestRun = { top: string; command: string; files: readonly string[]; /** The folder, where its name is not plain: then nothing runs */ refused?: string }
 
 /** The runs that a checkout needs: one, or with `{dir}` one for each project folder with a changed file. A file in none starts no run. */
 const runsIn = async ($: EngineInterface, top: string, files: readonly string[], command: string): Promise<TestRun[]> => {
@@ -617,7 +617,9 @@ const runsIn = async ($: EngineInterface, top: string, files: readonly string[],
     return found
   }
   const dirs = await Promise.all(files.map(f => projectOf(f, exists)))
-  return [...new Set(dirs)].filter(dir => dir !== undefined).map(dir => ({ top, command: commandFor(command, dir, isWindows(top)), files: files.filter((_, i) => dirs[i] === dir) }))
+  return [...new Set(dirs)]
+    .filter(dir => dir !== undefined)
+    .map(dir => ({ top, files: files.filter((_, i) => dirs[i] === dir), ...(isPlain(dir) ? { command: commandFor(command, dir) } : { command, refused: dir }) }))
 }
 
 /**
@@ -650,7 +652,11 @@ const testNote = async ($: EngineInterface, signal: AbortSignal): Promise<{ text
   let greens = 0
   try {
     const end = (await $.clock.now()) + LIMIT_MS
-    for (const { top, command, files } of runs) {
+    for (const { top, command, files, refused } of runs) {
+      if (refused !== undefined) {
+        await sayOnce($, `${runName({ command, top })} was not started for the folder ${quotedNames([refused], 1, 160)}`, ', as a shell could read a command in that name')
+        continue
+      }
       const left = end - (await $.clock.now())
       if (left <= 0) break
       $.ui.status(`running ${command}`)

@@ -1,7 +1,7 @@
 // Run: claude plugin test next-step
 import { expect, test } from 'claude-code/testing'
 
-import { commandFor, failedIn, failureKey, isBroken, projectOf, reasonOf, redText, shellFor, testsArgs, type Red } from './tests'
+import { commandFor, failedIn, failureKey, isBroken, isPlain, projectOf, reasonOf, redText, shellFor, testsArgs, type Red } from './tests'
 
 // What each runner really wrote, shortened
 const NODE = '✖ adds two numbers (1.0809ms)\n✔ fine (0.1151ms)\n✖ keeps the sign (0.132ms)\nℹ tests 3\nℹ duration_ms 89.5444\n\n✖ failing tests:\n\ntest at a.test.js:1:66\n✖ adds two numbers (1.0809ms)\n  AssertionError [ERR_ASSERTION]: 2 == 3\n'
@@ -26,16 +26,18 @@ test('the project folder of a file is the nearest one above it, up to the top', 
   expect(await projectOf('a/c.ts', has('b/package.json'))).toBeUndefined()
 })
 
-test('nothing in the name of a folder is read as a command', () => {
-  expect(commandFor('t {dir} && u "{dir}"/x', 'a b & c', true)).toBe('t "a b & c" && u "a b & c"/x')
-  expect(commandFor("t {dir} '{dir}'", "it's $(x)", false)).toBe("t 'it'\\''s $(x)' 'it'\\''s $(x)'")
-  expect(commandFor('t {dir}', "$&$'", true)).toBe(`t "$&$'"`)
+test('a folder gets a run only when no shell can read a command in its name', () => {
+  for (const name of ['.', 'web/app-1.2_b', 'two words', 'příliš žluťoučký', 'pr\u030ci\u0301lis\u030c', '日本', '@org/a+b,c=d', '-x']) expect(isPlain(name), name).toBe(true)
+  for (const c of '&|;<>()[]{}$`\'"%^!*?~#\\\n\u2019\u202e') expect(isPlain(`a${c}b`), JSON.stringify(c)).toBe(false)
+})
+
+test('the name of a folder stays one word, in quotes only where it needs its own', () => {
+  expect(commandFor('t {dir} .\\{dir} "{dir}"/x', 'one')).toBe('t one .\\one "one"/x')
   // Inside a longer quoted word, between two of them, behind an escaped quote
-  expect(commandFor('t "{dir}/x" "a" {dir} "b"', 'a&b c', true)).toBe('t "a&b c/x" "a" "a&b c" "b"')
-  expect(commandFor('t "$A/{dir}/x" "a" {dir} "b"', '$(x)', false)).toBe(`t "$A/"'$(x)'"/x" "a" '$(x)' "b"`)
-  expect(commandFor("t '{dir}/x' \"it's\" {dir}/y", "it's", false)).toBe(`t 'it'\\''s/x' "it's" 'it'\\''s'/y`)
-  expect(commandFor('t \\"{dir} "a\\"{dir}"', 'b', false)).toBe(`t \\"'b' "a\\""'b'""`)
-  expect(commandFor('t {dir}', '-x', false), 'no option').toBe("t './-x'")
+  expect(commandFor('t "$A/{dir}/x" "a" {dir} "b"', 'a b')).toBe('t "$A/a b/x" "a" "a b" "b"')
+  expect(commandFor("t '{dir}/x' \"it's\" {dir}/y", 'a b')).toBe("t 'a b/x' \"it's\" \"a b\"/y")
+  expect(commandFor('bash -c "t \\"{dir}\\" \'{dir}\'"', 'a b')).toBe('bash -c "t \\"a b\\" \'a b\'"')
+  expect(commandFor('t {dir}', '-x'), 'no option').toBe('t ./-x')
 })
 
 test('the shell gets the command as it is; on Windows it also says when a command is missing', () => {
