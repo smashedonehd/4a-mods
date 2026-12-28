@@ -1,6 +1,6 @@
 import type { EngineInterface, On, SessionUsage } from 'claude-code'
 
-import { agentsNow, BAND_ORDER, flipCli, isRtl, lang, openPane, selfId } from '../register'
+import { agentsNow, flipCli, lang, openPane, selfId } from '../register'
 import { chooser, NO_SKIN } from './chooser'
 import { stateOf, tokensOf } from './facts'
 import type { Agents, Shared, State } from './facts'
@@ -355,7 +355,7 @@ export function registerDisplay(on: On) {
       readAt = now
       $.clock.after(0, () => void readOthers($).then(isNew => (isNew ? ring($) : undefined)).catch(() => {}))
     }
-    const under = isOld ? e.props.rows : e.props.rows.filter(r => !BAND_ORDER.includes(r.plugin.split('@')[0]!))
+    const under = isOld ? e.props.rows : e.props.rows.filter(r => !/^(cache-keeper|plan-keeper|savvy-progress)(@|$)/.test(r.plugin))
     const askUnder = async () => under.length > 0 && (await next({ ...e, props: { ...e.props, rows: under } }))
     // Asked for ahead, so that a click does not wait for them after its drawing; one that fails is told where it is awaited
     const early = isClosed ? undefined : askUnder()
@@ -477,7 +477,7 @@ export function registerDisplay(on: On) {
     await Promise.all([$.state.get(SKIN_REF), $.state.get(BELL_REF)].map(read => read.catch(() => {})))
     await readFirst($)
     const state = drawnState ?? stateOf({ usage: await $.session.usage(), now: await $.clock.now(), offerAt: tokensOf(offer), isWorking, ask, agents: { row: null, runs: [] } })
-    const section = chooser($.ui.resolve(e), { skins: [NO_SKIN, ...SKINS], chosen: skin ?? NO_SKIN.id, state, columns: e.props.bodyColumns, cell: cell || CELL, words: words(), isRtl: isRtl(), choose: id => act($, `skin:${id}`, false) })
+    const section = chooser($.ui.resolve(e), { skins: [NO_SKIN, ...SKINS], chosen: skin ?? NO_SKIN.id, state, columns: e.props.bodyColumns, cell: cell || CELL, words: words(), isRtl: lang === 'he', choose: id => act($, `skin:${id}`, false) })
     return (isBeneath ? section : { ...pane, children: pane.children.with(at, { ...pane.children[at], children: [section] }) }) as never
   }).catch((_$, e, next) => next(e))
 }

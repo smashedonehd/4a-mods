@@ -56,7 +56,7 @@ const ACCENT = '#8f8cf4'
 // The lit >_ badge is green: violet on the dark chip was too hard to see
 const BADGE_ON = '#4ade80'
 // Top to bottom above the prompt; every other mod's row comes after these
-export const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
+const BAND_ORDER = ['cache-keeper', 'plan-keeper', 'savvy-progress']
 // The footer row the mods share: one Box keyed `footer`, its controls in this order whichever mod is outermost,
 // what has no such key (the engine's mode labels) first. Same rule in plugin-toggles, prompt-translate and savvy-progress: change all three.
 const FOOTER = ['cli', 'open', 'translate']
@@ -181,7 +181,7 @@ export let lang: Lang = 'en'
 const tr = () => STRINGS[lang]
 
 // Hebrew draws every row mirrored: crab and title on the right, numbers on the left.
-export const isRtl = () => lang === 'he'
+const isRtl = () => lang === 'he'
 
 // Tier and effort words as shown; anything unknown shows as it came.
 const tierWord = (tier: string): string => (tr().tier as Record<string, string>)[tier] ?? tier
