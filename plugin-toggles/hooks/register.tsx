@@ -8,13 +8,14 @@ const norm = (p: string) => p.split(BS).join('/')
 const query = atom({ plugin: 'plugin-toggles', key: 'q' } as const, '', {
   shape: 'q-1',
 })
-const TABS = ['profiles', 'plugins', 'skills', 'mcp', 'mods'] as const
+const TABS = ['profiles', 'plugins', 'skills', 'mcp', 'mods', 'skins'] as const
 const TAB_LABEL: Record<string, string> = {
   profiles: 'Profiles',
   plugins: 'Plugins',
   skills: 'Skills',
   mcp: 'MCP',
   mods: 'Mods',
+  skins: 'Skins',
 }
 const TAB_HELP: Record<string, string> = {
   profiles: 'Saved sets of plugins and skills. Apply switches the whole set in one click.',
@@ -774,11 +775,16 @@ function section(
   )
 }
 
-function tabs($: any, e: any, current: string) {
+// The tab Skins is the savvy-progress mod's: that one names the chosen skin here while it runs, and draws the choice.
+// Its display is the desktop app's alone
+const SKIN_REF = { plugin: 'savvy-progress', key: 'skin' } as const
+const hasSkins = (e: any, skin: unknown) => !!skin && e.surface === 'desktop' && e.props.placement !== 'widget'
+
+function tabs($: any, e: any, current: string, skin: unknown) {
   const { Box, Button } = $.ui.resolve(e)
   return (
-    <Box gap={1}>
-      {TABS.map(t => (
+    <Box gap={1} flexWrap={hasSkins(e, skin) ? 'wrap' : undefined}>
+      {TABS.filter(t => t !== 'skins' || hasSkins(e, skin)).map(t => (
         <Button
           key={`tab-${t}`}
           label={TAB_LABEL[t]}
@@ -1345,18 +1351,34 @@ export const register: Register = on => {
     )
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     // Independent reads, at once: each is a trip through the host.
-    const [, pending, commands, current, now, typed] = await Promise.all([
+    const [, pending, commands, open, now, typed, { value: skin }] = await Promise.all([
       read($, rev),
       read($, dirty),
       $.command.list(),
       read($, tab),
       loadedNow($),
       read($, query),
+      $.state.get(SKIN_REF as never),
     ])
     const canReload = hasReload(commands)
     const { Box, Text, Button, Input, Svg } = $.ui.resolve(e) as any
+    const current = open === 'skins' && !hasSkins(e, skin) ? 'plugins' : open
+    const bar = tabs($, e, current, skin)
+    if (current === 'skins') {
+      // savvy-progress answers from beneath, or fills `skins-slot` from above: whichever of the two loads first
+      const drawn = await next(e)
+      return (
+        <Box flexDirection="column" gap={1} padding={1}>
+          {bar}
+          {pendingBanner($, e, pending, canReload)}
+          <Box key="skins-slot" flexDirection="column">
+            {(drawn as any)?.type === 'engine' ? <Text dimColor>Savvy Progress draws this tab, and it does not answer now.</Text> : drawn}
+          </Box>
+        </Box>
+      )
+    }
     if (current === 'profiles') {
       const all = await readJson($, await profilesPath($))
       const named = await read($, draft)
@@ -1377,7 +1399,7 @@ export const register: Register = on => {
       )
       return (
         <Box flexDirection="column" gap={1} padding={1}>
-          {tabs($, e, current)}
+          {bar}
           <Text dimColor>{TAB_HELP[current]}</Text>
           {pendingBanner($, e, pending, canReload)}
           <Text bold>New profile</Text>
@@ -1495,7 +1517,7 @@ export const register: Register = on => {
       }
       return (
         <Box flexDirection="column" gap={1} padding={1}>
-          {tabs($, e, current)}
+          {bar}
           {mods.length === 0 && <Text dimColor>No mods found.</Text>}
           {mods.map(m => {
             const off = m.switchable && switches[m.name] === false
@@ -1737,7 +1759,7 @@ export const register: Register = on => {
       const borrowed = visible.filter(r => r.plugin !== undefined)
       return (
         <Box flexDirection="column" gap={1} padding={1}>
-          {tabs($, e, current)}
+          {bar}
           {pendingBanner($, e, pending, canReload)}
           {gauge($, e, segs, total, caption, note, warn)}
           {inspector($, e, visible, scopeOf, TAB_HELP[current] ?? '')}

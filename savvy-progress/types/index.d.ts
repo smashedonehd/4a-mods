@@ -72,6 +72,19 @@ declare module 'claude-code' {
       cliView: CliView | null
       /** CLI workers mode: while on, each prompt the user types gets a hidden brief to start suitable tasks as CLI Code Mode workers. */
       cliMode: boolean
+      /** The chosen skin of the display above the prompt, `none` for no skin; '' once the mod was turned off. While it holds one, plugin-toggles offers the tab Skins. */
+      skin: string
+      /** What the person was asked last, while a skin is chosen: it outlives a reload of the mod. */
+      question: string
+      /** Rung by a click in the display with a number that is new each time: what read it while it was drawn is drawn again. */
+      bell: number
+      /** The tab on which plugin-toggles is asked to open its pane. */
+      togglesTab: string
+      /**
+       * A press in the display for another mod: `auto:on`, `auto:off`, `warm:<hours>`, `warm:off`, `handoff:`, `plan:` or `cliAgents:`. The mod
+       * whose thing it is hooks the write, passes on '' in its place and acts once its hook has returned. A press nobody takes becomes a command.
+       */
+      press: string
     }
   }
 }

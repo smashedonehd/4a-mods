@@ -24,7 +24,8 @@ function host(on: Parameters<Parameters<typeof test>[1]>[1]) {
   const files: Record<string, string> = { [PLAN]: TEXT }
   const state: Record<string, unknown> = {}
   const panes = new Set<string>()
-  mock.clock(on, { now: 1_000_000 })
+  const toasts: string[] = []
+  const clock = mock.clock(on, { now: 1_000_000 })
   on('session.start', async (_, e) => ({ cwd: e.cwd }) as never)
   on('command.register', async () => ({ value: { command: 'plan-keeper' } }) as never)
   on('env.get', async () => ({ value: '' }) as never)
@@ -37,7 +38,7 @@ function host(on: Parameters<Parameters<typeof test>[1]>[1]) {
   on('state.get', async (_, e) => ({ value: { value: state[keyOf(e)] } }) as never)
   on('state.set', async (_, e) => {
     state[keyOf(e)] = (e as { value: unknown }).value
-    return { value: undefined } as never
+    return { value: { isSet: true } } as never
   })
   on('fs.read', async (_, e) => {
     const text = files[posix((e as { path: string }).path)]
@@ -55,9 +56,40 @@ function host(on: Parameters<Parameters<typeof test>[1]>[1]) {
     return { value: undefined } as never
   })
   on('ui.panes', async () => ({ value: [...panes].map((id) => ({ id, isPlaced: true })) }) as never)
-  on('ui.toast', async () => ({ value: undefined }) as never)
-  return { files, panes }
+  on('ui.toast', async (_, e) => {
+    toasts.push((e as { text: string }).text)
+    return { value: undefined } as never
+  })
+  return { clock, files, panes, toasts }
 }
+
+// Savvy Progress's display: a turn's text is what it writes as a press, and it notes how the press reads afterwards
+const DISPLAY = { name: 'savvy-progress', register(on: any) {
+  on('turn.start', async ($: any, e: any, next: any) => {
+    const said = await $.state.set({ plugin: 'savvy-progress', key: 'press' }, e.text).then((r: any) => r.isSet, () => 'refused')
+    const { value } = await $.state.get({ plugin: 'savvy-progress', key: 'press' })
+    await $.ui.toast(JSON.stringify([said, value]))
+    return next(e)
+  })
+} }
+
+test('a press on the plan in the display of Savvy Progress is taken and opens and closes the pane; one for another mod goes on as it came', { plugins: [DISPLAY] }, async ($, on) => {
+  let isRefused = false
+  on('state.set', { key: 'press' } as never, ((_: unknown, e: unknown, next: (e: unknown) => unknown) => (isRefused ? { deny: 'no' } : next(e))) as never)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }) as never)
+  const h = host(on)
+  const press = async (text: string) => {
+    await $.turn.start({ text, turnId: text } as never)
+    await h.clock.settle()
+    return [JSON.parse(h.toasts.at(-1)!), [...h.panes]]
+  }
+  expect(await press('warm:2')).toEqual([[true, 'warm:2'], []])
+  expect(await press('plan:')).toEqual([[true, ''], ['plan-keeper']])
+  expect(await press('plan:')).toEqual([[true, ''], []])
+  // Refused: the command follows, which would close the pane again
+  isRefused = true
+  expect(await press('plan:')).toEqual([['refused', ''], []])
+})
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   test(`the band and the pane draw a tracked plan (${surface})`, async ($, on) => {
