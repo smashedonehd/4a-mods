@@ -55,11 +55,11 @@ const plain = (output: string) => output.replace(/\x1b\[[\d;?]*[A-Za-z]/g, '')
 // How node, vitest, jest, TAP, bun and `claude plugin test`, go, pytest, unittest and cargo name a test that failed. Never
 // `\s` for the space: it takes line ends too, and many blank lines would then hold up the process that all mods share
 const FAILED = /^[ \t]*(?:[✖✗✘×✕●]|not ok \d+(?: -)?|\(fail\)|--- FAIL:|(?:FAIL|ERROR):(?= \w+ \()|FAIL|FAILED(?! \())[ \t]+(\S.*)$|^test (.+) \.\.\. FAILED$/gm
-const TIME = /\s[[(]?\d+(?:\.\d+)?\s?m?s[\])]?$/
+const TIME = /\s+[[(]?\d+(?:\.\d+)?\s?m?s[\])]?$/
 
 /** The names of the failed tests, without the time each took; empty when the runner names none that is known here. */
 export const failedIn = (output: string): string[] => [
-  ...new Set([...plain(output).matchAll(FAILED)].map(([, name, other]) => (name ?? other ?? '').trimEnd().replace(TIME, '').trimEnd()).filter(name => name !== 'failing tests:')),
+  ...new Set([...plain(output).matchAll(FAILED)].map(([, name, other]) => (name ?? other ?? '').trimEnd().replace(TIME, '')).filter(name => name !== 'failing tests:')),
 ]
 
 // 126 and 127 are sh's, 9009 is cmd's. What a runner itself starts may be missing too, and npm says 1 for that on Windows
