@@ -61,7 +61,7 @@ New in 0.4.0, and off until you set it. A bug that was fixed with a test cannot 
 - **Later, not never:** while a subagent, teammate or workflow runs, in plan mode, after a question to you, and while another chat runs tests, for which a stop waits 3 seconds. Only one chat of the computer runs tests at a time. A chat that died while it ran them blocks the others for 190 seconds at most.
 - **Never:** in a headless `claude -p`, and in a session that is itself a check.
 
-**What it costs:** the time of your tests at the end of every turn that changed code, up to 3 minutes, and their load on the computer. The line under the prompt says what is running. A stop after which nothing changed costs next to nothing. Set a fast command, or one with `{dir}`, where all tests take long.
+**What it costs:** the time of your tests at the end of every turn that changed code, up to 3 minutes, and their load on the computer. The line under the prompt says what is running. A stop with nothing changed since the last run costs next to nothing. Set a fast command, or one with `{dir}`, where all tests take long.
 
 **What it does not see:** files that a shell command wrote and nobody committed; files changed while the checkout is on no branch; a change of data, settings or text only, as these are no code here; a merge or a pull. A merge is not held back by red tests. When Claude ran the same tests itself just before, they run once more.
 
