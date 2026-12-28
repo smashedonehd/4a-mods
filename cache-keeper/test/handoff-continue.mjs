@@ -6542,6 +6542,28 @@ await check('a dialog the person opened is no wait for them, and session.state g
   }
 }))
 
+await check('a prompt that gives no reason shows none, and counts from when the host first told of it', () => alone(async () => {
+  const ticks = []
+  const s = await boot('/w/reason', 'sh000024-0', { ticks })
+  // A question whose call ends before the host says that it is answered
+  await s.fire('tool.call', QUESTION, () => true, () => s.fire('session.state', ASKS))
+  await s.fire('session.state', BUSY)
+  await ticks[0]()
+  assert.equal(store.get('hb:sh000024-0').waitingFor, '')
+  const check = async ({ what, decision, ...e }) => s.fire(what, e, () => true, { decision })
+  // Settled by auto mode, and one that was allowed
+  await s.fire('tool.call', WAIT, () => true, () => check(checked(WAIT, 'ask')))
+  await check(checked(READ, 'allow'))
+  // The hooks beneath take their time, and the host tells it twice
+  const asks = { status: 'waiting', waitingFor: 'goal proposal' }
+  await s.fire('session.state', asks, () => true, () => ((T += 4000), {}))
+  await s.fire('session.state', asks)
+  T += 2000
+  await ticks[0]()
+  const { state, waitingFor } = store.get('hb:sh000024-0')
+  assert.deepEqual([state, waitingFor], ['waiting', ''])
+}))
+
 await check('shared: nothing is told before the other chats were read: no 0 while one of them waits', () => alone(async () => {
   await (await asking('sh000022-0')).open()
   const timers = []

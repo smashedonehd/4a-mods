@@ -3035,6 +3035,7 @@ export function register(on, options) {
     const at = await $.clock.now()
     // `dialog open` is one the person opened, as with /help
     S.askedAt = e.status === 'waiting' && e.waitingFor !== 'dialog open' ? S.askedAt || at : 0
+    if (!S.askedAt) S.waitingFor = '' // the call that asked may have ended before
     return next(e)
   })
 
