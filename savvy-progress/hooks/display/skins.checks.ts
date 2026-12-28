@@ -35,8 +35,9 @@ const ONE: State = { ...HARD.long!, context: PAGE.work!.context, week: { ...HARD
 const ASKED = ['Smazat nepoužívané obrázky?', 'Nejproblematičtější obrázky smazat?'].map((ask): State => ({ ...HARD.long!, ask, alert: HARD.stuck!.alert! }))
 const BOTH: State = { ...THREE, ask: HARD.asking!.ask!, alert: HARD.stuck!.alert! }
 const NAMED: State = { ...HARD.stuck!, ask: HARD.asking!.ask!, alert: { say: 'Zkontrolovat vyhledávání a opravit nadpisy v malém okně ihned is quiet for 14 min', sub: 'it may be stuck' } }
+const planned = (s: State, done: number, n: number, value = `${done}/${n}`): State => ({ ...s, plan: { ...s.plan, value, p: done / n, steps: n } })
 // Plans with more steps than there is room for marks
-const MANY = [12, 60, 100].map((n): [string, State] => [`${n} steps`, { ...PAGE.work!, plan: { ...PAGE.work!.plan, value: `${n / 2}/${n}`, p: 0.5, steps: n } }])
+const MANY = [[6, 12], [30, 60], [50, 100], [399, 400]].map(([done, n]): [string, State] => [`${done} of ${n} steps`, planned(PAGE.work!, done!, n!)])
 const ALL = STATES.flatMap(([id, s]): [string, State][] => [[id, s], [`${id} without a plan`, { ...s, plan: NO_PLAN }]])
 const wheel = SKINS[0]!.draw
 // Of the wheel only the height and the bar are asked for, and they are the same in every state
@@ -122,6 +123,24 @@ const told = ({ id, draw }: Skin) => test(`${id}: at no width the minutes of wha
     }
     if (low && !says(draw(ONE, w, { set: SET, low }).svg, 'Week nearly out')) bad.push(`${at}: Week nearly out`)
     if (low && ASKED.some(s => !says(draw(s, w, { set: SET, low }).svg, 'Your turn:'))) bad.push(`${at}: Your turn, cut without its question`)
+  }
+  expect(bad).toEqual([])
+})
+
+// With hundreds of steps a mark stands for several of them
+const long = ({ id, draw }: Skin) => test(`${id}: of a plan of hundreds of steps the last one looks last, more steps leave no more marks, and the words count every one`, LONG, () => {
+  const bad: string[] = []
+  for (const low of [false, true]) for (const w of [440, 744, 1100]) {
+    const fault = (t: string) => bad.push(`${w}${low ? ' compact' : ''}: ${t}`)
+    const at = (...a: Parameters<typeof planned>) => draw(planned(...a), w, { set: SET, low, clock: 1.7e12 }).svg
+    // On the person's turn, and with a figure of its own, nothing but the marks tells one plan from another
+    const marks = (done: number, n: number) => at(PAGE.now!, done, n, '1/1'), isAtWork = (done: number, n: number) => at(PAGE.work!, done, n).includes(' class="dn"')
+    if (marks(9, 10) !== marks(10, 10) && marks(399, 400) === marks(400, 400)) fault('the last step looks done')
+    if (isAtWork(9, 10) !== isAtWork(399, 400)) fault('the last step does not look at work')
+    if (marks(399, 400) !== marks(999, 1000)) fault('more steps, more marks')
+    // What is drawn, letters drawn as shapes too, but not the label of the whole
+    const seen = [...at(PAGE.work!, 399, 400).replace(/^<svg[^>]*>/, '').matchAll(/ aria-label="([^"]*)"|>([^<]+)</g)].map(m => m[1] ?? m[2]).join('').replaceAll('\u00a0', ' ')
+    if (!/task 400 of 400|399\/400/i.test(seen) || /(of |\/)(50|100)\b/.test(seen)) fault('the words count other steps')
   }
   expect(bad).toEqual([])
 })
@@ -300,4 +319,4 @@ const small = ({ id, thumb }: Skin) => test(`${id}: the picture for the list is 
   expect(bad).toEqual([])
 })
 
-export const checkSkins = (from: number, to?: number) => { for (const skin of SKINS.slice(from, to)) for (const about of [shapes, opens, told, lights, parts, escaped, moves, small]) about(skin) }
+export const checkSkins = (from: number, to?: number) => { for (const skin of SKINS.slice(from, to)) for (const about of [shapes, opens, told, long, lights, parts, escaped, moves, small]) about(skin) }

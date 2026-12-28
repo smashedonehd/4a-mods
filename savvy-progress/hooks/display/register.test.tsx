@@ -7,7 +7,7 @@ import { endDisplay, registerDisplay, startDisplay, turnDisplay } from './regist
 import { SKINS } from './skins.mjs'
 import type { Settings } from './skins.mjs'
 import { HARD, PAGE } from './states.mjs'
-import { BAND, band, CACHE, CARD, click, doubleClick, el, faceOf, GATE, highOf, insideOf, labelOf, lay, MIN, nameOf, namesOf, OPTIONS, pane, pause, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, sourceOf, start, T0, wait, world } from './world'
+import { BAND, band, CACHE, CARD, click, doubleClick, drawable, el, faceOf, GATE, highOf, insideOf, labelOf, lay, MIN, nameOf, namesOf, OPTIONS, pane, pause, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, sourceOf, start, T0, wait, world } from './world'
 import type { Ui } from './world'
 
 const SET: Settings = { ...BASE, question: HARD.asking!.ask! }
@@ -867,6 +867,20 @@ for (const late of ['', 'bell', 'skin', 'question', 'agents', 'shared', 'cliMode
   await settle()
   expect([seen, await sourceOf(ui) === was]).toEqual([['cache', 'main', 'cache'], false])
   await ui.unmount()
+})
+
+// Past either limit the app keeps the old drawing without a word. While the whole picture lies over a new frame it is the largest
+test('a plan of hundreds of steps leaves the drawing well below what the app takes, in every skin', { timeoutMs: 60_000 }, async () => {
+  const bad: string[] = [], next = 'Which of the two ways do you want, the short one or the long one, and why? '.repeat(4).trim()
+  // The most steps that have a mark each, and more than that
+  for (const { id } of SKINS) for (const plan of ['99 of 100', '399 of 400']) {
+    const d = await quick(id, true, { plan: planOf(`Trial: ${plan} tasks done, next: ${next}`), columns: 146 })
+    for (const open of ['', 'offerAt']) {
+      const json = await d.reach(open), says = drawable(JSON.parse(json))
+      if (says !== 'ok' || json.length > 200_000) bad.push(`${id} ${plan} ${open || 'main'}: ${json.length} characters, ${says}`)
+    }
+  }
+  expect(bad).toEqual([])
 })
 
 test('what moves lies in a frame that a changed figure leaves alone; over a new one lies the whole picture until it is loaded', async ($, on) => {

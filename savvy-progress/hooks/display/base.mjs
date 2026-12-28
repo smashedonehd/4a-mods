@@ -200,7 +200,12 @@ const plain = (p, emblem) => {
   }
 }
 
-// What a scene is drawn from. `move` is a still one for a picture in which nothing moves
+// Up to so many steps of a plan have a mark each. With some hundred marks the app takes the picture no more, and the display stands still without
+// a word. Beyond it a mark stands for several steps anyway, and half as many have room in every skin
+const MARKS = 100
+const marksFor = steps => marksOf(steps, steps.n > MARKS ? MARKS / 2 : MARKS, 1)
+
+// What a scene is drawn from. `n`, `done` and `now` are its marks, the words and the figures count the steps themselves. `move` is a still one for a picture in which nothing moves
 const start = (s, w, { font, look }, { face, low, clock, isStill }) => {
   const mode = modeOf(s), c = look[mode], isSmall = isNarrow(w)
   const css = []
@@ -222,7 +227,7 @@ const start = (s, w, { font, look }, { face, low, clock, isStill }) => {
   }
   const shine = (x, y, rx, ry, a) => oval(x, y, rx, ry, url('g'), `opacity="${a}"`)
   return {
-    s, w, face, low, mode, c, isSmall, font, edge: isSmall ? 14 : 22, ...stepsOf(s), css, url, beat, lag, move, shine,
+    s, w, face, low, mode, c, isSmall, font, edge: isSmall ? 14 : 22, ...marksFor(stepsOf(s)), css, url, beat, lag, move, shine,
     // The line under a figure: light, but on a bright ground, where the letters are dark, like them
     glint: (x, y, wide, ink = c.value) => rect(x, y, wide, 2, c.glint ?? (isBright(ink) ? c.bulb : ink), 'rx="1"') + shine(x + wide / 2, y + 1, wide * 0.7, 7, 0.8),
     // The same words lit and with an arrow, in the same place: a text that hangs on its middle or its end keeps hanging there and the arrow
