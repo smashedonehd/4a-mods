@@ -2572,6 +2572,10 @@ await check('a held handoff older than the limit does not hide a fresh one', asy
 
 // ======================= the question before another chat's handoff =======================
 
+// A whole turn in the chat; a /clear the host refuses
+const ranTurn = async (s) => (await s.fire('turn.start', { turnId: 't1' }), await s.end({ turnId: 't1' }))
+const refuse = () => Promise.reject(new Error('refused'))
+
 // n chats of a folder, each with a handoff not sent yet, a minute apart (the last one the newest), and a
 // new chat there. opts.ask unset: the question waits, s.answer(label) answers it
 const waitingIn = async (id, n, opts = {}) => {
@@ -2657,7 +2661,7 @@ await check('a chat that went on while the question was open is not cleared: a t
   let write
   const wentOn = {
     turn: (s) => s.fire('turn.start', { turnId: 't1' }),
-    ran: async (s) => (await s.fire('turn.start', { turnId: 't1' }), await s.end({ turnId: 't1' })),
+    ran: ranTurn,
     writing: (s) => s.run('handoff', 'keep'),
     written: async (s) => (await s.run('handoff', 'keep'), write(), await settle()),
     clear: (s) => s.clearChat('askdother-0'),
@@ -2750,7 +2754,7 @@ await check('the band pressed while the picked handoff is being sent does not br
 })
 
 await check('a clear that fails after the pick: the next continue sends the picked one without a second question', async () => {
-  const s = await waitingIn('aski', 1, { onClear: () => Promise.reject(new Error('refused')) })
+  const s = await waitingIn('aski', 1, { onClear: refuse })
   await s.run('handoff', 'continue')
   await s.answer(s.asked[0].options[0])
   assert.ok(s.log.some((l) => l.startsWith('toast:This chat could not be cleared')), s.log.join(' | '))
@@ -2763,20 +2767,18 @@ await check('a clear that fails after the pick: the next continue sends the pick
 })
 
 await check('a pick holds only for the chat as it stood: once a turn ran in it, or another chat was resumed, the next continue asks again', async () => {
-  const refused = () => Promise.reject(new Error('refused'))
-  const turn = async (s) => (await s.fire('turn.start', { turnId: 't1' }), await s.end({ turnId: 't1' }))
   const wentOn = {
     // /clear is refused, and the person goes on in the chat
-    refused: [{ onClear: refused }, turn],
+    refused: [{ onClear: refuse }, ranTurn],
     // It is refused for a turn that began meanwhile
-    during: [{}, (s) => s.end({ turnId: 't1' }), (s) => (s.opts.onClear = async () => (await s.fire('turn.start', { turnId: 't1' }), refused()))],
+    during: [{}, (s) => s.end({ turnId: 't1' }), (s) => (s.opts.onClear = async () => (await s.fire('turn.start', { turnId: 't1' }), refuse()))],
     // The chat is cleared, the send fails, and the person sends the handoff from the prompt box
     box: [{ idAfterClear: 'askmboxcleared-0', submitFail: true, box: true }, async (s) => {
       assert.ok(s.fills[0].text.includes('chat ASKMBOX1'))
       await s.fire('prompt.submit', { text: s.fills[0].text, origin: { kind: 'composer' } })
-      await turn(s)
+      await ranTurn(s)
     }],
-    resumed: [{ onClear: refused }, (s) => s.clearChat('askmother-0', 'resume')],
+    resumed: [{ onClear: refuse }, (s) => s.clearChat('askmother-0', 'resume')],
   }
   for (const [name, [opts, happens, before = () => {}]] of Object.entries(wentOn)) {
     const s = await waitingIn('askm' + name, 1, opts)
