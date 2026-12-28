@@ -100,7 +100,19 @@ export const world = (on: Parameters<TestBody>[1], o: Options = {}) => {
   on('turn.complete', () => ({ text: '' }) as never)
   return w
 }
-export const start = ($: Engine) => $.session.start({ cwd: '.', surface: 'desktop', isInteractive: true } as never)
+// The events as Claude Code 2.1.358 sent them, with values made up. The app runs it without a terminal, so a start tells of no surface yet and of nobody
+// at the prompt. It comes once for a process and once for each load of the mod
+const CWD = 'C:/work/app', OLD = '11111111-1111-4111-8111-111111111111', NEW = '22222222-2222-4222-8222-222222222222'
+export const start = ($: Engine) => $.session.start({ cwd: CWD, surface: null, isInteractive: false })
+// Another chat takes the place of this one in the same process: by a /clear, a /resume, or a /branch, which is a fork
+export const SOURCES = ['clear', 'resume', 'fork'] as const
+type Source = (typeof SOURCES)[number]
+export const leave = ($: Engine, source: Source) => $.session.end({ reason: source === 'clear' ? 'clear' : 'resume', sessionId: OLD, resume: { id: OLD } } as never)
+export const enter = ($: Engine, source: Source) => $.classic.SessionStart({
+  session_id: NEW, transcript_path: `C:/Users/x/.claude/projects/C--work-app/${NEW}.jsonl`, cwd: CWD, scratchpad_dir: 'C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad', hook_event_name: 'SessionStart', source,
+  ...(source !== 'clear' && { prompt_id: '33333333-3333-4333-8333-333333333333', model: 'claude-opus-5-5', seconds_since_last_response: 7205, context_tokens: 30015, prompt_cache_likely_expired: true, estimated_cache_write_usd: 0.24 }),
+  ...(source === 'fork' && { session_title: 'Hello (Branch)' }),
+} as never)
 
 export const BAND = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 40, bodyColumns: 94, scroll: { offset: 0, bodyRows: 40 }, view: {} }
 export const band = ($: Engine, props: object = {}) =>

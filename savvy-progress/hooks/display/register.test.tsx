@@ -7,7 +7,7 @@ import { endDisplay, registerDisplay, startDisplay, turnDisplay } from './regist
 import { SKINS } from './skins.mjs'
 import type { Settings } from './skins.mjs'
 import { HARD, PAGE } from './states.mjs'
-import { BAND, band, CACHE, CARD, click, doubleClick, drawable, el, faceOf, GATE, highOf, insideOf, labelOf, lay, MIN, nameOf, namesOf, OPTIONS, pane, pause, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, sourceOf, start, T0, wait, world } from './world'
+import { BAND, band, CACHE, CARD, click, doubleClick, drawable, el, enter, faceOf, GATE, highOf, insideOf, labelOf, lay, leave, MIN, nameOf, namesOf, OPTIONS, pane, pause, picturesOf, PLAN, planOf, PONY, ROWS, SET as BASE, SOURCES, sourceOf, start, T0, wait, world } from './world'
 import type { Ui } from './world'
 
 const SET: Settings = { ...BASE, question: HARD.asking!.ask! }
@@ -1085,17 +1085,17 @@ for (const isOld of [false, true]) test(`the question of a chat${isOld ? ', from
   await ui.redraw()
   await click(ui, 'ask')
   expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['ask', true])
-  await $.session.end({ reason: 'resume' } as never)
+  await leave($, 'resume')
   for (const empty of [() => {}, w.wipe]) {
     empty()
-    await start($)
+    await enter($, 'resume')
     await ui.redraw()
     expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['main', false])
   }
   await ui.unmount()
 })
 
-test('a clear takes the question and leaves the skin, though the state is empty after it and no start follows', async ($, on) => {
+for (const source of SOURCES) test(`a new chat in the same process, by ${source}, takes the question and leaves the skin and its tab, though the state is empty then and no start follows`, async ($, on) => {
   const w = world(on)
   on('tool.call', () => ({ result: {} }) as never)
   await start($)
@@ -1106,12 +1106,12 @@ test('a clear takes the question and leaves the skin, though the state is empty 
   await click(ui, 'ask')
   expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?')]).toEqual(['ask', true])
   const before = w.wrote.length
-  await $.session.end({ reason: 'clear' } as never)
+  await leave($, source)
   // The end of a session is short, and its state goes anyway
   expect(w.wrote.slice(before).filter(([key]) => ['question', 'bell', 'skin'].includes(key))).toEqual([])
   w.wipe()
   const wrote = w.wrote.length
-  await $.classic.SessionStart({ source: 'clear' } as never)
+  await enter($, source)
   await ui.redraw()
   expect([await faceOf(ui), (await sourceOf(ui)).includes('Which colour?'), w.wrote.slice(wrote).filter(([key]) => key === 'skin')]).toEqual(['main', false, [['skin', 'ferris']]])
   // Turned off, the mod takes its tab along

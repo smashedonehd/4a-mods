@@ -301,8 +301,8 @@ export async function endDisplay($: EngineInterface, reason: string) {
 }
 
 export function registerDisplay(on: On) {
-  // A /clear empties the state, and no session.start follows
-  on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
+  // A /clear, a /resume and a /branch empty the state, and no session.start follows
+  on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
     await publish($).catch(() => {})
     return next(e)
   })
