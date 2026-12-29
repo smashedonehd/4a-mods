@@ -33,7 +33,6 @@ export function pathKey(path) {
 }
 
 const line = (text) => String(text || '').replace(LONE_SURROGATE, '').replace(/\s+/g, ' ').trim()
-const cut = (text, max) => line(clip(text, max)) // no half of a character at its end
 const lines = (items) => (items || []).map((t) => line(redact(t).text)).filter(Boolean)
 
 // Tools that only look: a chat with no other and a word or two of the user's did no work of its
@@ -174,7 +173,7 @@ export function stateText(entries, git, now, file = '') {
   const steps = { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
   const open = { title: `Open items then${maybe}:`, items: e.open, total: e.total.open, where: 'all in the full handoff' }
   const lists = [
-    { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${cut(x.title, 80)}", ${age(now - x.at)} ago: ${x.handoff}`) },
+    { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${line(clip(x.title, 80))}", ${age(now - x.at)} ago: ${x.handoff}`) },
     { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
     steps,
     open,

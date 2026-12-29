@@ -721,7 +721,8 @@ function chatStart(rows, messages) {
   if ((messages || []).length >= MESSAGES_MAX) return { said }
   const first = (userMessages(messages).map((m) => bareText(m.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
   if (!BRIEF.test(first)) return { said }
-  return { brief: first.length > WORDS_MAX ? redact(first).text.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
+  const clean = redact(first).text
+  return { brief: clean.length > WORDS_MAX ? clean.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : clean }
 }
 
 // Every message of the user, oldest first: those the chat's handoff brought, then

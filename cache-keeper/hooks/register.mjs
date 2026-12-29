@@ -1849,8 +1849,7 @@ const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
 })
 
 // Something ran after this handoff was made, or a chat went on with it: its entry says so. Never throws
-const stateWentOn = ($, handoff, { id, cwd } = S) => putState($, id, async (git) => {
-  const transcript = transcriptPath(home, cwd, id)
+const stateWentOn = ($, handoff, transcript = transcriptPath(home, S.cwd, S.id)) => putState($, S.id, async (git) => {
   const since = (await $.fs.exists(transcript).catch(() => false)) ? transcript : ''
   return {
     write: (entries) => markWentOn(entries, handoff, since, git.repo),
@@ -3058,8 +3057,10 @@ export function register(on, options) {
       S.working = true
       await wentOn($)
     }
-    if (!e.agentId) S.effort = e.effort ?? ''
-    if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
+    if (!e.agentId) {
+      S.effort = e.effort ?? ''
+      S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
+    }
     const result = yield* next(e)
     if (e.agentId || !result) return result
     if (L.noted && landing()) L.steps++

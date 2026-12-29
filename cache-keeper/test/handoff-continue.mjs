@@ -7570,11 +7570,10 @@ await check('a secret across the place where a long task is cut leaves no part o
 
 await check('the draft knows a task as a step of the plan also when its text reads like a secret', () => {
   const step = 'Fix token: handling in the parser'
-  const draft = (status) => draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: step, status }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
+  const draft = (status, content = step) => draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content, status }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
   assert.ok(draft('completed').includes(`\n- [ ] ${redact(step).text} (done in this chat's task list)\n`), draft('completed'))
   assert.ok(!draft('pending').includes("Open in this chat's task list now:"), 'named once, as the plan has it')
-  const other = draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: 'Fix token: checking in the parser', status: 'completed' }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
-  assert.ok(!other.includes("(done in this chat's task list)"), 'another task whose text only differs there')
+  assert.ok(!draft('completed', 'Fix token: checking in the parser').includes("(done in this chat's task list)"), 'another task whose text only differs there')
 })
 
 await check('whatever the lengths, each list is in the text or counted, with the place of the whole one, and both quotes are there', () => {
@@ -7772,6 +7771,24 @@ await check('a key taken out of a long message before it is cut still counts amo
   const draft = [...files].filter(([k]) => k.includes('st24') && k.endsWith('.md'))
   assert.ok(draft.length && draft.every(([, text]) => !text.includes(FAKE.gh.slice(0, 8))))
   assert.ok(JSON.stringify(await s.render()).includes('1 secret removed'))
+})
+
+await check('a secret across the place where another session\'s brief is cut leaves no part of it, and a brief that fits without it is not said to be cut', () => {
+  const lead = 'Task (from the session that started this one):\n'
+  const draft = (text) => redact(draftText({ cwd: '/w', words: [], rawMessages: [{ role: 'user', text: lead + text, toolUses: [] }], files: [], facts: gatherFacts([]) })).text
+  for (let before = 24900; before <= 25000; before += 10) {
+    const text = draft('z'.repeat(before) + ` ${FAKE.gh} ` + 'y'.repeat(9000))
+    assert.ok(text.includes('zzz') && text.includes('[... cut ...]') && !text.includes(FAKE.gh.slice(0, 8)), String(before))
+  }
+  assert.ok(!draft('z'.repeat(24900) + ` ${FAKE.gh}`).includes('[... cut ...]'))
+})
+
+await check('a secret across the place where a question the user answered is cut leaves no part of it', () => {
+  for (let before = 150; before <= 200; before += 5) {
+    const answers = { ['q'.repeat(before) + ` ${FAKE.gh} and on?`]: 'yes' }
+    const [text] = wordsOf(row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] }, toolUseResult: { answers } })).map((t) => redact(t).text)
+    assert.ok(text.startsWith('(asked: qqq') && text.endsWith(' yes') && !text.includes(FAKE.gh.slice(0, 8)), `${before}: ${text}`)
+  }
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)
