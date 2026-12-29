@@ -5,9 +5,8 @@
 import { itemsOf, sectionOf, redact } from './handoff.mjs'
 import { clip, minutes } from './fmt.mjs'
 
-export const STATE_DAYS = 14
-const STATE_MAX_AGE = STATE_DAYS * 24 * 3600e3
-export const STATE_CHARS = 2000 // the text's limit
+const STATE_MAX_AGE = 14 * 24 * 3600e3
+const STATE_CHARS = 2000 // the text's limit
 const BRANCHES_MAX = 10
 const ITEMS_MAX = 10 // of each list in the file
 // "Pick up here" in the text: with long paths too, about as much stays for the steps after it
@@ -125,8 +124,7 @@ export function stateText(entries, git, now) {
   }
   // total: how many there were, items holds ten at most
   const addList = (title, items, total = items.length) => {
-    if (!items.length || title.length + 1 + MORE > left) return
-    add(title)
+    if (!items.length || !add(title, MORE)) return
     let missing = total - items.length
     for (const t of items) if (!add('- ' + t, MORE)) missing++
     if (missing) add(`- (${missing} more)`)

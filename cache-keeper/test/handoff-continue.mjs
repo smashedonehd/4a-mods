@@ -7404,7 +7404,7 @@ await check('Windows: the file is moved with cmd, its path in backslashes', asyn
 
 await check('one repository in two spellings of its path: each chat reads the state, and a save keeps the other branches', async () => {
   const [upper, lower] = ['D:/Work/St8/.git', 'd:/work/st8/.git']
-  await saveIn('D:\\Work\\St8', 'st800001-0', upper, { branch: 'one', commit: SHA.a }, { home: '/home' })
+  await saveIn('D:\\Work\\St8', 'st800001-0', upper, { branch: 'one', commit: SHA.a })
   assert.match(contextOf(await startIn('d:\\work\\st8b', 'st800002-0', lower, { branch: 'one', commit: SHA.a })), /on branch one at a1b2c3d/)
   await saveIn('d:\\work\\st8b', 'st800003-0', lower, { branch: 'two', commit: SHA.b })
   assert.deepEqual(JSON.parse(files.get(stateAt(upper))).branches.map((b) => b.branch).sort(), ['one', 'two'])

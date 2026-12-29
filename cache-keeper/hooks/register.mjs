@@ -1808,6 +1808,11 @@ async function gitPlace($, cwd) {
   return { repo, branch: ref === 'HEAD' ? '' : ref.replace(/^refs\/heads\//, ''), commit }
 }
 
+// As cmd takes a path
+const backslashed = (path) => path.replace(/\//g, '\\')
+
+const deleteFiles = ($, paths, timeoutMs) => $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...paths.map(backslashed)] : ['rm', '-f', '--', ...paths], { timeoutMs })
+
 const stateFile = (repo) => `${home || '.'}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
 
 // The repository's entries; [] with no file or a damaged one. Throws when the file is there but
@@ -1829,17 +1834,16 @@ async function saveState($, { text, path, plan, tasks }) {
     const entry = stateEntry({ at, git, text, path, plan, tasks })
     const file = stateFile(git.repo)
     const temp = `${file}.${by}-${at}.tmp`
-    const own = (p) => (windows ? p.replace(/\//g, '\\') : p)
     for (let tries = 0; tries < 3; tries++) {
       if (tries) await new Promise((r) => $.clock.after(200, r))
       const entries = await stateEntries($, git.repo).catch(() => null)
       if (!entries) continue
       await $.fs.write(temp, writeState(entries, entry, git.repo))
-      await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', own(temp), own(file)] : ['mv', '-f', '--', temp, file], { timeoutMs: LIVE_TIMEOUT })
+      await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', backslashed(temp), backslashed(file)] : ['mv', '-f', '--', temp, file], { timeoutMs: LIVE_TIMEOUT })
       if ((await stateEntries($, git.repo).catch(() => [])).some((e) => e.branch === entry.branch && e.at >= at)) return
     }
     // It failed each time, as with a file held open: the old state stays
-    if (await fileExists($, temp)) await $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', own(temp)] : ['rm', '-f', '--', temp], { timeoutMs: LIVE_TIMEOUT })
+    if (await fileExists($, temp)) await deleteFiles($, [temp], LIVE_TIMEOUT)
   } catch {
     // no state for the next chat
   }
@@ -1878,7 +1882,7 @@ async function pruneHandoffs($) {
     const doomed = pruneNames(entries, now, live, used).map((n) => `${dir}/${n}`)
     for (let i = 0; i < doomed.length; i += 40) {
       const batch = doomed.slice(i, i + 40)
-      await $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...batch.map((p) => p.replace(/\//g, '\\'))] : ['rm', '-f', '--', ...batch], { timeoutMs: 20000 })
+      await deleteFiles($, batch, 20000)
     }
     return doomed.length
   } catch {
