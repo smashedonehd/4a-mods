@@ -8,7 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
-import { pathKey, stateText } from '../hooks/state.mjs'
+import { pathKey, stateEntry, stateText } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -7422,13 +7422,56 @@ await check('a start asks git once; a repository before its first commit and a d
   }
 })
 
+await check('a state file that cannot be read for a moment is not taken for an empty one', async () => {
+  const repo = '/w/st10/.git'
+  for (const branch of ['one', 'two']) await saveIn('/w/st10', 'st100101-0', repo, { branch, commit: SHA.a })
+  const branches = () => JSON.parse(files.get(stateAt(repo))).branches.map((b) => b.branch).sort()
+  // fails: how many reads of the state fail before one works
+  for (const [branch, fails, left] of [['three', 1, ['one', 'three', 'two']], ['four', 99, ['one', 'three', 'two']]]) {
+    const s = await boot('/w/st10', 'st100102-0', { proc: gitHost(repo, { branch, commit: SHA.a }) })
+    const { read } = s.fs
+    let n = 0
+    s.fs.read = async (path, o) => {
+      if (path === stateAt(repo) && n++ < fails) throw new Error('EBUSY')
+      return read(path, o)
+    }
+    await s.run('handoff', 'keep')
+    await settle()
+    assert.deepEqual(branches(), left)
+  }
+  assert.ok(![...files.keys()].some((k) => k.endsWith('.tmp')))
+})
+
+await check('a list cut to ten in the file still says how many more there were; other branches are not said to be in the handoff', () => {
+  const git = { branch: 'main', commit: SHA.a }
+  const plan = planFacts('/p.md', Array.from({ length: 40 }, (_, i) => `- [ ] s${i}`).join('\n'))
+  const entry = stateEntry({ at: T, git, text: GOOD, path: '/h/a.md', plan, tasks: null })
+  assert.match(stateText([entry], git, T), /\n- s9\n- \(30 more\)/)
+  const others = Array.from({ length: 9 }, (_, i) => ({ ...entry, branch: 'b' + i, handoff: '/h/' + 'x'.repeat(200) }))
+  const text = stateText([entry, ...others], git, T)
+  assert.match(text, /Other branches with a saved state:\n(?:- b[^\n]*\n)+- \(\d+ more\)/)
+  assert.ok(!text.includes('more in the full handoff'))
+})
+
+await check('a git that does not know --path-format: no state, not one that all repositories share', async () => {
+  // Such a git prints the option it does not know and goes on (seen live with a made-up option)
+  const proc = (argv) => {
+    const r = gitHost('.git', { branch: 'main', commit: SHA.a })(argv)
+    return argv.includes('--git-common-dir') ? { ...r, stdout: '--path-format=absolute\n' + r.stdout } : r
+  }
+  const count = [...files.keys()].filter((k) => k.includes('/state/')).length
+  await saveIn('/w/st11', 'st110001-0', '', {}, { proc })
+  assert.equal([...files.keys()].filter((k) => k.includes('/state/')).length, count)
+  assert.equal(contextOf(await startIn('/w/st11b', 'st110002-0', '', {}, { proc })), '')
+})
+
 await check('the text of the state stays within 2,000 characters and leaves out whole items only', () => {
   const item = (i) => `item ${i} ${'x'.repeat(150)} end${i}`
-  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'] }
+  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'], total: { next: 10, open: 10, done: 1 } }
   const text = stateText([entry], { branch: 'main', commit: SHA.a }, T)
   assert.ok(text.length <= 2000 && text.length > 1500, String(text.length))
   for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{150} end\1$/)
-  assert.match(text, /\n- \(\d+ more in the full handoff\)/)
+  assert.match(text, /\n- \(\d+ more\)/)
   const long = stateText([{ ...entry, pickUp: 'y'.repeat(3000) }], { branch: 'main', commit: SHA.a }, T)
   assert.ok(long.length <= 2000 && !long.includes('yyy') && long.includes('/h/a.md'))
 })

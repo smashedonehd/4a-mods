@@ -1802,19 +1802,19 @@ async function gitPlace($, cwd) {
     if (place.fail || branch.fail) return null
     ;[dir, commit, ref] = [place.lines[0], '', branch.lines[0]]
   }
-  if (!dir || !ref) return null
-  return { repo: dir.replace(/\\/g, '/'), branch: ref === 'HEAD' ? '' : ref.replace(/^refs\/heads\//, ''), commit }
+  const repo = String(dir || '').replace(/\\/g, '/')
+  // A git older than 2.31 prints --path-format itself, the same for every repository
+  if (!ref || !/^(?:[A-Za-z]:)?\//.test(repo)) return null
+  return { repo, branch: ref === 'HEAD' ? '' : ref.replace(/^refs\/heads\//, ''), commit }
 }
 
 const stateFile = (repo) => `${home || '.'}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
 
-// The repository's entries; [] with no file or a damaged one
+// The repository's entries; [] with no file or a damaged one. Throws when the file is there but
+// cannot be read: taken for empty, a save would drop the other branches
 async function stateEntries($, repo) {
-  try {
-    return readState(await $.fs.read(stateFile(repo)), repo, await $.clock.now())
-  } catch {
-    return []
-  }
+  const file = stateFile(repo)
+  return (await $.fs.exists(file)) ? readState(await $.fs.read(file), repo, await $.clock.now()) : []
 }
 
 // Puts a saved handoff in short into its branch's place. The file is written beside and moved
@@ -1831,11 +1831,14 @@ async function saveState($, { text, path, plan, tasks }) {
     const temp = `${file}.${by}-${at}.tmp`
     const own = (p) => (windows ? p.replace(/\//g, '\\') : p)
     for (let tries = 0; tries < 3; tries++) {
-      await $.fs.write(temp, writeState(await stateEntries($, git.repo), entry, git.repo))
+      if (tries) await new Promise((r) => $.clock.after(200, r))
+      const entries = await stateEntries($, git.repo).catch(() => null)
+      if (!entries) continue
+      await $.fs.write(temp, writeState(entries, entry, git.repo))
       await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', own(temp), own(file)] : ['mv', '-f', '--', temp, file], { timeoutMs: LIVE_TIMEOUT })
-      if ((await stateEntries($, git.repo)).some((e) => e.branch === entry.branch && e.at >= at)) return
+      if ((await stateEntries($, git.repo).catch(() => [])).some((e) => e.branch === entry.branch && e.at >= at)) return
     }
-    // The move failed each time, as over a file held open: the old state stays
+    // It failed each time, as with a file held open: the old state stays
     if (await fileExists($, temp)) await $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', own(temp)] : ['rm', '-f', '--', temp], { timeoutMs: LIVE_TIMEOUT })
   } catch {
     // no state for the next chat

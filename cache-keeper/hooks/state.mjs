@@ -30,21 +30,23 @@ const lines = (items) => (items || []).map((t) => line(redact(t).text)).filter(B
 // ('' when detached), commit }. plan: planFacts()'s answer or null. tasks: openTasks()'s.
 export function stateEntry({ at, git, text, path, plan, tasks }) {
   // A plan's steps go before the chat's task list
-  const [done, next] = plan ? [plan.doneItems, plan.openItems] : [tasks.done, tasks.open]
+  const [done, next] = (plan ? [plan.doneItems, plan.openItems] : [tasks.done, tasks.open]).map(lines)
+  const open = lines(itemsOf(text))
   return {
     at,
     branch: git.branch,
     commit: git.commit,
     plan: plan ? plan.path : '',
-    done: lines(done).slice(-ITEMS_MAX),
-    next: lines(next).slice(0, ITEMS_MAX),
-    open: lines(itemsOf(text)).slice(0, ITEMS_MAX),
+    done: done.slice(-ITEMS_MAX),
+    next: next.slice(0, ITEMS_MAX),
+    open: open.slice(0, ITEMS_MAX),
+    total: { done: done.length, next: next.length, open: open.length },
     pickUp: line(sectionOf(text, 'Pick up here')),
     handoff: path,
   }
 }
 
-const isEntry = (e) => !!e && Number.isFinite(e.at) && ['branch', 'commit', 'plan', 'pickUp', 'handoff'].every((k) => typeof e[k] === 'string') && ['done', 'next', 'open'].every((k) => Array.isArray(e[k]) && e[k].every((t) => typeof t === 'string'))
+const isEntry = (e) => !!e && !!e.total && Number.isFinite(e.at) && ['branch', 'commit', 'plan', 'pickUp', 'handoff'].every((k) => typeof e[k] === 'string') && ['done', 'next', 'open'].every((k) => Array.isArray(e[k]) && e[k].every((t) => typeof t === 'string') && Number.isFinite(e.total[k]))
 
 // The entries of a file that still count, newest first; [] for a damaged file or another repository's
 export function readState(json, repo, now) {
@@ -88,26 +90,27 @@ export function stateText(entries, git, now) {
   ]
   let left = STATE_CHARS - out.join('\n').length
   // Room for the line that says how many were left out
-  const MORE = 40
+  const MORE = 20
   const add = (text, spare = 0) => {
     if (text.length + 1 + spare > left) return false
     out.push(text)
     left -= text.length + 1
     return true
   }
-  const addList = (title, items) => {
+  // total: how many there were, items holds ten at most
+  const addList = (title, items, total = items.length) => {
     if (!items.length || title.length + 1 + MORE > left) return
     add(title)
-    let missing = 0
+    let missing = total - items.length
     for (const t of items) if (!add('- ' + t, MORE)) missing++
-    if (missing) add(`- (${missing} more in the full handoff)`)
+    if (missing) add(`- (${missing} more)`)
   }
   if (e.handoff) add(`Full handoff: ${e.handoff}`)
   if (e.plan) add(`Plan file: ${e.plan}`)
   if (e.pickUp) add(`Where that chat stopped, in its words: "${e.pickUp}"`)
-  addList('Steps not done then:', e.next)
-  addList('Open items then:', e.open)
-  addList('Steps done then, the last ones:', e.done)
+  addList('Steps not done then:', e.next, e.total.next)
+  addList('Open items then:', e.open, e.total.open)
+  addList('Steps done then, the last ones:', e.done, e.total.done)
   addList('Other branches with a saved state:', entries.filter((x) => x !== e).map((x) => `${x.branch || 'detached HEAD'}, ${age(now - x.at)} ago: ${x.handoff}`))
   return out.join('\n')
 }
