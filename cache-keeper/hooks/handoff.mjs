@@ -418,7 +418,7 @@ const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S
 // A key pasted with nothing that names it: long, unbroken, both cases and digits
 const BARE_KEY = /(?<![\w/\\-])(?=[A-Z\d]*[a-z])(?=[a-z\d]*[A-Z])(?=(?:[A-Za-z]*\d){3})[A-Za-z\d]{32,}/g
 // Half an emoji does not survive a write to disk
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // What the user typed or said in one message, '' for none: what Claude Code puts
 // around it comes off, a skill gives its name and text, another slash command (and

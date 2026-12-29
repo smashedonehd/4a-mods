@@ -8,7 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
-import { pathKey, stateEntry, stateText } from '../hooks/state.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, stateText } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -242,9 +242,9 @@ async function boot(cwd, id, opts = {}) {
     return { log: [...log], text: r && r.text, passed: !!(r && r.passed) }
   }
   // One main-loop response, or an agent's; read: the cache read tokens (the context size)
-  const step = async (turnId = 't0', read = 1000, agentId) => {
+  const step = async (turnId = 't0', read = 1000, agentId, more = {}) => {
     for (const h of hs.filter((x) => x.name === 'turn.step')) {
-      const it = h.fn($, { turnId, ...(agentId && { agentId }) }, function* () {
+      const it = h.fn($, { turnId, ...(agentId && { agentId }), ...more }, function* () {
         return { turnId, stopReason: 'end_turn', usage: read === null ? undefined : { input_tokens: 10, cache_read_input_tokens: read } }
       })
       while (!(await it.next()).done);
@@ -7272,10 +7272,10 @@ await check('pruning on start: old handoffs go in batches, the newest of an open
 const STARTUP = { session_id: '00000000-0000-4000-8000-000000000001', transcript_path: '/home/u/.claude/projects/-w-repo/00000000-0000-4000-8000-000000000001.jsonl', cwd: '/w/repo', hook_event_name: 'SessionStart', source: 'startup' }
 const SHA = { a: 'a1b2c3d'.padEnd(40, '0'), b: 'b2c3d4e'.padEnd(40, '0') }
 // git and mv of a repository; its worktrees share repo. at.branch and at.commit: what git says now
-const gitHost = (repo, at) => (argv) => {
+const gitHost = (repo, at) => (argv, { cwd = '' } = {}) => {
   const ok = (stdout) => ({ exitCode: 0, stdout, stderr: '' })
   if (argv[0] === 'mv' || argv[3] === 'move') {
-    const [from, to] = argv.slice(-2).map((p) => p.replace(/\\/g, '/'))
+    const [from, to] = argv.slice(-2).map((p) => (cwd && `${cwd}/`) + p.replace(/\\/g, '/'))
     files.set(to, files.get(from))
     files.delete(from)
     return ok('')
@@ -7336,7 +7336,7 @@ await check('each branch keeps its own state: a new chat gets its branch\'s, els
   const one = contextOf(await startIn('/w/st3', 'st300003-0', repo, { branch: 'one', commit: SHA.a }))
   assert.match(one, /on branch one at a1b2c3d/)
   assert.match(one, /Other branches with a saved state:\n- two, /)
-  assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository, of branch two\./)
+  assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository, and its steps are work on branch two: the files here are not that branch's\./)
 })
 
 await check('two chats that save at once both stay in the file, a damaged file is passed over', async () => {
@@ -7344,8 +7344,8 @@ await check('two chats that save at once both stay in the file, a damaged file i
   // The other chat's file is moved over the first one's just after its own move
   let isOver = false
   const host = gitHost(repo, { branch: 'one', commit: SHA.a })
-  const proc = (argv) => {
-    const r = host(argv)
+  const proc = (argv, init) => {
+    const r = host(argv, init)
     if (argv[0] === 'mv' && !isOver) {
       isOver = true
       const saved = JSON.parse(files.get(stateAt(repo)))
@@ -7366,10 +7366,10 @@ await check('two chats that save at once both stay in the file, a damaged file i
 await check('a failed move leaves the old state and no temporary file; the handoff is saved all the same', async () => {
   const repo = '/w/st5/.git'
   const host = gitHost(repo, { branch: 'main', commit: SHA.a })
-  const proc = (argv) => {
+  const proc = (argv, init) => {
     if (argv[0] === 'mv') return { exitCode: 1, stdout: '', stderr: 'busy' }
-    if (argv[0] === 'rm') for (const p of argv.slice(3)) files.delete(p)
-    return host(argv)
+    if (argv[0] === 'rm') for (const p of argv.slice(3)) files.delete(`${init.cwd}/${p}`)
+    return host(argv, init)
   }
   files.set(stateAt(repo), 'old')
   const before = handoffs().length
@@ -7394,12 +7394,14 @@ await check('state off, or no git repository: nothing is written and nothing is 
   assert.equal(files.size, count)
 })
 
-await check('Windows: the file is moved with cmd, its path in backslashes', async () => {
+await check('Windows: the file is moved with cmd, in its folder and by its name alone', async () => {
   const s = await boot('C:\\w\\st7', 'st700001-0', { home: 'C:\\Users\\p', proc: gitHost('C:/w/st7/.git', { branch: 'main', commit: SHA.a }) })
   await s.run('handoff', 'keep')
   const move = s.ran.find((a) => a[0] === 'cmd' && a[3] === 'move')
   assert.deepEqual(move.slice(0, 5), ['cmd', '/d', '/c', 'move', '/y'])
-  assert.equal(move[6], `C:\\Users\\p\\.claude\\mods-data\\cache-keeper\\state\\${pathKey('C:/w/st7/.git')}.json`)
+  // Bare names: of a path with an & and no space cmd makes two commands
+  assert.equal(move[6], `${pathKey('C:/w/st7/.git')}.json`)
+  assert.ok(files.has(`C:/Users/p/.claude/mods-data/cache-keeper/state/${move[6]}`), 'in the state folder')
 })
 
 await check('one repository in two spellings of its path: each chat reads the state, and a save keeps the other branches', async () => {
@@ -7446,17 +7448,17 @@ await check('a list cut to ten in the file still says how many more there were; 
   const git = { branch: 'main', commit: SHA.a }
   const plan = planFacts('/p.md', Array.from({ length: 40 }, (_, i) => `- [ ] s${i}`).join('\n'))
   const entry = stateEntry({ at: T, git, text: GOOD, path: '/h/a.md', plan, tasks: null })
-  assert.match(stateText([entry], git, T), /\n- s9\n- \(30 more\)/)
+  assert.match(stateText([entry], git, T), /\n- s9\n- \(30 more, all in the plan file\)/)
   const others = Array.from({ length: 9 }, (_, i) => ({ ...entry, branch: 'b' + i, handoff: '/h/' + 'x'.repeat(200) }))
   const text = stateText([entry, ...others], git, T)
   assert.match(text, /Other branches with a saved state:\n(?:- b[^\n]*\n)+- \(\d+ more\)/)
-  assert.ok(!text.includes('more in the full handoff'))
+  assert.ok(!/Other branches[^(]*\(\d+ more,/.test(text))
 })
 
 await check('a git that does not know --path-format: no state, not one that all repositories share', async () => {
   // Such a git prints the option it does not know and goes on (seen live with a made-up option)
-  const proc = (argv) => {
-    const r = gitHost('.git', { branch: 'main', commit: SHA.a })(argv)
+  const proc = (argv, init) => {
+    const r = gitHost('.git', { branch: 'main', commit: SHA.a })(argv, init)
     return argv.includes('--git-common-dir') ? { ...r, stdout: '--path-format=absolute\n' + r.stdout } : r
   }
   const count = [...files.keys()].filter((k) => k.includes('/state/')).length
@@ -7467,16 +7469,16 @@ await check('a git that does not know --path-format: no state, not one that all 
 
 await check('the text of the state stays within 2,000 characters and leaves out whole items only', () => {
   const item = (i) => `item ${i} ${'x'.repeat(150)} end${i}`
-  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'], total: { next: 10, open: 10, done: 1 } }
+  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', title: '', goal: '', running: [], reports: '', ran: '', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'], total: { next: 10, open: 10, done: 1 } }
   const text = stateText([entry], { branch: 'main', commit: SHA.a }, T)
   assert.ok(text.length <= 2000 && text.length > 1500, String(text.length))
   for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{150} end\1$/)
-  assert.match(text, /\n- \(\d+ more\)/)
+  assert.match(text, /\n- \(\d+ more, all in the full handoff\)/)
 })
 
 // A long "Pick up here": what a new chat reads of it
 const MAIN = { branch: 'main', commit: SHA.a }
-const pickEntry = (pickUp, more = {}) => ({ at: T, ...MAIN, plan: '/p/plan.md', pickUp, handoff: '/h/a.md', next: ['Fix the parser'], open: ['Ask for a review'], done: ['Read the parser'], total: { next: 1, open: 1, done: 1 }, ...more })
+const pickEntry = (pickUp, more = {}) => ({ at: T, ...MAIN, chat: 'c1', thin: false, title: '', goal: '', running: [], reports: '', ran: '', plan: '/p/plan.md', pickUp, handoff: '/h/a.md', next: ['Fix the parser'], open: ['Ask for a review'], done: ['Read the parser'], total: { next: 1, open: 1, done: 1 }, ...more })
 const CUT = /^Where that chat stopped, in its words \(shortened, the whole text is in the full handoff\): "(.*) …"$/m
 const SENTENCES = Array.from({ length: 40 }, (_, i) => `Step number ${i} reads src/a.mjs, e.g. its parser, and version 1.2 of it.`)
 
@@ -7572,6 +7574,87 @@ await check('the draft knows a task as a step of the plan also when its text rea
   const draft = (status) => draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: step, status }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
   assert.ok(draft('completed').includes(`\n- [ ] ${step} (done in this chat's task list)\n`), draft('completed'))
   assert.ok(!draft('pending').includes("Open in this chat's task list now:"), 'named once, as the plan has it')
+})
+
+await check('whatever the lengths, each list is in the text or counted, with the place of the whole one, and both quotes are there', () => {
+  const rows = (n, size, name) => Array.from({ length: n }, (_, i) => `${name} ${i} `.padEnd(size, 'x'))
+  for (const size of [12, 90, 143, 300])
+    for (const path of [5, 90, 200])
+      for (const goal of [20, 200, 3000])
+        for (const pickUp of [20, 500, 3000]) {
+          const [next, open] = [rows(60, size, 'step'), rows(12, size, 'open')]
+          const entry = pickEntry('Run the tests. '.repeat(200).slice(0, pickUp).trim(), { title: 'Tax', goal: 'Why it began. '.repeat(300).slice(0, goal).trim(), plan: '', handoff: '/h/' + 'h'.repeat(path), next, open: open.slice(0, 10), total: { next: 60, open: 12, done: 1 }, running: ['subagent a1: Check'], ran: 'some-model, effort high' })
+          const text = stateText([entry, pickEntry('Other.', { chat: 'c2', at: T - 1, title: 'Second' }), pickEntry('Third.', { chat: 'c3', branch: 'two' })], MAIN, T, '/s/' + 's'.repeat(path) + '.json')
+          const at = [size, path, goal, pickUp].join()
+          assert.ok(text.length <= 2000, `${at}: ${text.length}`)
+          for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nOther chats that left a state of this branch:\n- ', '\nAt work in that chat then ', '\nSteps done then, the last ones:\n- ', '\nThat chat ran on some-model, effort high.', '\nOther branches with a saved state:\n- ']) assert.ok(text.includes(part), `${at}: ${part}\n${text}`)
+          for (const [name, title, total, where] of [['step', 'Steps not done then:', 60, 'all under "next" in /s/s'], ['open', 'Open items then:', 12, 'all in the full handoff']]) {
+            assert.ok(text.includes(`\n${title}\n- `), `${at}: ${title}`)
+            const more = new RegExp(`\\n- \\((\\d+) more, ${where}`).exec(text.split(`\n${title}`)[1])
+            assert.equal(text.split(`\n- ${name} `).length - 1 + Number(more && more[1]), total, `${at}: ${title}\n${text}`)
+          }
+        }
+})
+
+await check('steps with no plan file all stay in the state file, and the text names it', async () => {
+  const repo = '/w/st15/.git'
+  const todos = Array.from({ length: 60 }, (_, i) => ({ content: `Check invoice ${i}`, status: 'pending' }))
+  await saveIn('/w/st15', 'st150001-0', repo, MAIN, { messages: [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos } }] }] })
+  const text = contextOf(await startIn('/w/st15', 'st150002-0', repo, MAIN))
+  const [, shown, file] = /\n- \((\d+) more, all under "next" in (.+)\)/.exec(text) || []
+  assert.equal(file, stateAt(repo), text)
+  assert.ok(shown >= 50)
+  assert.deepEqual(JSON.parse(files.get(file)).branches[0].next, todos.map((t) => t.content))
+})
+
+await check('a branch keeps three chats, the one that did the work among them however many short ones follow', () => {
+  const chat = (n, more = {}) => pickEntry(`Stopped ${n}.`, { chat: 'c' + n, at: T + n, handoff: `/h/${n}.md`, title: `Chat ${n}`, ...more })
+  const repo = '/w/x/.git'
+  const read = (json) => readState(json, repo, T + 9)
+  let entries = []
+  for (const e of [chat(1), chat(2, { thin: true }), chat(3, { thin: true }), chat(4, { thin: true })]) entries = read(writeState(entries, e, repo))
+  assert.deepEqual(entries.map((e) => e.chat), ['c4', 'c3', 'c1'])
+  assert.match(stateText(entries, MAIN, T + 9), /in its words: "Stopped 1\."/)
+  // The same chat again, and one that went on from the first one's handoff: each takes that one's place
+  entries = read(writeState(entries, chat(5, { chat: 'c4', thin: true }), repo))
+  assert.deepEqual(entries.map((e) => e.chat), ['c4', 'c3', 'c1'])
+  entries = read(writeState(entries, chat(6), repo, ['Handoff from my previous session (saved at /h/1.md, written 5m ago).']))
+  assert.deepEqual(entries.map((e) => e.chat), ['c6', 'c4', 'c3'])
+  // On another branch it leaves this one's alone
+  entries = read(writeState(entries, chat(7, { branch: 'two' }), repo, ['saved at /h/6.md']))
+  assert.equal(entries.length, 4)
+})
+
+await check('only a chat of a word or two that changed nothing counts as one without work of its own', () => {
+  const uses = (...tools) => [{ role: 'assistant', text: '', toolUses: tools.map((tool) => ({ tool, input: {} })) }]
+  const thin = (messages, words = ['x'], from = []) => isThin({ messages, words, from })
+  assert.ok(thin([]) && thin(uses('Read', 'Grep')))
+  for (const tool of ['Edit', 'Bash', 'Agent', 'TodoWrite', 'mcp__x__y']) assert.ok(!thin(uses('Read', tool)), tool)
+  assert.ok(!thin([], ['a', 'b', 'c']) && !thin([], ['x'], ['a handoff']))
+})
+
+await check('the state names the chat\'s model, effort and mode, its agents and commands still at work, and where the agents write', async () => {
+  const repo = '/w/st16/.git'
+  const listed = [{ id: 'a1cd91a274738ee47', description: 'Check the rounding', type: 'general-purpose', status: 'running' }, { id: 'a2', description: 'Done one', status: 'completed' }]
+  const s = await boot('/w/st16', 'st160001-0', { proc: gitHost(repo, MAIN), agents: listed, fork: async () => ({ isAnswered: true, text: OPEN_HANDOFF, usage: {} }) })
+  // A real event of Claude Code's, its ids and paths made anonymous
+  await s.fire('classic.UserPromptSubmit', { session_id: 'st160001-0', transcript_path: '/home/u/.claude/projects/-w-st16/st160001-0.jsonl', cwd: '/w/st16', prompt_id: '00000000-0000-4000-8000-000000000002', permission_mode: 'acceptEdits', hook_event_name: 'UserPromptSubmit', prompt: 'hi' })
+  const reports = '/home/.claude/projects/-w-st16/st160001-0/subagents'
+  files.set(reports, '')
+  await s.step('t0', 1000, undefined, { effort: 'high' })
+  await s.step('t0', 1000, 'a1cd91a274738ee47', { effort: 'low' })
+  await s.run('handoff', 'keep')
+  files.delete(reports)
+  const text = contextOf(await startIn('/w/st16', 'st160002-0', repo, MAIN))
+  assert.match(text, /\nThat chat ran on [\w.-]+, effort high, permission mode acceptEdits\. What was switched on in it, skills and modes too, is not on here because of that\./)
+  for (const part of ['\n- subagent a1cd91a274738ee47: Check the rounding\n', '\n- background command b42: parser tests\n', `\nWhat its subagents wrote: ${reports}\n`]) assert.ok(text.includes(part), part + '\n' + text)
+  assert.ok(!text.includes('Done one'))
+})
+
+await check('Windows: a home in a network folder, which cmd cannot work in, keeps the whole paths', async () => {
+  const s = await boot('C:\\w\\st17', 'st170001-0', { home: '\\\\server\\home\\p', proc: gitHost('C:/w/st17/.git', MAIN) })
+  await s.run('handoff', 'keep')
+  assert.ok(s.ran.find((a) => a[3] === 'move')[6].startsWith('\\\\server\\home\\p\\'))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

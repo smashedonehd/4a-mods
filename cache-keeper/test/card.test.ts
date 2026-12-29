@@ -768,7 +768,7 @@ test("a press written by another mod is taken in the engine's own state, and the
 test('a brand-new chat gets the state of the repository as context, a cleared one does not', async ($: Engine, on: On) => {
   const git: Record<string, string> = { 'rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD': '/repo/.git\na1b2c3d\nrefs/heads/main' }
   on('process.run', (_$, e: never) => ({ value: { exitCode: 0, stdout: (git[(e as { argv: string[] }).argv.slice(2).join(' ')] ?? '') + '\n', stderr: '' } }) as never)
-  const entry = { at: Date.parse('2026-11-10T09:00:00Z'), branch: 'main', commit: 'a1b2c3d', plan: '', done: [], next: [], open: [], total: { done: 0, next: 0, open: 0 }, pickUp: 'The tests are next.', handoff: '/h/a.md' }
+  const entry = { at: Date.parse('2026-11-10T09:00:00Z'), chat: 'c1', thin: false, branch: 'main', commit: 'a1b2c3d', title: 'Fix the tests', goal: '', running: [], reports: '', ran: '', plan: '', done: [], next: [], open: [], total: { done: 0, next: 0, open: 0 }, pickUp: 'The tests are next.', handoff: '/h/a.md' }
   await session($, on, 320000, '', JSON.stringify({ repo: '/repo/.git', branches: [entry] }))
   const start = $.classic.SessionStart as (e: unknown) => Promise<{ additionalContext?: string[] }>
   const text = ((await start({ source: 'startup', cwd: '/repo' })).additionalContext ?? []).join('\n')

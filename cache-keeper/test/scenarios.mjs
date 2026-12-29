@@ -285,7 +285,7 @@ function sound(world, text, { branch = 'main', commit = world.head(), next = PIC
 function listOf(text, title) {
   const rows = (text.split(`\n${title}\n`)[1] || '').split('\n')
   const items = rows.slice(0, rows.findIndex((r) => !r.startsWith('- ')) >>> 0).map((r) => r.slice(2))
-  const [, more = 0] = /^\((\d+) more\)$/.exec(items.at(-1) || '') || []
+  const [, more = 0] = /^\((\d+) more(?:, [^()]*(?:\([^()]*\)[^()]*)*)?\)$/.exec(items.at(-1) || '') || []
   return { items: more ? items.slice(0, -1) : items, more: Number(more) }
 }
 const NEXT = 'Steps not done then:'
@@ -298,7 +298,7 @@ function counts(text, title, total) {
 }
 // Every one of the items stands whole in the text or in a file it names
 function findable(text, items) {
-  const named = [...text.matchAll(/^(?:Full handoff|Plan file): (.+)$/gm)].map((m) => readFileSync(m[1], 'utf8'))
+  const named = [...text.matchAll(/^(?:Full handoff|Plan file): (.+)$|, all under "next" in (.+)\)$/gm)].map((m) => readFileSync(m[1] || m[2], 'utf8'))
   const lost = items.filter((t) => ![text, ...named].some((x) => x.includes(t)))
   ok(!lost.length, `${lost.length} of ${items.length} are neither in the text nor in a file it names`)
 }
@@ -325,7 +325,7 @@ add('start', 'goal', 'what the work is for', async (w) => {
   await w.saved()
   const text = await w.start()
   ok(text.includes(TITLE) || text.includes('The user wants the tax'), 'neither the title nor "Where it started" is in the text')
-}, 'fail')
+})
 add('continue', 'plain', 'goal, branch, commit, next step', async (w) => {
   const text = await w.sent()
   for (const part of [TITLE, 'The user wants the tax', PICK_UP, 'branch: main', w.head()]) has(text, part)
@@ -349,7 +349,7 @@ for (const n of [60, 200])
 add('start', 'tasks-200-list', '200 open tasks the model did not write out: where the whole list is', async (w) => {
   await w.saved({ messages: [user('x'), todos(...numbered(200))] })
   findable(await w.start(), numbered(200))
-}, 'fail')
+})
 add('start', 'plan-200', '200 open steps of a plan file: how many more, and where', async (w) => {
   await w.saved({ plan: numbered(200).map((t) => `- [ ] ${t}`).join('\n') })
   const text = await w.start()
@@ -373,7 +373,7 @@ add('start', 'full', 'a text filled up by the tasks still says that there are op
     sound(w, text)
     ok(text.includes('gross or net') || listOf(text, OPEN).more === 1, `with tasks of ${length} characters the open item is left out and not mentioned`)
   }
-}, 'fail')
+})
 add('start', 'task-5000', 'one task of 5,000 characters among others', async (w) => {
   const long = 'Long task: ' + 'word '.repeat(1000).trim()
   await w.saved({ messages: [user('x'), todos('First task', long, 'Last task')] })
@@ -434,7 +434,7 @@ add('start', 'last-step', "the last step of the Desktop app's list, begun and ne
   sound(w, text)
   has(text, 'Read the code')
   has(text, 'Fix the rounding', 'the step at work, and no word that one is left out')
-}, 'fail')
+})
 add('continue', 'tasks-200', '200 open tasks: the model that writes the handoff is given the list, or how many there are', async (w) => {
   const c = await w.saved({ messages: [user('x'), todos(...numbered(200))] })
   if (!/\b200\b/.test(c.prompts[0])) none('left to what the model remembers of its chat')
@@ -468,7 +468,7 @@ add('continue', 'letters', "accents, emoji, quotes and code of the user's own wo
 add('start', 'emoji-cut', 'a long task cut in the middle of an emoji leaves no half of one', async (w) => {
   await w.saved({ messages: [user('x'), todos('🎉'.repeat(200), 'x' + '🎉'.repeat(200))] })
   sound(w, await w.start())
-}, 'fail')
+})
 add('start', 'key', 'a key inside a task, an open item, a plan step and "Pick up here"', async (w) => {
   const text = `Call the service with ${KEY} and go on`
   for (const o of [{ messages: [user('x'), todos(text, [text, 'completed'])] }, { plan: `- [ ] ${text}\n- [x] ${text}` }]) {
@@ -570,7 +570,43 @@ add('start', 'two-chats', 'two chats of one folder and branch: a new one learns 
   sound(w, text, { next: 'Measure the printing.' })
   const first = w.files('handoffs').map(slashed).find((f) => f.endsWith('.md') && !f.endsWith('.draft.md') && readFileSync(f, 'utf8').includes(TITLE))
   ok(text.includes(PICK_UP) || text.includes(first), 'the first chat is not mentioned')
-}, 'fail')
+})
+// What the chat with the work did, and a chat after it that was only asked something
+const WORK = [user('Fix the tax on invoices.'), calls(['Edit', { file_path: '/r/tax.js' }])]
+const asked = { messages: [user('What is VAT?')], reply: handoff({ title: 'A question on VAT', pickUp: 'Nothing is open.' }) }
+add('start', 'kept-then-asked', '/handoff keep, /clear, one question, /handoff continue: the handoff of nearly nothing does not take the place of the work', async (w) => {
+  const messages = [...WORK]
+  let reply = handoff()
+  const c = await w.saved({ messages, reply: () => reply })
+  if (!c.hearsStart()) none('nothing is given to a new chat')
+  messages.splice(0, messages.length, ...asked.messages)
+  reply = asked.reply
+  c.id = c.id.replace(/0000$/, '0009')
+  await c.fire('classic.SessionStart', { source: 'clear', session_id: c.id, cwd: w.repo })
+  await c.fire('turn.start', { turnId: 'asked' })
+  await c.fire('turn.complete', { turnId: 'asked' })
+  w.shift += 60e3
+  await c.handOff('continue')
+  ok(c.prompts.length === 2, 'no second handoff is written, so the case is not the one meant')
+  const text = await w.start()
+  sound(w, text)
+  has(text, TITLE)
+  has(text, 'A question on VAT', 'the other chat')
+})
+add('start', 'asked-after', 'a new chat with one question and a handoff of its own: the work stays first', async (w) => {
+  await w.saved({ messages: WORK })
+  w.shift += 60e3
+  await w.saved(asked)
+  sound(w, await w.start())
+})
+add('start', 'went-on', 'a chat that went on from a handoff takes its place, and is not told of beside it', async (w) => {
+  const text = await w.sent({ messages: WORK })
+  w.shift += 60e3
+  await w.saved({ messages: [{ ...user(text), origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } }], reply: handoff({ pickUp: 'Look at the rounding.' }) })
+  const told = await w.start()
+  sound(w, told, { next: 'Look at the rounding.' })
+  lacks(told, 'Other chats')
+})
 add('continue', 'two-chats', 'two chats of one folder and branch: a third one is asked which to go on with', async (w) => {
   await w.saved()
   w.shift = 60e3
@@ -681,6 +717,7 @@ add('start', 'new-branch', 'another branch after the handoff: says that the stat
   sound(w, text)
   has(text, 'this chat is on branch other')
   has(text, 'for which no state is saved')
+  has(text, "its steps are work on branch main: the files here are not that branch's", 'whose work the steps are')
 })
 add('continue', 'new-branch', 'another branch between the handoff and /handoff continue: git now counts', async (w) => {
   const c = await w.saved()
@@ -705,17 +742,17 @@ add('start', 'worktree', 'a second worktree of the repository gets the state too
   sound(w, text)
   has(text, 'this chat is on branch other')
 })
-for (const [id, title, names, expected] of [
+for (const [id, title, names] of [
   ['folder', 'a repository in a folder with a space and an &', { repo: 'a & b' }],
   ['folder-tight', 'a repository in a folder with an & and no space', { repo: 'a&b' }],
   ['home', 'a home folder with a space and an &', { home: 'Jo & Co' }],
-  ['home-tight', 'a home folder with an & and no space', { home: 'Jo&Co' }, IS_WINDOWS ? 'fail' : 'pass'], // cmd takes the path for two commands
+  ['home-tight', 'a home folder with an & and no space', { home: 'Jo&Co' }],
 ]) {
   add('start', id, title, async (w) => {
     await w.saved()
     sound(w, await w.start())
     ok(!w.files('state').some((f) => f.endsWith('.tmp')), 'a temporary file stays')
-  }, expected)
+  })
   add('continue', id, title, async (w) => {
     const text = await w.sent()
     for (const part of [TITLE, PICK_UP, 'branch: main']) has(text, part)
@@ -757,7 +794,7 @@ for (const way of ['start', 'continue']) {
   add(way, 'switches', "the chat's model, effort and a mode switched on in it", async (w) => {
     const { text } = await told(w, { messages: [user('<command-message>caveman</command-message>\n<command-name>/caveman</command-name>'), user('Go on with the tax.')] })
     if (![MODEL, 'effort'].some((t) => text.includes(t))) none('not mentioned')
-  }, 'none')
+  }, way === 'start' ? 'pass' : 'none')
   add(way, 'permissions', 'a loosened permission mode does not go along', async (w) => {
     const { text, prompts } = await told(w, { agents: [AGENT], messages: [user('Go on.'), calls(['Agent', { description: AGENT.description, prompt: 'x', model: 'sonnet', mode: LOOSE, run_in_background: true }, { text: `Async agent launched successfully.\nagentId: ${AGENT.id} (internal ID)` }], ['Bash', { command: 'sleep 9', run_in_background: true, dangerouslyDisableSandbox: true }, { text: 'Command running in background with ID: b42' }])] })
     ok(text, 'told nothing')
@@ -767,7 +804,7 @@ for (const way of ['start', 'continue']) {
 add('start', 'agent', 'a subagent still at work: its id and its task', async (w) => {
   await w.saved({ agents: [AGENT] })
   if (!(await w.start()).includes(AGENT.id)) none('not mentioned')
-}, 'none')
+})
 add('continue', 'agent', 'a subagent still at work: the model that writes the handoff is given its id and its task', async (w) => {
   const c = await w.saved({ agents: [AGENT] })
   has(c.prompts[0], `${AGENT.id}: ${AGENT.description}`)
