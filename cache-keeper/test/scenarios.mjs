@@ -315,8 +315,11 @@ function findable(text, items) {
 
 // The draft that stays when the model gives no handoff
 async function draftOf(w, o) {
+  const before = w.files('handoffs')
   await w.saved({ ...o, reply: () => '' })
-  return readFileSync(w.files('handoffs').find((f) => f.endsWith('.draft.md')), 'utf8')
+  const [own, ...more] = w.files('handoffs').filter((f) => f.endsWith('.draft.md') && !before.includes(f))
+  ok(own && !more.length, 'not one new draft')
+  return readFileSync(own, 'utf8')
 }
 
 // ---- the scenarios ----------------------------------------------------------------

@@ -7780,7 +7780,8 @@ await check('a secret across the place where another session\'s brief is cut lea
     const text = draft('z'.repeat(before) + ` ${FAKE.gh} ` + 'y'.repeat(9000))
     assert.ok(text.includes('zzz') && text.includes('[... cut ...]') && !text.includes(FAKE.gh.slice(0, 8)), String(before))
   }
-  assert.ok(!draft('z'.repeat(24900) + ` ${FAKE.gh}`).includes('[... cut ...]'))
+  const fits = 'z'.repeat(24930) + ` ${FAKE.gh}`
+  assert.ok((lead + fits).length > 25000 && !draft(fits).includes('[... cut ...]'))
 })
 
 await check('a secret across the place where a question the user answered is cut leaves no part of it', () => {
