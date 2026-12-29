@@ -7556,14 +7556,22 @@ await check('a secret across the place where a long task is cut leaves no part o
   assert.ok(content.indexOf(part) < 292 && content.indexOf(part) + FAKE.gh.length > 300)
   const todos = [{ content, status: 'completed' }, { content: 'b ' + content, status: 'pending' }]
   const messages = [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos } }] }]
-  const tasks = openTasks(messages)
+  const clean = (t) => redact(t).text
+  const tasks = openTasks(messages, clean)
   assert.ok(tasks.open.length === 1 && tasks.done.length === 1 && !JSON.stringify(tasks).includes(part), JSON.stringify(tasks))
-  const alone = openTasks([{ toolUses: [{ tool: 'mcp__ccd_turn__update_plan', input: { items: [{ content, status: 'in_progress' }] } }] }])
+  const alone = openTasks([{ toolUses: [{ tool: 'mcp__ccd_turn__update_plan', input: { items: [{ content, status: 'in_progress' }] } }] }], clean)
   assert.ok(alone.last && !alone.last.includes(part), alone.last)
   await saveIn('/w/st14', 'st140001-0', repo, MAIN, { messages })
   assert.ok(!files.get(stateAt(repo)).includes(part))
   const text = contextOf(await startIn('/w/st14', 'st140002-0', repo, MAIN))
   assert.ok(text.includes('word <secret') && !text.includes(part), text)
+})
+
+await check('the draft knows a task as a step of the plan also when its text reads like a secret', () => {
+  const step = 'Fix token: handling in the parser'
+  const draft = (status) => draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: step, status }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
+  assert.ok(draft('completed').includes(`\n- [ ] ${step} (done in this chat's task list)\n`), draft('completed'))
+  assert.ok(!draft('pending').includes("Open in this chat's task list now:"), 'named once, as the plan has it')
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

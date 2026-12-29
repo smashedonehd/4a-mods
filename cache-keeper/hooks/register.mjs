@@ -1022,7 +1022,8 @@ async function runPipeline($, after = 'ask') {
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       // Alongside: a slow git holds up neither the handoff nor the clear
-      if (stateOn) void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages) })
+      // Secrets go before a task is cut: half of one would no longer be known for one
+      if (stateOn) void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages, (t) => redact(t).text) })
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
     // Something ran while it was written

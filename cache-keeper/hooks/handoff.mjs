@@ -304,7 +304,9 @@ const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
 // the app checks that one off at a turn's normal end, which no call tells. Reads the
 // calls as Plan Keeper does (applyPlanUpdate, record and lastRunning in
 // plan-keeper/hooks/register.mjs), since the chat may run without it.
-export function openTasks(messages) {
+// clean: what goes over each text before it is cut. The draft gives none: it compares the
+// texts with the plan's.
+export function openTasks(messages, clean = (text) => text) {
   let list = []
   const move = (from, to) => {
     const x = list.find((t) => t.status === from)
@@ -339,10 +341,8 @@ export function openTasks(messages) {
   }
   const running = list.filter((t) => t.status === 'in_progress')
   const last = running.length === 1 && running[0].app && !list.slice(list.indexOf(running[0])).some((t) => t.status === 'pending') ? running[0] : null
-  // Secrets first: half of one, cut, would no longer be known for one
-  const short = (t) => clip(redact(t.text).text, 300)
-  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => short(t) + (t.status === 'in_progress' ? ' (in progress)' : ''))
-  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? short(last) : '' }
+  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(clean(t.text), 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(clean(last.text), 300) : '' }
 }
 
 // Anything shaped like a secret, cut out: { text, count }
