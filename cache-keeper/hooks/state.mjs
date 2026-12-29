@@ -18,7 +18,7 @@ const GOAL_MIN = 140
 const PICKUP_MAX = 600
 const PICKUP_MIN = 300 // what the lines around it leave its line at least
 const STEPS_MIN = 240 // what a longer one leaves the steps after it
-const BRANCH_MAX = 100 // a branch's name in the lines before that
+const BRANCH_MAX = 60 // a branch's name in the lines before that
 
 // A path, the same for either slash and any case: Windows gives one folder in several spellings
 const pathOf = (path) => String(path || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
@@ -68,6 +68,7 @@ export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin =
     running: lines(running),
     reports,
     wentOn: false,
+    since: '',
     ran: line([ran.model, ran.effort && `effort ${ran.effort}`, ran.mode && `permission mode ${ran.mode}`].filter(Boolean).join(', ')),
   }
 }
@@ -107,8 +108,9 @@ export function writeState(entries, entry, repo, from = []) {
   return fileOf([entry, ...entries.filter((e) => !isOver(e))], repo)
 }
 
-// The file with the entry of this handoff marked: work went on after it
-export const markWentOn = (entries, handoff, repo) => fileOf(entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true } : e)), repo)
+// The file with the entry of this handoff marked: work went on after it, in the chat of the
+// transcript since, '' when that is not known
+export const markWentOn = (entries, handoff, since, repo) => fileOf(entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true, since } : e)), repo)
 
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
@@ -117,7 +119,7 @@ const at = (commit) => (commit ? `at ${commit.slice(0, 7)}` : 'before its first 
 
 // What git says now against what the entry recorded
 function gitLine(e, git) {
-  if (e.branch !== git.branch) return `Git now: this chat is on ${nameOf(git.branch)} ${at(git.commit)}, for which no state is saved. This is the newest one of the repository, and its steps are work on ${nameOf(e.branch)}: the files here are not that branch's.`
+  if (e.branch !== git.branch) return `Git now: this chat is on ${nameOf(git.branch)} ${at(git.commit)}, for which no state is saved. This is the newest one of the repository.`
   if (e.commit === git.commit) return `Git now: ${nameOf(git.branch)} is still ${at(git.commit)}.`
   return `Git now: ${nameOf(git.branch)} is ${at(git.commit)}, no longer ${at(e.commit)}. The state may be out of date.`
 }
@@ -156,7 +158,7 @@ export function stateText(entries, git, now, file = '') {
   const isHere = e.branch === git.branch
   const out = [
     'State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.',
-    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.${e.wentOn ? ' Work went on after that, in that chat or in one that took over its handoff: what came of it since is not in here.' : ''}`,
+    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`,
     gitLine(e, git),
   ]
   let left = STATE_CHARS - out.join('\n').length
@@ -168,13 +170,14 @@ export function stateText(entries, git, now, file = '') {
   }
   // where: the place of the whole list, for a list that is not whole here. total: how many there
   // were, items may hold fewer
-  const steps = { title: 'Steps not done then:', items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
-  const open = { title: 'Open items then:', items: e.open, total: e.total.open, where: 'all in the full handoff' }
+  const maybe = e.wentOn ? ' (some may be done since)' : ''
+  const steps = { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
+  const open = { title: `Open items then${maybe}:`, items: e.open, total: e.total.open, where: 'all in the full handoff' }
   const lists = [
     { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${cut(x.title, 80)}", ${age(now - x.at)} ago: ${x.handoff}`) },
+    { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
     steps,
     open,
-    { title: 'At work in that chat then (it reports only there, and whether it has ended since is not known here):', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
     { title: 'Steps done then, the last ones:', items: e.done, total: e.total.done },
     { title: 'Other branches with a saved state:', items: branches.filter((x) => x !== chats).map(([x]) => `${x.branch || 'detached HEAD'}, ${age(now - x.at)} ago: ${x.handoff}`) },
   ].filter((l) => l.items.length)
@@ -184,14 +187,32 @@ export function stateText(entries, git, now, file = '') {
   const room = (list) => list.title.length + 1 + more(9999, list.where).length + 1
   let spare = lists.reduce((n, l) => n + room(l), switches ? switches.length + 1 : 0)
   const goal = [e.title, e.goal].filter(Boolean).join(/[.!?]$/.test(e.title) ? ' ' : '. ')
-  const quotes = (e.pickUp ? PICKUP_MIN : 0) + (goal ? GOAL_MIN : 0)
+  // Right after the next step, where they count: facts a new chat else reads over
+  const what = e.pickUp ? 'That step and those below' : 'What is below'
+  const notes = [
+    e.wentOn && `${what} may be done already: work went on after this was written, and what came of it is not in here.`,
+    !isHere && `${what} are work on ${nameOf(e.branch)}, not on this chat's branch: changes made here do not get there.`,
+  ].filter(Boolean)
+  spare += notes.reduce((n, t) => n + t.length + 1, 0)
+  const least = (text, min) => text && Math.min(min, text.length + 50) // with its lead
+  const quotes = (least(e.pickUp, PICKUP_MIN) || 0) + (least(goal, GOAL_MIN) || 0)
   if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes)) open.where = ''
   if (e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
+  // The transcript only where it takes no path's place
+  const inTranscript = e.wentOn && e.since ? ` It is in the transcript ${e.since}.` : ''
+  if (inTranscript && inTranscript.length + spare + quotes <= left) {
+    notes[0] += inTranscript
+    spare += inTranscript.length
+  }
   // The room of both quotes: the goal takes what a whole "Pick up here" leaves
   const free = left - 2 - spare
   const pickUp = (max) => quote('Where that chat stopped, in its words', e.pickUp, PICKUP_MAX, max, ', the whole text is in the full handoff')
   if (goal) add(quote('What that chat was about, in its words', goal, GOAL_MAX, Math.max(GOAL_MIN, free - (e.pickUp ? pickUp(free).length : 0) - STEPS_MIN)))
   if (e.pickUp) add(pickUp(Math.min(left - 1, Math.max(PICKUP_MIN, left - 1 - spare - (steps.items.length ? STEPS_MIN : 0)))))
+  for (const t of notes) {
+    spare -= t.length + 1
+    add(t, spare)
+  }
   for (const list of lists) {
     const { title, items, total = items.length, where, after } = list
     spare -= room(list)

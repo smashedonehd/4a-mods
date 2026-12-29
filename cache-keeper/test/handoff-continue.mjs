@@ -7336,7 +7336,7 @@ await check('each branch keeps its own state: a new chat gets its branch\'s, els
   const one = contextOf(await startIn('/w/st3', 'st300003-0', repo, { branch: 'one', commit: SHA.a }))
   assert.match(one, /on branch one at a1b2c3d/)
   assert.match(one, /Other branches with a saved state:\n- two, /)
-  assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository, and its steps are work on branch two: the files here are not that branch's\./)
+  assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository\.\n[^]*\nThat step and those below are work on branch two, not on this chat's branch: /)
 })
 
 await check('two chats that save at once both stay in the file, a damaged file is passed over', async () => {
@@ -7578,19 +7578,20 @@ await check('the draft knows a task as a step of the plan also when its text rea
 
 await check('whatever the lengths, each list is in the text or counted, with the place of the whole one, and both quotes are there', () => {
   const rows = (n, size, name) => Array.from({ length: n }, (_, i) => `${name} ${i} `.padEnd(size, 'x'))
+  for (const [git, since] of [[MAIN, ''], [{ branch: 'c'.repeat(300), commit: SHA.b }, '/t/' + 't'.repeat(130)]])
   for (const size of [12, 90, 143, 300])
     for (const path of [5, 90, 200])
       for (const goal of [20, 200, 3000])
         for (const pickUp of [20, 500, 3000]) {
           const [next, open] = [rows(60, size, 'step'), rows(12, size, 'open')]
-          const entry = pickEntry('Run the tests. '.repeat(200).slice(0, pickUp).trim(), { title: 'Tax', goal: 'Why it began. '.repeat(300).slice(0, goal).trim(), plan: '', handoff: '/h/' + 'h'.repeat(path), next, open: open.slice(0, 10), total: { next: 60, open: 12, done: 1 }, running: ['subagent a1: Check'], ran: 'some-model, effort high' })
-          const text = stateText([entry, pickEntry('Other.', { chat: 'c2', at: T - 1, title: 'Second' }), pickEntry('Third.', { chat: 'c3', branch: 'two' })], MAIN, T, '/s/' + 's'.repeat(path) + '.json')
-          const at = [size, path, goal, pickUp].join()
+          const entry = pickEntry('Run the tests. '.repeat(200).slice(0, pickUp).trim(), { title: 'Tax', goal: 'Why it began. '.repeat(300).slice(0, goal).trim(), plan: '', handoff: '/h/' + 'h'.repeat(path), next, open: open.slice(0, 10), total: { next: 60, open: 12, done: 1 }, running: ['subagent a1: Check'], ran: 'some-model, effort high', wentOn: !!since, since })
+          const text = stateText([entry, pickEntry('Other.', { chat: 'c2', at: T - 1, title: 'Second' }), pickEntry('Third.', { chat: 'c3', branch: 'two', at: T - 2 })], git, T, '/s/' + 's'.repeat(path) + '.json')
+          const at = [size, path, goal, pickUp, since.length].join()
           assert.ok(text.length <= 2000, `${at}: ${text.length}`)
-          for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nOther chats that left a state of this branch:\n- ', '\nAt work in that chat then ', '\nSteps done then, the last ones:\n- ', '\nThat chat ran on some-model, effort high.', '\nOther branches with a saved state:\n- ']) assert.ok(text.includes(part), `${at}: ${part}\n${text}`)
-          for (const [name, title, total, where] of [['step', 'Steps not done then:', 60, 'all under "next" in /s/s'], ['open', 'Open items then:', 12, 'all in the full handoff']]) {
+          for (const part of [...(path < 100 ? ['\nFull handoff: '] : []), ...(path < 10 ? [since] : []), '\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', `\nOther chats that left a state of ${since ? 'that' : 'this'} branch:\n- `, ...(since ? ['\nThat step and those below may be done already: ', '\nThat step and those below are work on '] : []), '\nAt work in that chat then. ', '\nSteps done then, the last ones:\n- ', '\nThat chat ran on some-model, effort high.', '\nOther branches with a saved state:\n- ']) assert.ok(text.includes(part), `${at}: ${part}\n${text}`)
+          for (const [name, title, total, where] of [['step', `Steps not done then${since && ' (some may be done since)'}:`, 60, ', all under "next" in /s/s'], ['open', `Open items then${since && ' (some may be done since)'}:`, 12, text.includes('\nFull handoff: ') ? ', all in the full handoff' : '\\)']]) {
             assert.ok(text.includes(`\n${title}\n- `), `${at}: ${title}`)
-            const more = new RegExp(`\\n- \\((\\d+) more, ${where}`).exec(text.split(`\n${title}`)[1])
+            const more = new RegExp(`\\n- \\((\\d+) more${where}`).exec(text.split(`\n${title}`)[1])
             assert.equal(text.split(`\n- ${name} `).length - 1 + Number(more && more[1]), total, `${at}: ${title}\n${text}`)
           }
         }
@@ -7722,6 +7723,23 @@ await check('a list never points to a file whose line was left out for its lengt
   assert.ok(!noPlan.includes('all in the plan file') && noPlan.includes('all in the full handoff') && noPlan.includes('- (29 more)'), noPlan)
 })
 
+await check('a mark that another chat made meanwhile, after a failed move, leaves no temporary file', async () => {
+  const repo = '/w/st23/.git'
+  const host = gitHost(repo, MAIN)
+  let isBusy = false
+  const s = await saveIn('/w/st23', 'st230001-0', repo, {}, { proc: (argv, init) => {
+    if (argv[0] === 'rm') for (const p of argv.slice(3)) files.delete(`${init.cwd}/${p}`)
+    if (argv[0] !== 'mv' || !isBusy) return host(argv, init)
+    files.set(stateAt(repo), files.get(`${init.cwd}/${argv[3]}`))
+    return { exitCode: 1, stdout: '', stderr: 'busy' }
+  } })
+  isBusy = true
+  await s.fire('turn.start', { turnId: 't1' })
+  await settle()
+  assert.ok(JSON.parse(files.get(stateAt(repo))).branches[0].wentOn)
+  assert.ok(![...files.keys()].some((k) => k.endsWith('.tmp')))
+})
+
 await check('something that runs in the chat after its handoff marks the entry, once and no other', async () => {
   const repo = '/w/st22/.git'
   const entries = () => JSON.parse(files.get(stateAt(repo))).branches.map((e) => [e.chat, e.wentOn])
@@ -7744,6 +7762,7 @@ await check('something that runs in the chat after its handoff marks the entry, 
   const off = await saveIn('/w/st22', 'st220003-0', repo, MAIN, { options: { repoState: 'off' } })
   await off.fire('turn.start', { turnId: 't3' })
   await settle()
+  assert.ok(!off.ran.some((a) => a.includes('--git-common-dir')), 'nothing is looked up for it')
   assert.ok(!off.ran.some((a) => a[0] === 'mv'))
 })
 

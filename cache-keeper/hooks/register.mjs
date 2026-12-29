@@ -1850,10 +1850,14 @@ const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
 })
 
 // Something ran after this handoff was made, or a chat went on with it: its entry says so. Never throws
-const stateWentOn = ($, handoff) => putState($, S.id, (git) => ({
-  write: (entries) => markWentOn(entries, handoff, git.repo),
-  isIn: (entries) => !entries.some((e) => e.handoff === handoff && !e.wentOn),
-}))
+const stateWentOn = ($, handoff, { id, cwd } = S) => putState($, id, async (git) => {
+  const transcript = transcriptPath(home, cwd, id)
+  const since = (await $.fs.exists(transcript).catch(() => false)) ? transcript : ''
+  return {
+    write: (entries) => markWentOn(entries, handoff, since, git.repo),
+    isIn: (entries) => !entries.some((e) => e.handoff === handoff && !(e.wentOn && e.since === since)),
+  }
+})
 
 // Changes the state's file: change(git, at) gives write, the new file of its entries, and isIn,
 // whether they hold the change already. The file is written beside and moved
@@ -1876,7 +1880,7 @@ const putState = ($, id, change) => (stateWork = stateWork.then(async () => {
       if (tries) await new Promise((r) => $.clock.after(200, r))
       const entries = await stateEntries($, git.repo).catch(() => null)
       if (!entries) continue
-      if (isIn(entries)) return
+      if (isIn(entries)) break
       await $.fs.write(temp, write(entries))
       await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', backslashed(source), backslashed(target)] : ['mv', '-f', '--', source, target], { timeoutMs: LIVE_TIMEOUT, ...(cwd && { cwd }) })
     }

@@ -602,7 +602,7 @@ add('start', 'kept-then-asked', '/handoff keep, /clear, one question, /handoff c
   sound(w, text)
   has(text, TITLE)
   has(text, 'A question on VAT', 'the other chat')
-  lacks(text, 'Work went on after that')
+  lacks(text, 'work went on after this')
 })
 add('start', 'asked-after', 'a new chat with one question and a handoff of its own: the work stays first', async (w) => {
   await w.saved({ messages: WORK })
@@ -635,15 +635,18 @@ const lateResult = async (w, { reply = handoff() } = {}) => {
 add('start', 'late-result', 'a result came into the chat after its handoff: a new chat is told that the state is older', async (w) => {
   await w.saved({ messages: WORK })
   const before = await w.start()
-  lacks(before, 'Work went on after that')
+  lacks(before, 'work went on after this')
   await lateResult(w)
   const text = await w.start()
-  sound(w, text.replace(/ Work went on after that.*/, ''))
-  has(text, 'Work went on after that', 'a word that something came after the handoff')
+  sound(w, text)
+  const rows = text.split('\n')
+  const [, transcript] = /^That step and those below may be done already: work went on after this was written, .* in the transcript (.+)\.$/.exec(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1]) || []
+  ok(transcript, 'the next step has no word beside it that it may be done')
+  ok(existsSync(transcript), 'the transcript is not where the text says')
 })
 add('start', 'taken-over', 'a chat went on with the handoff and made none of its own: a new chat is told so', async (w) => {
   await w.sent({ messages: WORK })
-  has(await w.start(), 'Work went on after that', 'a word that the work went on')
+  has(await w.start(), 'work went on after this', 'a word that the work went on')
 })
 add('continue', 'late-result', 'a result came into the chat after its handoff: /handoff continue there writes a new one with it', async (w) => {
   const c = await lateResult(w)
@@ -766,7 +769,8 @@ add('start', 'new-branch', 'another branch after the handoff: says that the stat
   sound(w, text)
   has(text, 'this chat is on branch other')
   has(text, 'for which no state is saved')
-  has(text, "its steps are work on branch main: the files here are not that branch's", 'whose work the steps are')
+  const rows = text.split('\n')
+  ok(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1] === 'That step and those below are work on branch main, not on this chat\'s branch: changes made here do not get there.', 'the next step has no word beside it whose work it is')
 })
 add('continue', 'new-branch', 'another branch between the handoff and /handoff continue: git now counts', async (w) => {
   const c = await w.saved()
@@ -875,6 +879,32 @@ for (const way of ['start', 'continue']) {
 add('start', 'agent', 'a subagent still at work: its id and its task', async (w) => {
   await w.saved({ agents: [AGENT] })
   if (!(await w.start()).includes(AGENT.id)) none('not mentioned')
+})
+add('start', 'agent-stopped', 'a subagent of a chat that is closed since: nothing of it comes, and it may have stopped', async (w) => {
+  await w.saved({ agents: [AGENT] })
+  const text = await w.start()
+  sound(w, text)
+  has(text, `None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:\n- subagent ${AGENT.id}`)
+})
+add('start', 'agent-full', 'a subagent still at work beside 60 tasks: it is named, not only counted', async (w) => {
+  await w.saved({ agents: [AGENT], messages: [user('x'), todos(...numbered(60).map((t) => t.padEnd(120, '.')))] })
+  const text = await w.start()
+  sound(w, text)
+  has(text, AGENT.id)
+  counts(text, NEXT, 60)
+})
+add('start', 'late-turn', 'something ran in the chat while its handoff was written: a new chat is told so', async (w) => {
+  let answer
+  const c = await (await chat(w, w.repo, { messages: WORK, reply: () => new Promise((r) => (answer = r)) })).up()
+  await c.fire('command.run', { command: 'handoff', args: 'keep' })
+  while (!answer) await new Promise((r) => setTimeout(r, 5))
+  await c.fire('turn.start', { turnId: 'late' })
+  await c.fire('turn.complete', { turnId: 'late' })
+  answer(handoff())
+  await c.settle()
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'work went on after this', 'a word that the work went on')
 })
 add('continue', 'agent', 'a subagent still at work: the model that writes the handoff is given its id and its task', async (w) => {
   const c = await w.saved({ agents: [AGENT] })
