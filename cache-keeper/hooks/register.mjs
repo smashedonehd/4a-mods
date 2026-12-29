@@ -12,7 +12,8 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -37,6 +38,8 @@ const S = {
   cwd: '',
   label: '',
   model: '',
+  effort: '', // of the last main-loop request
+  mode: '', // the permission mode of the last prompt
   lastActivity: 0, // last main-loop request or keep-warm ping that touched the cache
   ctx: 0,
   window: 0,
@@ -501,11 +504,7 @@ async function fileExists($, path) {
 // The folder's key, from the full cwd so two folders called alike do not share
 // one. '' without a cwd.
 function folderKey() {
-  const cwd = String(S.cwd || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!cwd) return ''
-  let h = 5381
-  for (const ch of cwd) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0
-  return h.toString(16)
+  return pathKey(S.cwd)
 }
 
 // One latest handoff per folder and chat (session id), overwritten on each save,
@@ -555,6 +554,7 @@ async function dropLatestHandoff($, fid, file, isStale = false) {
     }
     if (current && current.fid !== fid) return
     await $.fs.write(file, JSON.stringify(isStale ? { ...current, isStale } : { at: 0 }))
+    if (stateOn && current && current.path) void stateWentOn($, current.path)
   } catch {
     $.ui.toast(`Could not mark the latest handoff as ${isStale ? 'out of date' : 'used'}: it may be offered again for up to ${LATEST_HOURS} hours.`, { timeoutMs: 8000 })
   }
@@ -979,6 +979,8 @@ async function runPipeline($, after = 'ask') {
     }, (r) => plural(r.messages.length, 'message') + (r.fromFile ? ' (transcript file)' : ''))
     if (isLeft()) throw new Error(LEFT)
     const { messages, rows, hasGap } = read
+    // The handoffs this chat was sent: their first lines name their files
+    const from = rows.map((row) => handoffIn(row.text).handoff.split('\n')[0]).filter(Boolean)
     if (isEmptyChat(read) && !(await loadLatestHandoff($))) {
       // That handoff lacks nothing of such a chat: what its entry says of being out of date is not read again
       if (isOwn()) Object.assign(H, { ran: p.ran, fromDisk: false })
@@ -993,7 +995,9 @@ async function runPipeline($, after = 'ask') {
     const agents = await runStep($, p, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: ownWords(rows), openItems: openItems(rows), files, facts }
+    // Before a long one loses its middle: half of a secret is no longer known for one
+    const words = ownWords(rows).map((w) => redact(w))
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: openItems(rows), files, facts }
     const name = await handoffName($, chat)
     const reply = await runStep($, p, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
@@ -1024,7 +1028,12 @@ async function runPipeline($, after = 'ask') {
       if (!out.path) throw new Error('the handoff file could not be written')
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
-      return { ...out, text, secrets: red.count }
+      // Alongside: a slow git holds up neither the handoff nor the clear
+      if (stateOn) {
+        const running = [...agents.map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...facts.shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
+        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
+      }
+      return { ...out, text, secrets: words.reduce((n, w) => n + w.count, red.count) }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
     // Something ran while it was written
     if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
@@ -1083,9 +1092,9 @@ const LIVE_GIT = [
 // One git command in the folder: its output lines, cut past the first
 // LIVE_LINES, or { fail } with the first stderr line. Never throws: a host
 // that runs no commands rejects here too, and the host kills git at the timeout.
-async function gitLines($, argv) {
+async function gitLines($, argv, cwd = S.cwd) {
   try {
-    const r = await $.process.run(['git', '--no-optional-locks', ...argv], { cwd: S.cwd, timeoutMs: LIVE_TIMEOUT })
+    const r = await $.process.run(['git', '--no-optional-locks', ...argv], { cwd, timeoutMs: LIVE_TIMEOUT })
     if (r.exitCode !== 0) return { fail: clip(String(r.stderr || '').split('\n')[0] || `exit ${r.exitCode}`, 80) }
     const lines = String(r.stdout || '').split(/\r?\n/).filter(Boolean)
     return { lines: lines.length > LIVE_LINES ? [...lines.slice(0, LIVE_LINES), `… +${lines.length - LIVE_LINES} more lines`] : lines }
@@ -1225,9 +1234,10 @@ export function planFacts(path, text) {
   }
   if (!items.length) return null
   const open = items.filter((it) => !it.done)
-  const rows = open.slice(0, PLAN_ROWS).map((it) => '- [ ] ' + clip(it.text, 120))
+  const rows = open.slice(0, PLAN_ROWS).map((it) => '- [ ] ' + cutClean(it.text, 120))
   if (open.length > PLAN_ROWS) rows.push(`- and ${open.length - PLAN_ROWS} more`)
-  return { path, open: open.length, total: items.length, rows }
+  const textsOf = (list) => list.map((it) => it.text)
+  return { path, open: open.length, total: items.length, rows, openItems: textsOf(open), doneItems: textsOf(items.filter((it) => it.done)) }
 }
 
 async function activePlan($) {
@@ -1784,6 +1794,113 @@ async function cardPress($, key) {
   $.ui.invalidate('ui.render')
 }
 
+// ---- the repository's state for a new chat ------------------------------------
+
+// Off (userConfig repoState): neither written nor read
+let stateOn = true
+
+// Where a folder's repository stands: { repo, branch, commit }, branch '' when detached and
+// commit '' before the first one; null outside a repository. All worktrees share one repo.
+async function gitPlace($, cwd) {
+  const folder = ['rev-parse', '--path-format=absolute', '--git-common-dir']
+  const all = await gitLines($, [...folder, 'HEAD', '--symbolic-full-name', 'HEAD'], cwd)
+  let [dir, commit, ref] = all.lines || []
+  if (all.fail) {
+    // Before the first commit git knows no HEAD, its message in any language names it
+    if (!/HEAD/.test(all.fail)) return null
+    const [place, branch] = await Promise.all([folder, ['branch', '--show-current']].map((argv) => gitLines($, argv, cwd)))
+    if (place.fail || branch.fail) return null
+    ;[dir, commit, ref] = [place.lines[0], '', branch.lines[0]]
+  }
+  const repo = String(dir || '').replace(/\\/g, '/')
+  // A git older than 2.31 prints --path-format itself, the same for every repository
+  if (!ref || !/^(?:[A-Za-z]:)?\//.test(repo)) return null
+  return { repo, branch: ref === 'HEAD' ? '' : ref.replace(/^refs\/heads\//, ''), commit }
+}
+
+// As cmd takes a path
+const backslashed = (path) => path.replace(/\//g, '\\')
+
+const deleteFiles = ($, paths, timeoutMs, cwd) => $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...paths.map(backslashed)] : ['rm', '-f', '--', ...paths], { timeoutMs, ...(cwd && { cwd }) })
+
+// Only with a home folder: without one the path would lie in the working folder, so in the repository
+const stateFile = (repo) => `${home}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
+
+// The repository's entries; [] with no file or a damaged one. Throws when the file is there but
+// cannot be read: taken for empty, a save would drop the other branches
+async function stateEntries($, repo) {
+  const file = stateFile(repo)
+  return (await $.fs.exists(file)) ? readState(await $.fs.read(file), repo, await $.clock.now()) : []
+}
+
+// One write of this chat after another: a mark waits for the entry it is for
+let stateWork = Promise.resolve()
+
+// Puts a saved handoff in short beside the others of its branch. of: stateEntry()'s but for at,
+// git and reports. from: see writeState. Never throws: the handoff itself is saved
+const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
+  const folder = transcriptPath(home, S.cwd, of.chat).replace(/\.jsonl$/, '/subagents')
+  const reports = of.running.length && (await $.fs.exists(folder).catch(() => false)) ? folder : ''
+  const entry = stateEntry({ ...of, at, git, reports })
+  return {
+    write: (entries) => writeState(entries, entry, git.repo, from),
+    isIn: (entries) => entries.some((e) => e.branch === entry.branch && e.handoff === entry.handoff), // each has a file of its own
+  }
+})
+
+// Something ran after this handoff was made, or a chat went on with it: its entry says so. Never throws
+const stateWentOn = ($, handoff, transcript = transcriptPath(home, S.cwd, S.id)) => putState($, S.id, async (git) => {
+  const since = (await $.fs.exists(transcript).catch(() => false)) ? transcript : ''
+  return {
+    write: (entries) => markWentOn(entries, handoff, since, git.repo),
+    isIn: (entries) => !entries.some((e) => e.handoff === handoff && !(e.wentOn && e.since === since)),
+  }
+})
+
+// Changes the state's file: change(git, at) gives write, the new file of its entries, and isIn,
+// whether they hold the change already. The file is written beside and moved
+// over, so no chat reads half of one; when another chat moved its own over this change
+// meanwhile, once more with that one's
+const putState = ($, id, change) => (stateWork = stateWork.then(async () => {
+  if (!home) return
+  try {
+    const git = await gitPlace($, S.cwd)
+    if (!git) return
+    const at = await $.clock.now()
+    const { write, isIn } = await change(git, at)
+    const file = stateFile(git.repo)
+    const temp = `${file}.${id.slice(0, 8)}-${at}.tmp`
+    // By their names from their folder: cmd takes an & in a path without a space for the end of
+    // its command. It cannot work in a network folder
+    const cwd = file.startsWith('//') ? undefined : file.slice(0, file.lastIndexOf('/'))
+    const [target, source] = [file, temp].map((f) => (cwd ? basename(f) : f))
+    for (let tries = 0; tries < 3; tries++) {
+      if (tries) await new Promise((r) => $.clock.after(200, r))
+      const entries = await stateEntries($, git.repo).catch(() => null)
+      if (!entries) continue
+      if (isIn(entries)) break
+      await $.fs.write(temp, write(entries))
+      await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', backslashed(source), backslashed(target)] : ['mv', '-f', '--', source, target], { timeoutMs: LIVE_TIMEOUT, ...(cwd && { cwd }) })
+    }
+    // Only a failed move leaves it, as with a file held open: the old state stays
+    if (await fileExists($, temp)) await deleteFiles($, [source], LIVE_TIMEOUT, cwd)
+  } catch {
+    // no state for the next chat
+  }
+}))
+
+// What a new chat in this folder reads of the repository's state, '' for nothing
+async function newChatState($, cwd) {
+  try {
+    home = home || (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
+    if (!home) return ''
+    const git = await gitPlace($, cwd)
+    return git ? stateText(await stateEntries($, git.repo), git, await $.clock.now(), stateFile(git.repo)) : ''
+  } catch {
+    return ''
+  }
+}
+
 // ---- pruning ------------------------------------------------------------------
 
 // Dated handoffs older than PRUNE_DAYS go, except the newest of each chat still
@@ -1806,7 +1923,7 @@ async function pruneHandoffs($) {
     const doomed = pruneNames(entries, now, live, used).map((n) => `${dir}/${n}`)
     for (let i = 0; i < doomed.length; i += 40) {
       const batch = doomed.slice(i, i + 40)
-      await $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...batch.map((p) => p.replace(/\//g, '\\'))] : ['rm', '-f', '--', ...batch], { timeoutMs: 20000 })
+      await deleteFiles($, batch, 20000)
     }
     return doomed.length
   } catch {
@@ -2703,6 +2820,7 @@ function parseTokens(text) {
 export function register(on, options) {
   // The offer's threshold as /config (userConfig) holds it
   if (options && offerTokens(options.handoffOfferAt) !== null) offerChoice = options.handoffOfferAt
+  stateOn = !options || options.repoState !== 'off'
 
   on('session.start', async ($, e, next) => {
     const { chat } = S
@@ -2761,6 +2879,14 @@ export function register(on, options) {
     // Old handoffs go once the session is up, off its start
     $.clock.after(15000, () => void pruneHandoffs($))
     return next(e)
+  })
+
+  // A brand-new chat reads where the repository's last one stopped. Not after /clear:
+  // clear and continue sends the whole handoff there
+  on('classic.SessionStart', { source: ['startup'] }, async ($, e, next) => {
+    const r = await next(e)
+    const text = stateOn ? await newChatState($, e.cwd || S.cwd) : ''
+    return text ? { ...r, additionalContext: [...((r && r.additionalContext) || []), text] } : r
   })
 
   // /clear, /resume and /branch start from an unknown cache. The process goes
@@ -2931,7 +3057,10 @@ export function register(on, options) {
       S.working = true
       await wentOn($)
     }
-    if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
+    if (!e.agentId) {
+      S.effort = e.effort ?? ''
+      S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
+    }
     const result = yield* next(e)
     if (e.agentId || !result) return result
     if (L.noted && landing()) L.steps++
@@ -3013,6 +3142,12 @@ export function register(on, options) {
     if (e.context && e.context.window) S.window = e.context.window
     if (e.cost) S.costUsd = e.cost.usd
     if (Array.isArray(e.rateLimits) && e.rateLimits.length) S.rateLimits = e.rateLimits
+    return next(e)
+  })
+
+  // The mode the chat runs in: only named in the repository's state, never set again
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    if (!e.agent_id) S.mode = e.permission_mode || ''
     return next(e)
   })
 

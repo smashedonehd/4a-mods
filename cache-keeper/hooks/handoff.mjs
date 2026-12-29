@@ -196,7 +196,7 @@ export function gatherFacts(messages) {
       if (SHELLS.includes(u.tool) && input.run_in_background) {
         const said = typeof u.text === 'string' ? u.text : typeof u.result === 'string' ? u.result : JSON.stringify(u.result || '')
         const id = (SHELL_ID.exec(said) || [])[1]
-        if (id) shells.set(id, { id, what: clip(String(input.description || input.command || ''), 80), killed: false })
+        if (id) shells.set(id, { id, what: cutClean(input.description || input.command, 80), killed: false })
       }
       if (AGENT_TOOLS.includes(u.tool)) {
         const r = u.result && typeof u.result === 'object' ? u.result : null
@@ -245,7 +245,7 @@ export function runningAgents(listed, spawned) {
   const asked = new Map(spawned || [])
   return (Array.isArray(listed) ? listed : [])
     .filter((a) => a && a.id && !AGENT_DONE.includes(a.status) && !a.parentId && !a.spawnedBy)
-    .map((a) => ({ id: a.id, description: clip(String(a.description || ''), 80), type: a.type || '', status: a.status || '', name: a.name || '', ...(asked.get(a.id) || {}) }))
+    .map((a) => ({ id: a.id, description: cutClean(a.description, 80), type: a.type || '', status: a.status || '', name: a.name || '', ...(asked.get(a.id) || {}) }))
 }
 
 // ---- redaction ------------------------------------------------------------
@@ -304,7 +304,8 @@ const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
 // the app checks that one off at a turn's normal end, which no call tells. Reads the
 // calls as Plan Keeper does (applyPlanUpdate, record and lastRunning in
 // plan-keeper/hooks/register.mjs), since the chat may run without it.
-export function openTasks(messages) {
+// clean: what goes over each text before it is cut
+export function openTasks(messages, clean = (text) => redact(text).text) {
   let list = []
   const move = (from, to) => {
     const x = list.find((t) => t.status === from)
@@ -339,8 +340,8 @@ export function openTasks(messages) {
   }
   const running = list.filter((t) => t.status === 'in_progress')
   const last = running.length === 1 && running[0].app && !list.slice(list.indexOf(running[0])).some((t) => t.status === 'pending') ? running[0] : null
-  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
-  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(last.text, 300) : '' }
+  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(clean(t.text), 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(clean(last.text), 300) : '' }
 }
 
 // Anything shaped like a secret, cut out: { text, count }
@@ -355,6 +356,9 @@ export function redact(input) {
   text = text.replace(ASSIGNED, (all, lead, value) => (value === SECRET || isReference(value) ? all : (count++, lead + SECRET)))
   return { text, count }
 }
+
+// A text cut to max characters. Its secrets go first: half of one is no longer known for one
+export const cutClean = (text, max) => clip(redact(text).text, max)
 
 // ---- the handoff text -----------------------------------------------------
 
@@ -416,7 +420,7 @@ const REFUSED = /^The user doesn't want to [\s\S]{0,400}?the user said:\s*([\s\S
 // A key pasted with nothing that names it: long, unbroken, both cases and digits
 const BARE_KEY = /(?<![\w/\\-])(?=[A-Z\d]*[a-z])(?=[a-z\d]*[A-Z])(?=(?:[A-Za-z]*\d){3})[A-Za-z\d]{32,}/g
 // Half an emoji does not survive a write to disk
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // What the user typed or said in one message, '' for none: what Claude Code puts
 // around it comes off, a skill gives its name and text, another slash command (and
@@ -497,7 +501,7 @@ export function userRows(jsonl) {
     if (!queued && row.type !== 'user') continue
     const answers = !queued && row.toolUseResult && row.toolUseResult.answers
     if (answers && typeof answers === 'object') {
-      for (const [q, a] of Object.entries(answers)) if (!NO_ANSWER.test(a)) out.push({ at, text: `(asked: ${clip(q, 200)}) ${a}` })
+      for (const [q, a] of Object.entries(answers)) if (!NO_ANSWER.test(a)) out.push({ at, text: `(asked: ${cutClean(q, 200)}) ${a}` })
       continue
     }
     if (queued && queued.commandMode !== 'prompt') continue
@@ -651,7 +655,7 @@ const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]
 export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
 
 // A section of a handoff, from its first line on, '' for none
-const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
+export const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
 
 // The minute a handoff was saved, from its file's name in the first line, '' for none
 const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) || [])[1] || ''
@@ -670,16 +674,18 @@ function isLater(handoff, earlier) {
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
 // (a rewind) brings its items once, an older one the user pasted beside it none.
 export function openItems(rows) {
-  const items = []
   const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
-  for (const handoff of handoffs) {
-    if (handoffs.some((other) => isLater(other, handoff))) continue
-    for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
-      if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
-      else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
-    }
+  return [...new Set(handoffs.filter((h) => !handoffs.some((other) => isLater(other, h))).flatMap(itemsOf))]
+}
+
+// The open items one handoff lists, each with its continuation lines
+export function itemsOf(handoff) {
+  const items = []
+  for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
+    if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
+    else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
   }
-  return [...new Set(items)].filter((t) => !NO_ITEM.test(t))
+  return items.filter((t) => !NO_ITEM.test(t))
 }
 
 // What the user typed or said in a row, '' for none
@@ -715,7 +721,8 @@ function chatStart(rows, messages) {
   if ((messages || []).length >= MESSAGES_MAX) return { said }
   const first = (userMessages(messages).map((m) => bareText(m.text).trim()).find((t) => t && !CLEARED.test(t)) || '').replace(BARE_KEY, SECRET)
   if (!BRIEF.test(first)) return { said }
-  return { brief: first.length > WORDS_MAX ? first.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : first }
+  const clean = redact(first).text
+  return { brief: clean.length > WORDS_MAX ? clean.slice(0, WORDS_MAX).replace(LONE_SURROGATE, '') + WORDS_CUT : clean }
 }
 
 // Every message of the user, oldest first: those the chat's handoff brought, then
@@ -876,16 +883,20 @@ const TASKS_MAX = 40
 function draftOpen(g, hasWords) {
   const plan = g.facts.plan
   const tasks = openTasks(g.rawMessages)
-  // A step as planFacts() writes it
-  const rowOf = (t) => '- [ ] ' + clip(t.replace(/ \(in progress\)$/, ''), 120)
-  const done = tasks.done.map(rowOf)
-  const isPlanned = (t) => !!plan && plan.rows.includes(rowOf(t))
-  const fresh = tasks.open.filter((t) => !isPlanned(t))
+  // Compared with the plan's steps as they were written: two that differ only in what reads like
+  // a secret are two
+  const asWritten = openTasks(g.rawMessages, (t) => t)
+  const keyOf = (t) => clip(t.replace(/ \(in progress\)$/, ''), 120)
+  // The rows are the first open steps, then maybe how many more there are
+  const steps = plan ? plan.rows.filter((r) => r.startsWith('- [ ] ')).map((_, i) => clip(plan.openItems[i], 120)) : []
+  const done = asWritten.done.map(keyOf)
+  const isPlanned = (t) => steps.includes(keyOf(t))
+  const fresh = tasks.open.filter((_, i) => !isPlanned(asWritten.open[i]))
   const more = fresh.splice(TASKS_MAX).length
   const parts = [
-    plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r) => r + (done.includes(r) ? " (done in this chat's task list)" : ''))],
+    plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r, i) => r + (done.includes(steps[i]) ? " (done in this chat's task list)" : ''))],
     fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t), ...(more ? [`- and ${more} more`] : [])],
-    tasks.last && !isPlanned(tasks.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, unless on a question, so it may be done:", '- ' + tasks.last],
+    tasks.last && !isPlanned(asWritten.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, unless on a question, so it may be done:", '- ' + tasks.last],
     g.openItems && g.openItems.length && [`${areItemsFromStart(g.rows) ? 'Open when this chat started, says the handoff before it' : 'Open in a handoff sent or pasted into this chat'}. Not checked since, some may be done:`, ...g.openItems.map((t) => '- ' + t)],
   ].filter(Boolean)
   return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')
@@ -898,7 +909,7 @@ export function draftText(g) {
   const words = g.words || ownWords(rows)
   const asks = words.filter((t) => !WORDS_GONE.test(t))
   const { handoff, brief, said } = chatStart(rows, g.rawMessages)
-  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : clip(said || asks.find((t) => !isSkillName(t)) || asks[0], 300) || 'unknown'
+  const start = handoff ? 'From the handoff this chat started from:\n' + handoff : brief ? 'Not typed by the user. This chat was started with this brief:\n' + brief.replace(/^/gm, '> ') : cutClean(said || asks.find((t) => !isSkillName(t)) || asks[0], 300) || 'unknown'
   const next = asks.length
     ? `Confirm with the user where the last request under "The user's own words" stands before acting on it.`
     : brief

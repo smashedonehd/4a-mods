@@ -1,6 +1,6 @@
 {
   "name": "cache-keeper",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "description": "Keeps a big chat's prompt cache warm, warns before an expensive cold restart, shows every local chat on one board (/board), and hands a big chat off to a fresh one (/handoff): six steps on a card above the prompt, then /clear and continue; amounts shown as plan-limit percent (5h, week) instead of dollars",
   "author": {
     "name": "4AM"
@@ -22,6 +22,16 @@
         "400k",
         "500k",
         "600k"
+      ]
+    },
+    "repoState": {
+      "type": "string",
+      "title": "State for new chats",
+      "description": "Each saved handoff also leaves a short state of its git branch on this computer, and a brand-new chat in the same repository starts with it (up to 2,000 characters, for 14 days). off: neither saved nor read.",
+      "default": "on",
+      "options": [
+        "on",
+        "off"
       ]
     }
   }
