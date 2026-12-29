@@ -86,7 +86,9 @@ const SENTENCE_END = /(?<!\b(?:\d+|[A-Za-z]|vs|cf))[.!?]+["'”’)`\]]*(?=\s)/g
 
 // A text's whole sentences within max characters; of a longer first one its whole words
 function shorten(text, max) {
-  const ends = [...text.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length).filter((end) => end <= max)
+  // With the character after max, which ends a sentence of just that length; no further, as a
+  // long row of points takes time squared
+  const ends = [...text.slice(0, max + 1).matchAll(SENTENCE_END)].map((m) => m.index + m[0].length)
   if (ends.length) return text.slice(0, ends.pop())
   const space = text.lastIndexOf(' ', max)
   // One endless word: cut anywhere but inside a character

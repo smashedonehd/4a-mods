@@ -1813,7 +1813,8 @@ const backslashed = (path) => path.replace(/\//g, '\\')
 
 const deleteFiles = ($, paths, timeoutMs) => $.process.run(windows ? ['cmd', '/d', '/c', 'del', '/f', '/q', ...paths.map(backslashed)] : ['rm', '-f', '--', ...paths], { timeoutMs })
 
-const stateFile = (repo) => `${home || '.'}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
+// Only with a home folder: without one the path would lie in the working folder, so in the repository
+const stateFile = (repo) => `${home}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
 
 // The repository's entries; [] with no file or a damaged one. Throws when the file is there but
 // cannot be read: taken for empty, a save would drop the other branches
@@ -1826,6 +1827,7 @@ async function stateEntries($, repo) {
 // over, so no chat reads half of one; when another chat moved its own over this entry
 // meanwhile, once more with that one's. Never throws: the handoff itself is saved.
 async function saveState($, { text, path, plan, tasks }) {
+  if (!home) return
   const by = S.id.slice(0, 8)
   try {
     const git = await gitPlace($, S.cwd)
@@ -1853,6 +1855,7 @@ async function saveState($, { text, path, plan, tasks }) {
 async function newChatState($, cwd) {
   try {
     home = home || (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
+    if (!home) return ''
     const git = await gitPlace($, cwd)
     return git ? stateText(await stateEntries($, git.repo), git, await $.clock.now()) : ''
   } catch {

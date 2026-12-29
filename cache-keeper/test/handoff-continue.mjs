@@ -7530,4 +7530,40 @@ await check('a long "Pick up here" stays whole in the file, and the lines keep t
   assert.ok(read.length <= 2000)
 })
 
+await check('a "Pick up here" with an endless row of points is read at once', () => {
+  const started = performance.now()
+  const text = stateText([pickEntry('Run the tests. ' + '.'.repeat(40000) + 'x')], MAIN, T)
+  const took = performance.now() - started
+  assert.match(text, CUT)
+  assert.ok(took < 1000, `${Math.round(took)} ms`) // seconds when every point is looked at
+})
+
+await check('without a home folder no state is written into the working folder, and none is read from there', async () => {
+  const repo = '/w/st13/.git'
+  const own = stateAt(repo).replace('/home/', './')
+  const s = await saveIn('/w/st13', 'st130001-0', repo, MAIN, { home: '' })
+  assert.equal(s.prompts.length, 1, 'the handoff itself is written')
+  assert.ok(!files.has(own))
+  files.set(own, JSON.stringify({ repo, branches: [pickEntry('From the folder.')] }))
+  assert.equal(contextOf(await startIn('/w/st13', 'st130002-0', repo, MAIN, { home: '' })), '')
+  files.delete(own)
+})
+
+await check('a secret across the place where a long task is cut leaves no part of it', async () => {
+  const repo = '/w/st14/.git'
+  const content = 'word '.repeat(55) + FAKE.gh + ' and more words'
+  const part = FAKE.gh.slice(0, 8)
+  assert.ok(content.indexOf(part) < 292 && content.indexOf(part) + FAKE.gh.length > 300)
+  const todos = [{ content, status: 'completed' }, { content: 'b ' + content, status: 'pending' }]
+  const messages = [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos } }] }]
+  const tasks = openTasks(messages)
+  assert.ok(tasks.open.length === 1 && tasks.done.length === 1 && !JSON.stringify(tasks).includes(part), JSON.stringify(tasks))
+  const alone = openTasks([{ toolUses: [{ tool: 'mcp__ccd_turn__update_plan', input: { items: [{ content, status: 'in_progress' }] } }] }])
+  assert.ok(alone.last && !alone.last.includes(part), alone.last)
+  await saveIn('/w/st14', 'st140001-0', repo, MAIN, { messages })
+  assert.ok(!files.get(stateAt(repo)).includes(part))
+  const text = contextOf(await startIn('/w/st14', 'st140002-0', repo, MAIN))
+  assert.ok(text.includes('word <secret') && !text.includes(part), text)
+})
+
 console.log(`cache-keeper handoff: ${passed} checks passed`)

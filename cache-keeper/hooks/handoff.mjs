@@ -339,8 +339,10 @@ export function openTasks(messages) {
   }
   const running = list.filter((t) => t.status === 'in_progress')
   const last = running.length === 1 && running[0].app && !list.slice(list.indexOf(running[0])).some((t) => t.status === 'pending') ? running[0] : null
-  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => clip(t.text, 300) + (t.status === 'in_progress' ? ' (in progress)' : ''))
-  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? clip(last.text, 300) : '' }
+  // Secrets first: half of one, cut, would no longer be known for one
+  const short = (t) => clip(redact(t.text).text, 300)
+  const texts = (test) => list.filter((t) => t.text && t !== last && test(t.status)).map((t) => short(t) + (t.status === 'in_progress' ? ' (in progress)' : ''))
+  return { open: texts((s) => s !== 'completed' && s !== 'deleted'), done: texts((s) => s === 'completed'), last: last ? short(last) : '' }
 }
 
 // Anything shaped like a secret, cut out: { text, count }
