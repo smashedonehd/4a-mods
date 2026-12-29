@@ -7472,8 +7472,62 @@ await check('the text of the state stays within 2,000 characters and leaves out 
   assert.ok(text.length <= 2000 && text.length > 1500, String(text.length))
   for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{150} end\1$/)
   assert.match(text, /\n- \(\d+ more\)/)
-  const long = stateText([{ ...entry, pickUp: 'y'.repeat(3000) }], { branch: 'main', commit: SHA.a }, T)
-  assert.ok(long.length <= 2000 && !long.includes('yyy') && long.includes('/h/a.md'))
+})
+
+// A long "Pick up here": what a new chat reads of it
+const MAIN = { branch: 'main', commit: SHA.a }
+const pickEntry = (pickUp, more = {}) => ({ at: T, ...MAIN, plan: '/p/plan.md', pickUp, handoff: '/h/a.md', next: ['Fix the parser'], open: ['Ask for a review'], done: ['Read the parser'], total: { next: 1, open: 1, done: 1 }, ...more })
+const CUT = /^Where that chat stopped, in its words \(shortened, the whole text is in the full handoff\): "(.*) …"$/m
+const SENTENCES = Array.from({ length: 40 }, (_, i) => `Step number ${i} reads src/a.mjs, e.g. its parser, and version 1.2 of it.`)
+
+await check('a long "Pick up here" is cut after a whole sentence and says so beside it', () => {
+  const [, kept] = CUT.exec(stateText([pickEntry(SENTENCES.join(' '))], MAIN, T)) || []
+  assert.ok(kept, 'shortened, and marked')
+  const n = kept.split(' Step ').length
+  assert.ok(n > 1 && kept === SENTENCES.slice(0, n).join(' '), kept)
+  const whole = stateText([pickEntry(SENTENCES.slice(0, 3).join(' '))], MAIN, T)
+  assert.ok(whole.includes(`in its words: "${SENTENCES.slice(0, 3).join(' ')}"`), 'a short one stays whole, without the mark')
+})
+
+await check('a long "Pick up here" leaves room for the first steps not done, long paths included', () => {
+  const steps = Array.from({ length: 10 }, (_, i) => `step ${i} ${'x'.repeat(110)}`)
+  const long = { plan: '/p/' + 'p'.repeat(200) + '.md', handoff: '/h/' + 'h'.repeat(200) + '.md', next: steps, total: { next: 10, open: 1, done: 1 } }
+  const text = stateText([pickEntry(SENTENCES.join(' '), long)], MAIN, T)
+  assert.match(text, CUT)
+  for (const part of [long.plan, long.handoff, '\n- ' + steps[0], '\n- ' + steps[1]]) assert.ok(text.includes(part), part)
+})
+
+await check('a first sentence longer than the limit is cut between two words, one endless word anywhere, both marked', () => {
+  const words = Array.from({ length: 400 }, (_, i) => 'word' + i).join(' ')
+  const [, kept] = CUT.exec(stateText([pickEntry(words + '. And more.')], MAIN, T)) || []
+  assert.ok(kept && words.startsWith(kept + ' '), kept)
+  const [, run] = CUT.exec(stateText([pickEntry('😀'.repeat(1500))], MAIN, T)) || []
+  assert.match(run || '', /^(?:😀)+$/u, 'no half of a character')
+})
+
+await check('a recorded "Pick up here" is never missing from the text, whatever its length, the paths and the branch names', () => {
+  for (const size of [1, 100, 599, 600, 601, 1300, 1500, 1775, 3000, 20000])
+    for (const path of [5, 250, 700, 1200, 4000])
+      for (const branch of ['main', 'b'.repeat(250), 'b/'.repeat(1500) + 'b'])
+        for (const git of [{ branch, commit: SHA.b }, { branch: 'c'.repeat(3000), commit: SHA.b }]) {
+          const pickUp = 'Run the tests. '.repeat(Math.ceil(size / 15)).slice(0, size).trim()
+          const text = stateText([pickEntry(pickUp, { branch, plan: '/p' + 'p'.repeat(path), handoff: '/h' + 'h'.repeat(path) })], git, T)
+          const at = [size, path, branch.length, git.branch.length].join()
+          assert.ok(text.length <= 2000, `${at}: ${text.length}`)
+          assert.ok(/\nWhere that chat stopped, in its words[^\n]*: "R/.test(text), at)
+        }
+})
+
+await check('a long "Pick up here" stays whole in the file, and the lines keep their order', async () => {
+  const repo = '/w/st12/.git'
+  const long = SENTENCES.join(' ')
+  const text = OPEN_HANDOFF.replace(/## Pick up here\n[\s\S]*$/, '## Pick up here\n' + long)
+  await saveIn('/w/st12', 'st120001-0', repo, MAIN, { fork: async () => ({ isAnswered: true, text, usage: {} }), messages: [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: 'Read the parser', status: 'completed' }, { content: 'Fix the parser', status: 'pending' }] } }] }] })
+  assert.equal(JSON.parse(files.get(stateAt(repo))).branches[0].pickUp, long)
+  const read = contextOf(await startIn('/w/st12', 'st120002-0', repo, MAIN))
+  const places = ['State of this repository', 'Recorded ', 'Git now: ', 'Full handoff: ', 'Where that chat stopped, in its words (shortened', 'Steps not done then:', 'Open items then:', 'Steps done then, the last ones:'].map((l) => read.indexOf(l))
+  assert.ok(places.every((p, i) => p >= 0 && (!i || p > places[i - 1])), places.join() + '\n' + read)
+  assert.ok(read.length <= 2000)
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

@@ -3,13 +3,17 @@
 // text a new chat reads. Code alone fills it. No `$` here: register.mjs does the I/O.
 
 import { itemsOf, sectionOf, redact } from './handoff.mjs'
-import { minutes } from './fmt.mjs'
+import { clip, minutes } from './fmt.mjs'
 
 export const STATE_DAYS = 14
 const STATE_MAX_AGE = STATE_DAYS * 24 * 3600e3
 export const STATE_CHARS = 2000 // the text's limit
 const BRANCHES_MAX = 10
 const ITEMS_MAX = 10 // of each list in the file
+// "Pick up here" in the text: with long paths too, about as much stays for the steps after it
+const PICKUP_MAX = 600
+const PICKUP_MIN = 300 // what the paths before it leave its line at least
+const BRANCH_MAX = 100 // a branch's name in the lines before that
 
 // A path, the same for either slash and any case: Windows gives one folder in several spellings
 const pathOf = (path) => String(path || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
@@ -68,7 +72,7 @@ export function writeState(entries, entry, repo) {
 
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
-const nameOf = (branch) => (branch ? `branch ${branch}` : 'a detached HEAD')
+const nameOf = (branch) => (branch ? `branch ${clip(branch, BRANCH_MAX)}` : 'a detached HEAD')
 const at = (commit) => (commit ? `at ${commit.slice(0, 7)}` : 'before its first commit')
 
 // What git says now against what the entry recorded
@@ -78,8 +82,30 @@ function gitLine(e, git) {
   return `Git now: ${nameOf(git.branch)} is ${at(git.commit)}, no longer ${at(e.commit)}. The state may be out of date.`
 }
 
+// A sentence's end: not the point of "1.", of "e.g." or inside a name
+const SENTENCE_END = /(?<!\b(?:\d+|[A-Za-z]|vs|cf))[.!?]+["'”’)`\]]*(?=\s)/g
+
+// A text's whole sentences within max characters; of a longer first one its whole words
+function shorten(text, max) {
+  const ends = [...text.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length).filter((end) => end <= max)
+  if (ends.length) return text.slice(0, ends.pop())
+  const space = text.lastIndexOf(' ', max)
+  // One endless word: cut anywhere but inside a character
+  return space > 0 ? text.slice(0, space) : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+}
+
+// The line of "Pick up here" within max characters, a shortened one marked
+function pickUpLine(pickUp, max) {
+  const lead = 'Where that chat stopped, in its words'
+  const whole = `${lead}: "${pickUp}"`
+  if (pickUp.length <= PICKUP_MAX && whole.length <= max) return whole
+  const cut = (text) => `${lead} (shortened, the whole text is in the full handoff): "${text} …"`
+  return cut(shorten(pickUp, Math.min(PICKUP_MAX, max - cut('').length)))
+}
+
 // What a new chat reads, '' with no entry: this branch's state, else the newest. Facts, no
-// orders. Never longer than STATE_CHARS: an item that does not fit is left out whole.
+// orders. Never longer than STATE_CHARS: an item that does not fit is left
+// out whole, "Pick up here" is shortened instead.
 export function stateText(entries, git, now) {
   const e = entries.find((x) => x.branch === git.branch) || entries[0]
   if (!e) return ''
@@ -105,9 +131,10 @@ export function stateText(entries, git, now) {
     for (const t of items) if (!add('- ' + t, MORE)) missing++
     if (missing) add(`- (${missing} more)`)
   }
-  if (e.handoff) add(`Full handoff: ${e.handoff}`)
-  if (e.plan) add(`Plan file: ${e.plan}`)
-  if (e.pickUp) add(`Where that chat stopped, in its words: "${e.pickUp}"`)
+  const spare = e.pickUp ? PICKUP_MIN : 0
+  if (e.handoff) add(`Full handoff: ${e.handoff}`, spare)
+  if (e.plan) add(`Plan file: ${e.plan}`, spare)
+  if (e.pickUp) add(pickUpLine(e.pickUp, left - 1))
   addList('Steps not done then:', e.next, e.total.next)
   addList('Open items then:', e.open, e.total.open)
   addList('Steps done then, the last ones:', e.done, e.total.done)
