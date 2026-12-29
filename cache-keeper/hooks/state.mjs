@@ -11,9 +11,12 @@ export const STATE_CHARS = 2000 // the text's limit
 const BRANCHES_MAX = 10
 const ITEMS_MAX = 10 // of each list in the file
 
-// A path's hash, the same for either slash and any case
+// A path, the same for either slash and any case: Windows gives one folder in several spellings
+const pathOf = (path) => String(path || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
+
+// Its hash
 export function pathKey(path) {
-  const p = String(path || '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
+  const p = pathOf(path)
   if (!p) return ''
   let h = 5381
   for (const ch of p) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0
@@ -51,7 +54,7 @@ export function readState(json, repo, now) {
   } catch {
     return []
   }
-  if (!saved || saved.repo !== repo || !Array.isArray(saved.branches)) return []
+  if (!saved || pathOf(saved.repo) !== pathOf(repo) || !Array.isArray(saved.branches)) return []
   return saved.branches.filter((e) => isEntry(e) && now - e.at <= STATE_MAX_AGE).sort((a, b) => b.at - a.at)
 }
 
@@ -64,13 +67,13 @@ export function writeState(entries, entry, repo) {
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
 const nameOf = (branch) => (branch ? `branch ${branch}` : 'a detached HEAD')
-const short = (commit) => commit.slice(0, 7) || 'an unknown commit'
+const at = (commit) => (commit ? `at ${commit.slice(0, 7)}` : 'before its first commit')
 
 // What git says now against what the entry recorded
 function gitLine(e, git) {
-  if (e.branch !== git.branch) return `Git now: this chat is on ${nameOf(git.branch)} at ${short(git.commit)}, for which no state is saved. This is the newest one of the repository, of ${nameOf(e.branch)}.`
-  if (e.commit && e.commit === git.commit) return `Git now: ${nameOf(git.branch)} is still at ${short(git.commit)}.`
-  return `Git now: ${nameOf(git.branch)} is at ${short(git.commit)}, no longer at ${short(e.commit)}. The state may be out of date.`
+  if (e.branch !== git.branch) return `Git now: this chat is on ${nameOf(git.branch)} ${at(git.commit)}, for which no state is saved. This is the newest one of the repository, of ${nameOf(e.branch)}.`
+  if (e.commit === git.commit) return `Git now: ${nameOf(git.branch)} is still ${at(git.commit)}.`
+  return `Git now: ${nameOf(git.branch)} is ${at(git.commit)}, no longer ${at(e.commit)}. The state may be out of date.`
 }
 
 // What a new chat reads, '' with no entry: this branch's state, else the newest. Facts, no
@@ -80,7 +83,7 @@ export function stateText(entries, git, now) {
   if (!e) return ''
   const out = [
     'State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.',
-    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} at ${short(e.commit)}.`,
+    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`,
     gitLine(e, git),
   ]
   let left = STATE_CHARS - out.join('\n').length

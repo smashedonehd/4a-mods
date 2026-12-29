@@ -1792,9 +1792,18 @@ let stateOn = true
 // Where a folder's repository stands: { repo, branch, commit }, branch '' when detached and
 // commit '' before the first one; null outside a repository. All worktrees share one repo.
 async function gitPlace($, cwd) {
-  const [dir, branch, commit] = await Promise.all([['rev-parse', '--path-format=absolute', '--git-common-dir'], ['branch', '--show-current'], ['rev-parse', 'HEAD']].map((argv) => gitLines($, argv, cwd)))
-  if (dir.fail || !dir.lines.length || branch.fail) return null
-  return { repo: dir.lines[0].replace(/\\/g, '/'), branch: branch.lines[0] || '', commit: commit.fail ? '' : commit.lines[0] || '' }
+  const folder = ['rev-parse', '--path-format=absolute', '--git-common-dir']
+  const all = await gitLines($, [...folder, 'HEAD', '--symbolic-full-name', 'HEAD'], cwd)
+  let [dir, commit, ref] = all.lines || []
+  if (all.fail) {
+    // Before the first commit git knows no HEAD, its message in any language names it
+    if (!/HEAD/.test(all.fail)) return null
+    const [place, branch] = await Promise.all([folder, ['branch', '--show-current']].map((argv) => gitLines($, argv, cwd)))
+    if (place.fail || branch.fail) return null
+    ;[dir, commit, ref] = [place.lines[0], '', branch.lines[0]]
+  }
+  if (!dir || !ref) return null
+  return { repo: dir.replace(/\\/g, '/'), branch: ref === 'HEAD' ? '' : ref.replace(/^refs\/heads\//, ''), commit }
 }
 
 const stateFile = (repo) => `${home || '.'}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')

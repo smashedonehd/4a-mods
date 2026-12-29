@@ -765,7 +765,7 @@ test("a press written by another mod is taken in the engine's own state, and the
 
 // The event as Claude Code raised it for a brand-new chat (its id and paths are the test session's)
 test('a brand-new chat gets the state of the repository as context, a cleared one does not', async ($: Engine, on: On) => {
-  const git: Record<string, string> = { 'rev-parse --path-format=absolute --git-common-dir': '/repo/.git', 'branch --show-current': 'main', 'rev-parse HEAD': 'a1b2c3d' }
+  const git: Record<string, string> = { 'rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD': '/repo/.git\na1b2c3d\nrefs/heads/main' }
   on('process.run', (_$, e: never) => ({ value: { exitCode: 0, stdout: (git[(e as { argv: string[] }).argv.slice(2).join(' ')] ?? '') + '\n', stderr: '' } }) as never)
   const entry = { at: Date.parse('2026-11-10T09:00:00Z'), branch: 'main', commit: 'a1b2c3d', plan: '', done: [], next: [], open: [], pickUp: 'The tests are next.', handoff: '/h/a.md' }
   await session($, on, 320000, '', JSON.stringify({ repo: '/repo/.git', branches: [entry] }))

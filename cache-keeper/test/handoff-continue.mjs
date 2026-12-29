@@ -7274,16 +7274,20 @@ const SHA = { a: 'a1b2c3d'.padEnd(40, '0'), b: 'b2c3d4e'.padEnd(40, '0') }
 // git and mv of a repository; its worktrees share repo. at.branch and at.commit: what git says now
 const gitHost = (repo, at) => (argv) => {
   const ok = (stdout) => ({ exitCode: 0, stdout, stderr: '' })
-  if (argv[0] === 'mv') {
-    const [from, to] = argv.slice(-2)
+  if (argv[0] === 'mv' || argv[3] === 'move') {
+    const [from, to] = argv.slice(-2).map((p) => p.replace(/\\/g, '/'))
     files.set(to, files.get(from))
     files.delete(from)
     return ok('')
   }
   const c = argv.slice(2).join(' ')
+  if (c === 'rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD') {
+    // Before the first commit git names the folder, then fails (seen live)
+    if (!at.commit) return { exitCode: 128, stdout: `${repo}\nHEAD\n`, stderr: "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\n" }
+    return ok(`${repo}\n${at.commit}\n${at.branch ? 'refs/heads/' + at.branch : 'HEAD'}\n`)
+  }
   if (c === 'rev-parse --path-format=absolute --git-common-dir') return ok(repo + '\n')
   if (c === 'branch --show-current') return ok(at.branch + '\n')
-  if (c === 'rev-parse HEAD') return ok(at.commit + '\n')
   return ok('')
 }
 const stateAt = (repo) => `/home/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`
@@ -7396,6 +7400,26 @@ await check('Windows: the file is moved with cmd, its path in backslashes', asyn
   const move = s.ran.find((a) => a[0] === 'cmd' && a[3] === 'move')
   assert.deepEqual(move.slice(0, 5), ['cmd', '/d', '/c', 'move', '/y'])
   assert.equal(move[6], `C:\\Users\\p\\.claude\\mods-data\\cache-keeper\\state\\${pathKey('C:/w/st7/.git')}.json`)
+})
+
+await check('one repository in two spellings of its path: each chat reads the state, and a save keeps the other branches', async () => {
+  const [upper, lower] = ['D:/Work/St8/.git', 'd:/work/st8/.git']
+  await saveIn('D:\\Work\\St8', 'st800001-0', upper, { branch: 'one', commit: SHA.a }, { home: '/home' })
+  assert.match(contextOf(await startIn('d:\\work\\st8b', 'st800002-0', lower, { branch: 'one', commit: SHA.a })), /on branch one at a1b2c3d/)
+  await saveIn('d:\\work\\st8b', 'st800003-0', lower, { branch: 'two', commit: SHA.b })
+  assert.deepEqual(JSON.parse(files.get(stateAt(upper))).branches.map((b) => b.branch).sort(), ['one', 'two'])
+})
+
+await check('a start asks git once; a repository before its first commit and a detached HEAD have their state too', async () => {
+  const repo = '/w/st9/.git'
+  for (const [at, says] of [[{ branch: 'main', commit: SHA.a }, 'on branch main at a1b2c3d'], [{ branch: '', commit: SHA.a }, 'on a detached HEAD at a1b2c3d'], [{ branch: 'neu', commit: '' }, 'on branch neu before its first commit']]) {
+    await saveIn('/w/st9', 'st900001-0', repo, at)
+    const s = await boot('/w/st9', 'st900002-0', { proc: gitHost(repo, at) })
+    const before = s.ran.length
+    const text = contextOf(await s.fire('classic.SessionStart', { ...STARTUP, cwd: '/w/st9' }))
+    assert.ok(text.includes(`Recorded 0m ago ${says}.`) && !text.includes('out of date'), text)
+    if (at.commit) assert.equal(s.ran.length - before, 1)
+  }
 })
 
 await check('the text of the state stays within 2,000 characters and leaves out whole items only', () => {
