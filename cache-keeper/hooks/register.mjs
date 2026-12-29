@@ -13,7 +13,7 @@ import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './p
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
 import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
-import { pathKey, isThin, stateEntry, readState, writeState, stateText } from './state.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -554,6 +554,7 @@ async function dropLatestHandoff($, fid, file, isStale = false) {
     }
     if (current && current.fid !== fid) return
     await $.fs.write(file, JSON.stringify(isStale ? { ...current, isStale } : { at: 0 }))
+    if (stateOn && current && current.path) void stateWentOn($, current.path)
   } catch {
     $.ui.toast(`Could not mark the latest handoff as ${isStale ? 'out of date' : 'used'}: it may be offered again for up to ${LATEST_HOURS} hours.`, { timeoutMs: 8000 })
   }
@@ -991,7 +992,8 @@ async function runPipeline($, after = 'ask') {
     const prs = [...found.prs]
     const prsP = Promise.all(prs.map(async (ref, i) => void (prs[i] = await prWithState($, ref))))
     // Still at work, their reports arrive in the fresh chat: the handoff names them
-    const agents = await runStep($, p, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
+    let listed
+    const agents = await runStep($, p, 3, async () => runningAgents((listed = await listAgentsSoon($)), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
     const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: ownWords(rows), openItems: openItems(rows), files, facts }
@@ -1026,10 +1028,11 @@ async function runPipeline($, after = 'ask') {
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       // Alongside: a slow git holds up neither the handoff nor the clear
-      // Secrets go before a task is cut: half of one would no longer be known for one
+      // Secrets go before a text is cut: half of one would no longer be known for one
       if (stateOn) {
-        const running = [...agents.map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...facts.shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
-        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages, (t) => redact(t).text), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
+        const clean = (t) => redact(t).text
+        const running = [...runningAgents(listed, found.spawned, clean).map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...gatherFacts(messages, clean).shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
+        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages, clean), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
       }
       return { ...out, text, secrets: red.count }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
@@ -1831,22 +1834,40 @@ async function stateEntries($, repo) {
   return (await $.fs.exists(file)) ? readState(await $.fs.read(file), repo, await $.clock.now()) : []
 }
 
-// Puts a saved handoff in short beside the others of its branch. The file is written beside and moved
-// over, so no chat reads half of one; when another chat moved its own over this entry
-// meanwhile, once more with that one's. of: stateEntry()'s but for at, git and reports. from: see
-// writeState. Never throws: the handoff itself is saved.
-async function saveState($, of, from) {
+// One write of this chat after another: a mark waits for the entry it is for
+let stateWork = Promise.resolve()
+
+// Puts a saved handoff in short beside the others of its branch. of: stateEntry()'s but for at,
+// git and reports. from: see writeState. Never throws: the handoff itself is saved
+const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
+  const folder = transcriptPath(home, S.cwd, of.chat).replace(/\.jsonl$/, '/subagents')
+  const reports = of.running.length && (await $.fs.exists(folder).catch(() => false)) ? folder : ''
+  const entry = stateEntry({ ...of, at, git, reports })
+  return {
+    write: (entries) => writeState(entries, entry, git.repo, from),
+    isIn: (entries) => entries.some((e) => e.branch === entry.branch && e.handoff === entry.handoff), // each has a file of its own
+  }
+})
+
+// Something ran after this handoff was made, or a chat went on with it: its entry says so. Never throws
+const stateWentOn = ($, handoff) => putState($, S.id, (git) => ({
+  write: (entries) => markWentOn(entries, handoff, git.repo),
+  isIn: (entries) => !entries.some((e) => e.handoff === handoff && !e.wentOn),
+}))
+
+// Changes the state's file: change(git, at) gives write, the new file of its entries, and isIn,
+// whether they hold the change already. The file is written beside and moved
+// over, so no chat reads half of one; when another chat moved its own over this change
+// meanwhile, once more with that one's
+const putState = ($, id, change) => (stateWork = stateWork.then(async () => {
   if (!home) return
-  const by = S.id.slice(0, 8)
   try {
     const git = await gitPlace($, S.cwd)
     if (!git) return
     const at = await $.clock.now()
-    const folder = transcriptPath(home, S.cwd, of.chat).replace(/\.jsonl$/, '/subagents')
-    const reports = of.running.length && (await $.fs.exists(folder).catch(() => false)) ? folder : ''
-    const entry = stateEntry({ ...of, at, git, reports })
+    const { write, isIn } = await change(git, at)
     const file = stateFile(git.repo)
-    const temp = `${file}.${by}-${at}.tmp`
+    const temp = `${file}.${id.slice(0, 8)}-${at}.tmp`
     // By their names from their folder: cmd takes an & in a path without a space for the end of
     // its command. It cannot work in a network folder
     const cwd = file.startsWith('//') ? undefined : file.slice(0, file.lastIndexOf('/'))
@@ -1855,16 +1876,16 @@ async function saveState($, of, from) {
       if (tries) await new Promise((r) => $.clock.after(200, r))
       const entries = await stateEntries($, git.repo).catch(() => null)
       if (!entries) continue
-      await $.fs.write(temp, writeState(entries, entry, git.repo, from))
+      if (isIn(entries)) return
+      await $.fs.write(temp, write(entries))
       await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', backslashed(source), backslashed(target)] : ['mv', '-f', '--', source, target], { timeoutMs: LIVE_TIMEOUT, ...(cwd && { cwd }) })
-      if ((await stateEntries($, git.repo).catch(() => [])).some((e) => e.branch === entry.branch && e.chat === entry.chat && e.at >= at)) return
     }
-    // It failed each time, as with a file held open: the old state stays
+    // Only a failed move leaves it, as with a file held open: the old state stays
     if (await fileExists($, temp)) await deleteFiles($, [source], LIVE_TIMEOUT, cwd)
   } catch {
     // no state for the next chat
   }
-}
+}))
 
 // What a new chat in this folder reads of the repository's state, '' for nothing
 async function newChatState($, cwd) {

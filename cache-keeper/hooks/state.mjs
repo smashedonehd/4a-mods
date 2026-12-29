@@ -36,7 +36,9 @@ const line = (text) => String(text || '').replace(LONE_SURROGATE, '').replace(/\
 const cut = (text, max) => line(clip(text, max)) // no half of a character at its end
 const lines = (items) => (items || []).map((t) => line(redact(t).text)).filter(Boolean)
 
-// Tools that only look: a chat with no other and a word or two of the user's did no work of its own
+// Tools that only look: a chat with no other and a word or two of the user's did no work of its
+// own. A short review that only read counts as one too: it stays named beside the work, while a
+// question whose answer took a look at a file must not take the place of the work
 const LOOKS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'WebSearch', 'WebFetch']
 export const isThin = ({ messages, words, from }) => !from.length && words.length <= 2 && messages.every((m) => ((m && m.toolUses) || []).every((u) => u && LOOKS.includes(u.tool)))
 
@@ -65,6 +67,7 @@ export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin =
     handoff: path,
     running: lines(running),
     reports,
+    wentOn: false,
     ran: line([ran.model, ran.effort && `effort ${ran.effort}`, ran.mode && `permission mode ${ran.mode}`].filter(Boolean).join(', ')),
   }
 }
@@ -94,14 +97,18 @@ function byBranch(entries) {
   })
 }
 
+const fileOf = (entries, repo) => JSON.stringify({ repo, branches: byBranch(entries).slice(0, BRANCHES_MAX).flatMap((chats) => chats.slice(0, CHATS_MAX)) }, null, 1) + '\n'
+
 // The file with this entry in it. It takes the place of its chat's older one on the branch and
 // of the one whose handoff the chat went on from; other chats' stay. from: the first lines of
 // the handoffs sent to the chat, which name their files
 export function writeState(entries, entry, repo, from = []) {
   const isOver = (e) => e.branch === entry.branch && (e.chat === entry.chat || from.some((l) => l.includes(e.handoff)))
-  const branches = byBranch([entry, ...entries.filter((e) => !isOver(e))]).slice(0, BRANCHES_MAX).flatMap((chats) => chats.slice(0, CHATS_MAX))
-  return JSON.stringify({ repo, branches }, null, 1) + '\n'
+  return fileOf([entry, ...entries.filter((e) => !isOver(e))], repo)
 }
+
+// The file with the entry of this handoff marked: work went on after it
+export const markWentOn = (entries, handoff, repo) => fileOf(entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true } : e)), repo)
 
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
@@ -149,7 +156,7 @@ export function stateText(entries, git, now, file = '') {
   const isHere = e.branch === git.branch
   const out = [
     'State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.',
-    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`,
+    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.${e.wentOn ? ' Work went on after that, in that chat or in one that took over its handoff: what came of it since is not in here.' : ''}`,
     gitLine(e, git),
   ]
   let left = STATE_CHARS - out.join('\n').length

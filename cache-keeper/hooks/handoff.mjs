@@ -160,7 +160,8 @@ function urlOf(raw) {
 
 // Skills (the Skill tool, typed slash commands), MCP servers, links, pull
 // requests and background shells the conversation used. Links and PRs: newest last.
-export function gatherFacts(messages) {
+// clean: as openTasks()'s
+export function gatherFacts(messages, clean = (text) => text) {
   const skills = new Set()
   const servers = new Set()
   const links = new Set()
@@ -196,7 +197,7 @@ export function gatherFacts(messages) {
       if (SHELLS.includes(u.tool) && input.run_in_background) {
         const said = typeof u.text === 'string' ? u.text : typeof u.result === 'string' ? u.result : JSON.stringify(u.result || '')
         const id = (SHELL_ID.exec(said) || [])[1]
-        if (id) shells.set(id, { id, what: clip(String(input.description || input.command || ''), 80), killed: false })
+        if (id) shells.set(id, { id, what: clip(clean(String(input.description || input.command || '')), 80), killed: false })
       }
       if (AGENT_TOOLS.includes(u.tool)) {
         const r = u.result && typeof u.result === 'object' ? u.result : null
@@ -241,11 +242,12 @@ export function prState(stdout) {
 // agent list (AgentInfo rows) minus finished ones, nested ones (they report to
 // their parent agent) and a plugin's (its hook gets the answer), with the
 // model the Agent call asked for when the transcript has it
-export function runningAgents(listed, spawned) {
+// clean: as openTasks()'s
+export function runningAgents(listed, spawned, clean = (text) => text) {
   const asked = new Map(spawned || [])
   return (Array.isArray(listed) ? listed : [])
     .filter((a) => a && a.id && !AGENT_DONE.includes(a.status) && !a.parentId && !a.spawnedBy)
-    .map((a) => ({ id: a.id, description: clip(String(a.description || ''), 80), type: a.type || '', status: a.status || '', name: a.name || '', ...(asked.get(a.id) || {}) }))
+    .map((a) => ({ id: a.id, description: clip(clean(String(a.description || '')), 80), type: a.type || '', status: a.status || '', name: a.name || '', ...(asked.get(a.id) || {}) }))
 }
 
 // ---- redaction ------------------------------------------------------------

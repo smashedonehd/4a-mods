@@ -7657,4 +7657,94 @@ await check('Windows: a home in a network folder, which cmd cannot work in, keep
   assert.ok(s.ran.find((a) => a[3] === 'move')[6].startsWith('\\\\server\\home\\p\\'))
 })
 
+await check('a secret across the place where a background command or an agent\'s task is cut leaves no part of it', async () => {
+  const repo = '/w/st18/.git'
+  const at = (n) => 'curl -s '.padEnd(n, 'x') + ` ${FAKE.gh} and on`
+  for (const lead of [45, 60, 75]) {
+    const messages = [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'Bash', input: { command: at(lead), run_in_background: true }, text: 'Command running in background with ID: b77' }] }]
+    await saveIn('/w/st18', 'st180001-0', repo, MAIN, { messages, agents: [{ id: 'a1cd91a274738ee47', description: at(lead), type: 'Explore', status: 'running' }] })
+    const saved = files.get(stateAt(repo))
+    assert.ok(saved.includes('background command b77: curl') && saved.includes('subagent a1cd91a274738ee47: curl'), saved)
+    assert.ok(!saved.includes(FAKE.gh.slice(0, 8)), `${lead}: ${saved}`)
+  }
+})
+
+await check('a compacted chat whose messages from before cannot be found does not count as one without work', async () => {
+  const repo = '/w/st19/.git'
+  const time = { isSidechain: false, timestamp: '2026-11-10T08:00:00.000Z' }
+  const boundary = { ...time, parentUuid: null, logicalParentUuid: 'c1-parent', type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', level: 'info', compactMetadata: { trigger: 'auto', preTokens: 218533 }, uuid: 'c1' }
+  const typedRow = { ...time, type: 'user', message: { role: 'user', content: 'And now?' }, origin: { kind: 'human' } }
+  for (const [id, rows, thin] of [['st190001-0', [typedRow], true], ['st190002-0', [boundary, typedRow], false]]) {
+    files.set(`/t/${id}.jsonl`, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+    await saveIn('/w/st19', id, repo, MAIN, { transcript: `/t/${id}.jsonl`, messages: [{ role: 'user', text: 'And now?', toolUses: [] }] })
+    assert.equal(JSON.parse(files.get(stateAt(repo))).branches.find((e) => e.chat === id).thin, thin, id)
+  }
+})
+
+await check('two chats of one branch that save at once both stay in the file', async () => {
+  const repo = '/w/st20/.git'
+  const host = gitHost(repo, MAIN)
+  let isOver = false
+  const proc = (argv, init) => {
+    const r = host(argv, init)
+    if (argv[0] === 'mv' && !isOver) {
+      isOver = true
+      // The other one's file, read before this one's was there
+      files.set(stateAt(repo), JSON.stringify({ repo, branches: [pickEntry('Other.', { chat: 'other', at: T + 5 })] }))
+    }
+    return r
+  }
+  await saveIn('/w/st20', 'st200101-0', repo, {}, { proc })
+  await settle()
+  assert.deepEqual(JSON.parse(files.get(stateAt(repo))).branches.map((e) => e.chat).sort(), ['other', 'st200101-0'])
+})
+
+await check('the mode a subagent runs in is not taken for the chat\'s', async () => {
+  const repo = '/w/st21/.git'
+  const s = await boot('/w/st21', 'st210001-0', { proc: gitHost(repo, MAIN) })
+  // The event of the check above; the agent's fields as the host's types give them
+  const event = { session_id: 'st210001-0', transcript_path: '/home/u/.claude/projects/-w-st21/st210001-0.jsonl', cwd: '/w/st21', prompt_id: '00000000-0000-4000-8000-000000000002', permission_mode: 'plan', hook_event_name: 'UserPromptSubmit', prompt: 'hi' }
+  await s.fire('classic.UserPromptSubmit', event)
+  await s.fire('classic.UserPromptSubmit', { ...event, permission_mode: 'bypassPermissions', agent_id: 'a1cd91a274738ee47', agent_type: 'Explore' })
+  await s.run('handoff', 'keep')
+  assert.match(JSON.parse(files.get(stateAt(repo))).branches[0].ran, /permission mode plan$/)
+})
+
+await check('a list never points to a file whose line was left out for its length', () => {
+  const long = (n) => '/' + 'l'.repeat(n)
+  const lists = { next: ['a'], open: ['b'], total: { next: 30, open: 30, done: 1 } }
+  const text = (more) => stateText([pickEntry('Go on.', { ...lists, ...more })], MAIN, T, '/s.json')
+  const both = text({})
+  assert.ok(both.includes('all in the plan file') && both.includes('all in the full handoff'), both)
+  const noHandoff = text({ handoff: long(1900) })
+  assert.ok(!noHandoff.includes('the full handoff)') && noHandoff.includes('all in the plan file') && noHandoff.includes('- (29 more)'), noHandoff)
+  const noPlan = text({ plan: long(1900) })
+  assert.ok(!noPlan.includes('all in the plan file') && noPlan.includes('all in the full handoff') && noPlan.includes('- (29 more)'), noPlan)
+})
+
+await check('something that runs in the chat after its handoff marks the entry, once and no other', async () => {
+  const repo = '/w/st22/.git'
+  const entries = () => JSON.parse(files.get(stateAt(repo))).branches.map((e) => [e.chat, e.wentOn])
+  await saveIn('/w/st22', 'st220001-0', repo, MAIN)
+  const s = await saveIn('/w/st22', 'st220002-0', repo, MAIN)
+  assert.deepEqual(entries().sort(), [['st220001-0', false], ['st220002-0', false]])
+  const moves = () => s.ran.filter((a) => a[0] === 'mv').length
+  const before = moves()
+  for (const turnId of ['t1', 't2']) {
+    await s.fire('turn.start', { turnId })
+    await s.fire('turn.complete', { turnId })
+    await settle()
+  }
+  assert.deepEqual(entries().sort(), [['st220001-0', false], ['st220002-0', true]])
+  assert.equal(moves() - before, 1)
+  // A handoff made after that is up to date again
+  await s.run('handoff', 'keep')
+  await settle()
+  assert.deepEqual(entries().sort(), [['st220001-0', false], ['st220002-0', false]])
+  const off = await saveIn('/w/st22', 'st220003-0', repo, MAIN, { options: { repoState: 'off' } })
+  await off.fire('turn.start', { turnId: 't3' })
+  await settle()
+  assert.ok(!off.ran.some((a) => a[0] === 'mv'))
+})
+
 console.log(`cache-keeper handoff: ${passed} checks passed`)

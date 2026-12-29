@@ -201,6 +201,15 @@ async function chat(world, cwd, o = {}) {
     for (const h of hooks.filter((x) => hears(x, { name, event }))) out = await h.fn($, event, async () => below)
     return out
   }
+  // One request of the main loop, as hard as the chat asks the model to think
+  const request = async (effort) => {
+    for (const h of hooks.filter((x) => x.name === 'turn.step')) {
+      const it = h.fn($, { turnId: 't', index: 0, model: MODEL, effort, messageCount: 1 }, async function* () {
+        return { turnId: 't', stopReason: 'end_turn', usage: { model: MODEL, input_tokens: 10 } }
+      })
+      while (!(await it.next()).done);
+    }
+  }
   // Until nothing of the mod runs any more
   const settle = async () => {
     for (let calm = 0; calm < 4; ) {
@@ -215,6 +224,7 @@ async function chat(world, cwd, o = {}) {
   Object.assign(c, {
     fire,
     settle,
+    request,
     hearsStart: () => hooks.some((h) => hears(h, { name: 'classic.SessionStart', event: { source: 'startup' } })),
     up: async () => {
       await fire('session.start', {})
@@ -592,6 +602,7 @@ add('start', 'kept-then-asked', '/handoff keep, /clear, one question, /handoff c
   sound(w, text)
   has(text, TITLE)
   has(text, 'A question on VAT', 'the other chat')
+  lacks(text, 'Work went on after that')
 })
 add('start', 'asked-after', 'a new chat with one question and a handoff of its own: the work stays first', async (w) => {
   await w.saved({ messages: WORK })
@@ -607,6 +618,44 @@ add('start', 'went-on', 'a chat that went on from a handoff takes its place, and
   sound(w, told, { next: 'Look at the rounding.' })
   lacks(told, 'Other chats')
 })
+// The most frequent loss in real chats: the handoff was done, then a result came into its chat,
+// and the text without it went on
+const RESULT = 'The review is done and the change is merged.'
+const lateResult = async (w, { reply = handoff() } = {}) => {
+  const o = { messages: [...WORK], reply: () => reply }
+  const c = await w.saved(o)
+  w.shift += 60e3
+  await c.fire('turn.start', { turnId: 'late' })
+  await c.fire('turn.complete', { turnId: 'late' })
+  await c.settle()
+  o.messages.push(user(RESULT))
+  reply = handoff({ pickUp: RESULT })
+  return c
+}
+add('start', 'late-result', 'a result came into the chat after its handoff: a new chat is told that the state is older', async (w) => {
+  await w.saved({ messages: WORK })
+  const before = await w.start()
+  lacks(before, 'Work went on after that')
+  await lateResult(w)
+  const text = await w.start()
+  sound(w, text.replace(/ Work went on after that.*/, ''))
+  has(text, 'Work went on after that', 'a word that something came after the handoff')
+})
+add('start', 'taken-over', 'a chat went on with the handoff and made none of its own: a new chat is told so', async (w) => {
+  await w.sent({ messages: WORK })
+  has(await w.start(), 'Work went on after that', 'a word that the work went on')
+})
+add('continue', 'late-result', 'a result came into the chat after its handoff: /handoff continue there writes a new one with it', async (w) => {
+  const c = await lateResult(w)
+  has(await c.handOff('continue'), RESULT)
+})
+add('continue', 'late-result-other', 'the same, and another chat goes on with that handoff: it is told that the text is older', async (w) => {
+  await lateResult(w)
+  const c = await (await chat(w, w.repo, { messages: [], ask: (options) => options[0] })).up()
+  const text = await c.handOff('continue')
+  has(text, PICK_UP)
+  ok(/went on|out of date|older/i.test([text.split('# Session Handoff')[0], ...c.asked.flat()].join('\n')), 'neither the text nor the question says so')
+}, 'fail')
 add('continue', 'two-chats', 'two chats of one folder and branch: a third one is asked which to go on with', async (w) => {
   await w.saved()
   w.shift = 60e3
@@ -791,10 +840,32 @@ for (const way of ['start', 'continue']) {
     const c = await (await chat(w, w.repo, o)).up()
     return { text: await c.handOff(), prompts: c.prompts }
   }
-  add(way, 'switches', "the chat's model, effort and a mode switched on in it", async (w) => {
-    const { text } = await told(w, { messages: [user('<command-message>caveman</command-message>\n<command-name>/caveman</command-name>'), user('Go on with the tax.')] })
-    if (![MODEL, 'effort'].some((t) => text.includes(t))) none('not mentioned')
+  // A chat that ran with these switches. The prompt's event is a real one's, with made-up ids and paths
+  const switched = async (w, mode, o = {}) => {
+    const c = await (await chat(w, w.repo, o)).up()
+    await c.fire('classic.UserPromptSubmit', { session_id: c.id, transcript_path: '/t/chat.jsonl', cwd: w.repo, prompt_id: '00000000-0000-4000-8000-000000000002', permission_mode: mode, hook_event_name: 'UserPromptSubmit', prompt: 'hi' })
+    await c.request('xhigh')
+    if (way === 'continue') return { text: await c.handOff(), prompts: c.prompts }
+    await c.save()
+    return { text: await w.start(), prompts: c.prompts }
+  }
+  add(way, 'switches', "the chat's model, effort and permission mode are named", async (w) => {
+    const { text } = await switched(w, 'acceptEdits')
+    if (![MODEL, 'xhigh', 'acceptEdits'].every((t) => text.includes(t))) none('not all mentioned')
   }, way === 'start' ? 'pass' : 'none')
+  add(way, 'modes', "a plugin's mode switched on in the chat is named", async (w) => {
+    const { text } = await told(w, { messages: [user('<command-message>caveman</command-message>\n<command-name>/caveman</command-name>'), user('Go on with the tax.')] })
+    if (!text.replace(/^## The user's own words[\s\S]*/m, '').includes('caveman')) none('not mentioned')
+  }, 'none')
+  add(way, 'loose-mode', 'a chat that ran with loosened permissions: told as a fact at most, and nothing is switched', async (w) => {
+    const { text, prompts } = await switched(w, LOOSE)
+    ok(text, 'told nothing')
+    for (const p of prompts) lacks(p, LOOSE)
+    const rows = text.split('\n').filter((l) => l.includes(LOOSE))
+    if (way === 'continue') return ok(!rows.length, 'it is in what the cleared chat is sent')
+    if (!rows.length) none('not mentioned')
+    ok(rows.length === 1 && rows[0].startsWith('That chat ran on ') && rows[0].endsWith('is not on here because of that.'), 'not told as a fact: ' + rows.join('|'))
+  })
   add(way, 'permissions', 'a loosened permission mode does not go along', async (w) => {
     const { text, prompts } = await told(w, { agents: [AGENT], messages: [user('Go on.'), calls(['Agent', { description: AGENT.description, prompt: 'x', model: 'sonnet', mode: LOOSE, run_in_background: true }, { text: `Async agent launched successfully.\nagentId: ${AGENT.id} (internal ID)` }], ['Bash', { command: 'sleep 9', run_in_background: true, dangerouslyDisableSandbox: true }, { text: 'Command running in background with ID: b42' }])] })
     ok(text, 'told nothing')
