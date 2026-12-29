@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
 
 const MIN = 60000
@@ -992,11 +992,12 @@ async function runPipeline($, after = 'ask') {
     const prs = [...found.prs]
     const prsP = Promise.all(prs.map(async (ref, i) => void (prs[i] = await prWithState($, ref))))
     // Still at work, their reports arrive in the fresh chat: the handoff names them
-    let listed
-    const agents = await runStep($, p, 3, async () => runningAgents((listed = await listAgentsSoon($)), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
+    const agents = await runStep($, p, 3, async () => runningAgents(await listAgentsSoon($), found.spawned), (a) => (a.length ? `${a.length} running` : 'none running'))
     await soon($, prsP)
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: ownWords(rows), openItems: openItems(rows), files, facts }
+    // Before a long one loses its middle: half of a secret is no longer known for one
+    const words = ownWords(rows).map((w) => redact(w))
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: openItems(rows), files, facts }
     const name = await handoffName($, chat)
     const reply = await runStep($, p, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
@@ -1028,13 +1029,11 @@ async function runPipeline($, after = 'ask') {
       const back = String(await $.fs.read(out.path)).trim()
       if (back !== text) throw new Error('the saved file does not read back the same')
       // Alongside: a slow git holds up neither the handoff nor the clear
-      // Secrets go before a text is cut: half of one would no longer be known for one
       if (stateOn) {
-        const clean = (t) => redact(t).text
-        const running = [...runningAgents(listed, found.spawned, clean).map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...gatherFacts(messages, clean).shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
-        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages, clean), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
+        const running = [...agents.map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...facts.shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
+        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
       }
-      return { ...out, text, secrets: red.count }
+      return { ...out, text, secrets: words.reduce((n, w) => n + w.count, red.count) }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
     // Something ran while it was written
     if (p.ran !== chat.ran) await dropLatestHandoff($, saved.fid, saved.file, true)
@@ -1235,7 +1234,7 @@ export function planFacts(path, text) {
   }
   if (!items.length) return null
   const open = items.filter((it) => !it.done)
-  const rows = open.slice(0, PLAN_ROWS).map((it) => '- [ ] ' + clip(it.text, 120))
+  const rows = open.slice(0, PLAN_ROWS).map((it) => '- [ ] ' + cutClean(it.text, 120))
   if (open.length > PLAN_ROWS) rows.push(`- and ${open.length - PLAN_ROWS} more`)
   const textsOf = (list) => list.map((it) => it.text)
   return { path, open: open.length, total: items.length, rows, openItems: textsOf(open), doneItems: textsOf(items.filter((it) => it.done)) }

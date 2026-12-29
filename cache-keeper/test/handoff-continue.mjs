@@ -7558,10 +7558,9 @@ await check('a secret across the place where a long task is cut leaves no part o
   assert.ok(content.indexOf(part) < 292 && content.indexOf(part) + FAKE.gh.length > 300)
   const todos = [{ content, status: 'completed' }, { content: 'b ' + content, status: 'pending' }]
   const messages = [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos } }] }]
-  const clean = (t) => redact(t).text
-  const tasks = openTasks(messages, clean)
+  const tasks = openTasks(messages)
   assert.ok(tasks.open.length === 1 && tasks.done.length === 1 && !JSON.stringify(tasks).includes(part), JSON.stringify(tasks))
-  const alone = openTasks([{ toolUses: [{ tool: 'mcp__ccd_turn__update_plan', input: { items: [{ content, status: 'in_progress' }] } }] }], clean)
+  const alone = openTasks([{ toolUses: [{ tool: 'mcp__ccd_turn__update_plan', input: { items: [{ content, status: 'in_progress' }] } }] }])
   assert.ok(alone.last && !alone.last.includes(part), alone.last)
   await saveIn('/w/st14', 'st140001-0', repo, MAIN, { messages })
   assert.ok(!files.get(stateAt(repo)).includes(part))
@@ -7572,8 +7571,10 @@ await check('a secret across the place where a long task is cut leaves no part o
 await check('the draft knows a task as a step of the plan also when its text reads like a secret', () => {
   const step = 'Fix token: handling in the parser'
   const draft = (status) => draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: step, status }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
-  assert.ok(draft('completed').includes(`\n- [ ] ${step} (done in this chat's task list)\n`), draft('completed'))
+  assert.ok(draft('completed').includes(`\n- [ ] ${redact(step).text} (done in this chat's task list)\n`), draft('completed'))
   assert.ok(!draft('pending').includes("Open in this chat's task list now:"), 'named once, as the plan has it')
+  const other = draftText({ cwd: '/w', words: ['x'], rawMessages: [{ toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: 'Fix token: checking in the parser', status: 'completed' }] } }] }], files: [], facts: { ...gatherFacts([]), plan: planFacts('/p.md', `- [ ] ${step}\n`) } })
+  assert.ok(!other.includes("(done in this chat's task list)"), 'another task whose text only differs there')
 })
 
 await check('whatever the lengths, each list is in the text or counted, with the place of the whole one, and both quotes are there', () => {
@@ -7764,6 +7765,13 @@ await check('something that runs in the chat after its handoff marks the entry, 
   await settle()
   assert.ok(!off.ran.some((a) => a.includes('--git-common-dir')), 'nothing is looked up for it')
   assert.ok(!off.ran.some((a) => a[0] === 'mv'))
+})
+
+await check('a key taken out of a long message before it is cut still counts among the secrets removed', async () => {
+  const s = await saveIn('/w/st24', 'st240001-0', '/w/st24/.git', MAIN, { messages: [...MESSAGES, { role: 'user', text: 'x'.repeat(17490) + ` ${FAKE.gh} ` + 'y'.repeat(30000), toolUses: [] }] })
+  const draft = [...files].filter(([k]) => k.includes('st24') && k.endsWith('.md'))
+  assert.ok(draft.length && draft.every(([, text]) => !text.includes(FAKE.gh.slice(0, 8))))
+  assert.ok(JSON.stringify(await s.render()).includes('1 secret removed'))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)
