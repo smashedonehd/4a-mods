@@ -1,7 +1,7 @@
 {
   "name": "hook-lane",
-  "version": "0.1.0",
-  "description": "Answers context-mode's three tool hooks from one held node process instead of starting three programs for each. Steps aside on a context-mode version it was not tested with",
+  "version": "0.2.0",
+  "description": "Answers context-mode's three tool hooks, and the Python guards of a plugin that asks for it, from one held process each per chat instead of starting three programs for each. Notes every failure of a helper. Steps aside on a context-mode version it was not tested with",
   "author": {
     "name": "4AM"
   },
