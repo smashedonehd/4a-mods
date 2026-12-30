@@ -5,13 +5,61 @@
 import { itemsOf, sectionOf, redact, LONE_SURROGATE, NO_ITEM, OPEN_TITLE } from './handoff.mjs'
 import { clip, fileStamp } from './fmt.mjs'
 
-const OTHERS_MAX = 20 // of other chats' items in the prompt
+const OTHERS_MAX = 100 // of other chats' items in the prompt: more than a new chat's text has room for
+const WHOLE_MAX = 20 // of them given in full, up to
+const TEXT_MAX = 1000 // characters
+const START_MAX = 90 // of an item given only by its first words
 
 const cleaned = (text) => redact(String(text || '').replace(LONE_SURROGATE, '')).text.trim()
 
 // One item: n its number, text, was its earlier wordings, branch where it was begun, chat the last
 // one it was handed to, closed null or { why, at, chat }
-export const isItem = (x) => !!x && Number.isInteger(x.n) && ['text', 'branch', 'chat'].every((k) => typeof x[k] === 'string') && Array.isArray(x.was) && (x.closed === null || (!!x.closed && typeof x.closed.why === 'string'))
+export const isItem = (x) => !!x && Number.isInteger(x.n) && ['text', 'branch', 'chat'].every((k) => typeof x[k] === 'string') && Array.isArray(x.was) && x.was.every((t) => typeof t === 'string') && (x.closed === null || (!!x.closed && typeof x.closed.why === 'string'))
+
+// The items of a file, those damaged mended where they still have a text: { items, isWhole }, not
+// whole when one was mended or could not be. Each has a number of its own
+export function mendItems(rows) {
+  const numbers = new Set()
+  const isGood = rows.map((x) => isItem(x) && !numbers.has(x.n) && !!numbers.add(x.n))
+  let last = Math.max(0, ...numbers)
+  const string = (t) => (typeof t === 'string' ? t : '')
+  const items = rows.flatMap((x, i) => {
+    if (isGood[i]) return [x]
+    if (!x || !string(x.text).trim()) return []
+    const was = Array.isArray(x.was) ? x.was.filter(string) : []
+    return [{ n: ++last, text: x.text, was, branch: string(x.branch), chat: string(x.chat), at: Number.isFinite(x.at) ? x.at : 0, closed: x.closed && typeof x.closed.why === 'string' ? x.closed : null }]
+  })
+  return { items, isWhole: isGood.every(Boolean) }
+}
+
+// Whether an item is a question to the user. Its newest wording that begins with one of the
+// template's kinds tells: an EDIT may have left the kind out
+const KIND = /^\W*(?:(open[\s*]*(?:\(|:|question)|(?:needs?|wait\w*|question)\b[^:]{0,30}\buser\b)|user asked|my own idea|deferred by rule)/i
+export function asksUser(x) {
+  const kind = [x.text, ...[...x.was].reverse()].map((t) => KIND.exec(t)).find(Boolean)
+  return !!kind && !!kind[1]
+}
+
+// The questions first, then what was written or reworded last
+export const inOrder = (items) => [...items].sort((a, b) => asksUser(b) - asksUser(a) || (b.at || 0) - (a.at || 0) || b.n - a.n)
+
+// A long text by its first words, marked
+function cut(text, max) {
+  if (text.length <= max) return text
+  const space = text.lastIndexOf(' ', max)
+  return `${space > max / 2 ? text.slice(0, space) : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')} …`
+}
+
+// An item, or a reason, in one line by its first words, without what the template says of its kind
+export const startOf = (text) => cut(text.replace(/\s+/g, ' ').trim().replace(/^(\W*(?:open|my own idea|deferred by rule)\**) \([^)]*\)/i, '$1'), START_MAX)
+
+// here: hereOf()'s, whose items count as this branch's: { names: a Map of branches, each with what
+// became of it, '' for nothing, chats: those that worked here, whose items may be of another branch }
+export const isHere = (x, here) => here.names.has(x.branch) || here.chats.includes(x.chat)
+
+// What is said of an item of another branch
+const placeOf = (x, here) => `${x.branch ? `branch ${clip(x.branch, 60)}` : 'no branch'}${here.names.get(x.branch) ? `, ${here.names.get(x.branch)}` : ''}`
+export const tagOf = (x, home, here) => (x.branch === home ? '' : ` (${placeOf(x, here)})`)
 
 const isOf = (x, text) => x.text === text || x.was.includes(text)
 // Texts name an item, no numbers: a handoff may come from a list that was lost or is another one.
@@ -53,7 +101,7 @@ export function changeItems(items, { own = [], close = [], edit = [], add = [] }
   for (const { n, text, to } of edit) {
     const x = target(list, { n, text }, who)
     if (!x) take(to, true) // closed by another chat meanwhile, while this one still has it open
-    else if (x.text !== to) Object.assign(x, { chat, text: to, was: [...x.was, x.text] })
+    else if (x.text !== to) Object.assign(x, { chat, at, text: to, was: [...x.was, x.text] })
   }
   for (const { n, text, why } of close) {
     const x = target(list, { n, text }, who)
@@ -63,10 +111,12 @@ export function changeItems(items, { own = [], close = [], edit = [], add = [] }
   return list
 }
 
-// The open items for a chat: its own, and the others of its branch, the newest first
-export function openFor(items, { chat, branch }) {
+// The open items for a chat: its own, the others that count as its branch's (here: hereOf()'s,
+// by default its branch alone), the questions to the user from all other branches, and the rest of those
+export function openFor(items, { chat, branch, here = { names: new Map([[branch, '']]), chats: [] } }) {
   const open = items.filter((x) => !x.closed)
-  return { own: open.filter((x) => x.chat === chat), others: open.filter((x) => x.chat !== chat && x.branch === branch).reverse() }
+  const rest = inOrder(open.filter((x) => x.chat !== chat))
+  return { own: open.filter((x) => x.chat === chat), others: rest.filter((x) => isHere(x, here)), asked: rest.filter((x) => !isHere(x, here) && asksUser(x)), elsewhere: rest.filter((x) => !isHere(x, here) && !asksUser(x)) }
 }
 
 // What the handoff says of items an earlier one brought and the list has closed
@@ -75,11 +125,21 @@ export const closedNotes = (items, own, who) => own.map((o) => ({ ...o, text: cl
   return x ? [`Closed before: "${clip(o.text.replace(/\s+/g, ' '), 100)}" (${x.closed.why})`] : []
 })
 
-// The items the prompt gives by their numbers: a reply can change no other
-export const shownOf = ({ own, others }) => [...own, ...others.slice(0, OTHERS_MAX)]
+// The items the prompt gives by their numbers: a reply can change no other. given: how each stands
+// there, the later ones by their first words
+const givenOf = (items) => items.slice(0, OTHERS_MAX).map((x, i) => ({ ...x, given: i < WHOLE_MAX ? cut(x.text, TEXT_MAX) : startOf(x.text) }))
+const isCut = (x) => !!x.given && x.given.endsWith(' …') && !x.text.endsWith(' …')
+export const shownOf = ({ own, others, asked = [] }) => [...own, ...givenOf(others), ...givenOf(asked)]
 
 // The others as the prompt's facts list them
-export const othersFacts = (others) => (others.length ? [`Open items other chats left on this branch${others.length > OTHERS_MAX ? ` (the newest ${OTHERS_MAX} of ${others.length})` : ''}, not this chat's unless it worked on one:`, ...others.slice(0, OTHERS_MAX).map((x) => `${x.n}. ${x.text}`)] : [])
+export function othersFacts({ others, asked = [] }, { branch, here }, file) {
+  const rows = (items) => givenOf(items).map((x) => `${x.n}. ${x.branch === branch ? '' : `[${placeOf(x, here)}] `}${x.given}`)
+  const first = (items) => (items.length > OTHERS_MAX ? ` (the first ${OTHERS_MAX} of ${items.length})` : '')
+  return [
+    ...(others.length ? [`Open items other chats left on this branch, or on one that is merged into it or deleted${first(others)}, not this chat's unless it worked on one. One that ends in "…" is given only in part, all are whole in ${file}:`, ...rows(others)] : []),
+    ...(asked.length ? [`Questions to the user from other branches${first(asked)}, to CLOSE only when the user answered one here:`, ...rows(asked)] : []),
+  ]
+}
 
 // What a reply's section changes. shown: the items the prompt gave. A row without one of the
 // three words is a new item too, and what is no item goes to notes: nothing the model wrote is lost
@@ -99,24 +159,40 @@ export function changesIn(reply, shown) {
       }
       if (!named.length) out.notes.push(`Not closed, no number given: ${text}`)
     } else if (!text || NO_ITEM.test(text)) continue
-    else if (verb === 'EDIT' && named.length === 1 && numbered(named[0])) out.edit.push({ n: Number(named[0]), text: numbered(named[0]).text, to: text })
-    else out.add.push(text)
+    else if (verb === 'EDIT' && named.length === 1 && numbered(named[0])) {
+      out.edit.push({ n: Number(named[0]), text: numbered(named[0]).text, to: text })
+      if (isCut(numbered(named[0]))) out.notes.push(`Reworded from its first words alone, the whole earlier text is under "was" in the list's file: ${named[0]}.`)
+    }
+    else {
+      out.add.push(text)
+      if (verb === 'EDIT') out.notes.push(`Not reworded but added as a new item, ${!named.length ? 'no number given' : named.length > 1 ? 'more than one number given' : 'no such item'}: ${named.join(', ') || clip(text.replace(/\s+/g, ' '), 60)}.`)
+    }
   }
   return out
 }
 
 // The section's body: the chat's open items whole, what it closed and why, and how many more
-// the branch has. file: where the list is kept, '' for nowhere
-export function openSection({ own, others }, { close = [], notes = [] } = {}, file = '') {
+// there are. file: where the list is kept, '' for nowhere
+export function openSection(open, { close = [], notes = [] } = {}, file = '') {
+  const { own } = open
+  const more = othersLine(open, file)
   return [
     ...notes,
     ...(close.length ? [`Closed in this chat: ${close.map((c) => `"${clip(c.text.replace(/\s+/g, ' '), 100)}" (${c.why})`).join('; ')}`] : []),
-    ...(own.length ? own.map((x) => '- ' + x.text) : notes.length ? [] : ['- none']),
-    othersLine(others, file),
+    ...(own.length ? own.map((x) => '- ' + x.text) : notes.length || more ? [] : ['- none']),
+    more,
   ].filter(Boolean).join('\n')
 }
 
-export const othersLine = (others, file) => (others.length ? `${others.length} more left open on this branch by other chats: under "items" in ${file}` : '')
+// How many items other chats left open, each counted once
+export function othersLine({ others, asked = [], elsewhere = [] }, file) {
+  const parts = [
+    [others, 'on this branch, or on one merged into it or deleted'],
+    [asked, `${asked.length === 1 ? 'question' : 'questions'} to the user from other branches`],
+    [elsewhere, 'on other branches'],
+  ].filter(([items]) => items.length)
+  return parts.length ? `${others.length + asked.length + elsewhere.length} more left open by other chats, under "items" in ${file}: ${parts.map(([items, what]) => `${items.length} ${what}`).join(', ')}` : ''
+}
 
 // A reply with one such section: the first after "Verification", where the template has it. A
 // heading the model quoted elsewhere is set in, so that nobody reads it as the section

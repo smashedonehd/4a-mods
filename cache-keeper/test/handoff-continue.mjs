@@ -5,11 +5,11 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, saidSince, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
-import { changeItems, changesIn, closedNotes, itemsOfEntries, oneSection, openFor, openSection, withSection } from '../hooks/items.mjs'
-import { pathKey, isThin, stateEntry, readState, writeState, stateText as textOf } from '../hooks/state.mjs'
+import { changeItems, changesIn, closedNotes, inOrder, asksUser, shownOf, itemsOfEntries, oneSection, openFor, openSection, withSection } from '../hooks/items.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, entryFor, isSquashed, stateText as textOf } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -7275,13 +7275,13 @@ const stateText = (entries, ...more) => textOf({ entries, items: itemsOfEntries(
 // A SessionStart of a brand-new chat as Claude Code raised it, its id and paths made anonymous
 const STARTUP = { session_id: '00000000-0000-4000-8000-000000000001', transcript_path: '/home/u/.claude/projects/-w-repo/00000000-0000-4000-8000-000000000001.jsonl', cwd: '/w/repo', hook_event_name: 'SessionStart', source: 'startup' }
 const SHA = { a: 'a1b2c3d'.padEnd(40, '0'), b: 'b2c3d4e'.padEnd(40, '0') }
-// git and mv of a repository; its worktrees share repo. at.branch and at.commit: what git says now
+// git, mv and cp of a repository; its worktrees share repo. at.branch and at.commit: what git says now
 const gitHost = (repo, at) => (argv, { cwd = '' } = {}) => {
   const ok = (stdout) => ({ exitCode: 0, stdout, stderr: '' })
-  if (argv[0] === 'mv' || argv[3] === 'move') {
+  if (['mv', 'cp'].includes(argv[0]) || argv[3] === 'move') {
     const [from, to] = argv.slice(-2).map((p) => (cwd && `${cwd}/`) + p.replace(/\\/g, '/'))
     files.set(to, files.get(from))
-    files.delete(from)
+    if (argv[0] !== 'cp') files.delete(from)
     return ok('')
   }
   const c = argv.slice(2).join(' ')
@@ -7315,7 +7315,7 @@ await check('a new chat in another worktree starts with the state of the last ha
   assert.equal(s.prompts.length, 1, 'no model call but the handoff\'s own')
   assert.ok(![...files.keys()].some((k) => k.includes('/state/') && k.endsWith('.tmp')))
   const text = contextOf(await startIn('/w/st1-tree', 'st100002-0', repo, at))
-  for (const part of ['not a request of the user', 'on branch feat/x at a1b2c3d', 'is still at a1b2c3d', 'Full handoff: /home/.claude/mods-data/cache-keeper/handoffs/', 'in its words: "The parser tests are the next thing to run. ', 'Steps not done then:\n- Fix the parser with <secret removed>', 'Steps done then, the last ones:\n- Read the parser', 'Open items then:\n- User asked: ship the parser']) assert.ok(text.includes(part), part + '\n' + text)
+  for (const part of ['not a request of the user', 'on branch feat/x at a1b2c3d', 'is still at a1b2c3d', 'Full handoff: /home/.claude/mods-data/cache-keeper/handoffs/', 'in its words: "The parser tests are the next thing to run. ', 'Steps not done then:\n- Fix the parser with <secret removed>', 'Steps done then, the last ones:\n- Read the parser', 'Open items, the newest first, by their first words:\n- #1 User asked: ship the parser: waits for a review']) assert.ok(text.includes(part), part + '\n' + text)
   assert.match(contextOf(await startIn('/w/st1', 'st100003-0', repo, { ...at, commit: SHA.b })), /is at b2c3d4e, no longer at a1b2c3d\. The state may be out of date\./)
   assert.equal(contextOf(await startIn('/w/other', 'st100004-0', '/w/other/.git', at)), '', 'another repository')
   assert.deepEqual((await startIn('/w/st1', 'st100005-0', repo, at, {}, {}, { additionalContext: ['theirs'] })).additionalContext.length, 2)
@@ -7329,8 +7329,9 @@ await check('the state is for 14 days, and only for a brand-new chat', async () 
   T += 13 * DAY
   assert.match(contextOf(await startIn('/w/st2', 'st200003-0', repo, at)), /Recorded 13 days ago/)
   T += 2 * DAY
-  // Only how many items are open, and where
-  assert.match(contextOf(await startIn('/w/st2', 'st200004-0', repo, at)), /^Cache Keeper: no chat left a state [^\n]* earlier ones left open items \(1, 1 of them on this branch\), under "items" in [^\n]*$/)
+  // Its items stay, what it did does not
+  const late = contextOf(await startIn('/w/st2', 'st200004-0', repo, at))
+  assert.match(late, /\nNo chat left its state in the last 14 days, only what is below\.\nFile of open items, [^\n]*\nOpen items, [^\n]*\n- #1 User asked: ship the parser: waits for a review$/)
 })
 
 await check('each branch keeps its own state: a new chat gets its branch\'s, else the newest', async () => {
@@ -7344,7 +7345,7 @@ await check('each branch keeps its own state: a new chat gets its branch\'s, els
   assert.match(contextOf(await startIn('/w/st3', 'st300004-0', repo, { branch: 'three', commit: SHA.a })), /this chat is on branch three at a1b2c3d, for which no state is saved\. This is the newest one of the repository\.\n[^]*\nThat step and those below are work on branch two, not on this chat's branch: /)
 })
 
-await check('two chats that save at once both stay in the file, a damaged file is passed over', async () => {
+await check('two chats that save at once both stay in the file, a damaged file is told of', async () => {
   const repo = '/w/st4/.git'
   // The other chat's file is moved over the first one's just after its own move
   let isOver = false
@@ -7362,10 +7363,17 @@ await check('two chats that save at once both stay in the file, a damaged file i
   assert.deepEqual(JSON.parse(files.get(stateAt(repo))).branches.map((b) => b.branch).sort(), ['one', 'two'])
   for (const bad of ['', '{"repo":', 'null', JSON.stringify({ repo, branches: [null, { at: T }] })]) {
     files.set(stateAt(repo), bad)
-    assert.equal(contextOf(await startIn('/w/st4', 'st400002-0', repo, { branch: 'one', commit: SHA.a })), '', bad)
+    assert.match(contextOf(await startIn('/w/st4', 'st400002-0', repo, { branch: 'one', commit: SHA.a })), /\nNo chat left [^\n]*\nThe file of this state is damaged, [^\n]*$/, bad)
   }
+  // Without a copy the damaged one stays
+  const bad = files.get(stateAt(repo))
+  const one = gitHost(repo, { branch: 'one', commit: SHA.a })
+  const s = await saveIn('/w/st4', 'st400004-0', repo, {}, { proc: (argv, init) => (argv[0] === 'cp' ? { exitCode: 1, stdout: '', stderr: 'full' } : one(argv, init)) })
+  assert.equal(files.get(stateAt(repo)), bad)
+  assert.ok(s.log.some((l) => l.startsWith('toast:') && l.includes('the state for new chats could not be saved')))
   await saveIn('/w/st4', 'st400003-0', repo, { branch: 'one', commit: SHA.a })
   assert.equal(JSON.parse(files.get(stateAt(repo))).branches.length, 1)
+  assert.equal([...files].filter(([k, v]) => k.startsWith(`${stateAt(repo)}.damaged-`) && v === bad).length, 1)
 })
 
 await check('a failed move leaves the old state and no temporary file; the handoff is saved all the same', async () => {
@@ -7454,7 +7462,7 @@ await check('a list cut to ten in the file still says how many more there were; 
   const plan = planFacts('/p.md', Array.from({ length: 40 }, (_, i) => `- [ ] s${i}`).join('\n'))
   const entry = stateEntry({ at: T, git, text: GOOD, path: '/h/a.md', plan, tasks: null })
   assert.match(stateText([entry], git, T), /\n- s9\n- \(30 more, all in the plan file\)/)
-  const others = Array.from({ length: 9 }, (_, i) => ({ ...entry, branch: 'b' + i, handoff: '/h/' + 'x'.repeat(200) }))
+  const others = Array.from({ length: 9 }, (_, i) => ({ ...entry, branch: 'b' + i, handoff: '/h/' + 'x'.repeat(900) }))
   const text = stateText([entry, ...others], git, T)
   assert.match(text, /Other branches with a saved state:\n(?:- b[^\n]*\n)+- \(\d+ more\)/)
   assert.ok(!/Other branches[^(]*\(\d+ more,/.test(text))
@@ -7472,13 +7480,13 @@ await check('a git that does not know --path-format: no state, not one that all 
   assert.equal(contextOf(await startIn('/w/st11b', 'st110002-0', '', {}, { proc })), '')
 })
 
-await check('the text of the state stays within 2,000 characters and leaves out whole items only', () => {
-  const item = (i) => `item ${i} ${'x'.repeat(150)} end${i}`
-  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/plan.md', pickUp: 'Tests are next.', handoff: '/h/a.md', title: '', goal: '', running: [], reports: '', ran: '', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'], total: { next: 10, open: 10, done: 1 } }
+await check('the text of the state stays within 6,000 characters and leaves out whole steps only', () => {
+  const item = (i) => `item ${i} ${'x'.repeat(280)} end${i}`
+  const entry = { at: T, branch: 'main', commit: SHA.a, plan: '/p/' + 'p'.repeat(1500), pickUp: 'Tests are next.', handoff: '/h/' + 'h'.repeat(1500), title: '', goal: '', running: [], reports: '', ran: '', next: Array.from({ length: 10 }, (_, i) => item(i)), open: Array.from({ length: 10 }, (_, i) => item(i + 10)), done: ['small'], total: { next: 10, open: 10, done: 1 } }
   const text = stateText([entry], { branch: 'main', commit: SHA.a }, T)
-  assert.ok(text.length <= 2000 && text.length > 1500, String(text.length))
-  for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{150} end\1$/)
-  assert.match(text, /\n- \(\d+ more, all in the full handoff\)/)
+  assert.ok(text.length <= 6000 && text.length > 5500, String(text.length))
+  for (const row of text.split('\n').filter((l) => l.startsWith('- item'))) assert.match(row, /^- item (\d+) x{280} end\1$/)
+  assert.match(text, /\n- \(\d+ more, all in the plan file\)/)
 })
 
 // A long "Pick up here": what a new chat reads of it
@@ -7520,7 +7528,7 @@ await check('a recorded "Pick up here" is never missing from the text, whatever 
           const pickUp = 'Run the tests. '.repeat(Math.ceil(size / 15)).slice(0, size).trim()
           const text = stateText([pickEntry(pickUp, { branch, plan: '/p' + 'p'.repeat(path), handoff: '/h' + 'h'.repeat(path) })], git, T)
           const at = [size, path, branch.length, git.branch.length].join()
-          assert.ok(text.length <= 2000, `${at}: ${text.length}`)
+          assert.ok(text.length <= 6000, `${at}: ${text.length}`)
           assert.ok(/\nWhere that chat stopped, in its words[^\n]*: "R/.test(text), at)
         }
 })
@@ -7532,9 +7540,9 @@ await check('a long "Pick up here" stays whole in the file, and the lines keep t
   await saveIn('/w/st12', 'st120001-0', repo, MAIN, { fork: async () => ({ isAnswered: true, text, usage: {} }), messages: [...MESSAGES, { role: 'assistant', text: '', toolUses: [{ tool: 'TodoWrite', input: { todos: [{ content: 'Read the parser', status: 'completed' }, { content: 'Fix the parser', status: 'pending' }] } }] }] })
   assert.equal(JSON.parse(files.get(stateAt(repo))).branches[0].pickUp, long)
   const read = contextOf(await startIn('/w/st12', 'st120002-0', repo, MAIN))
-  const places = ['State of this repository', 'Recorded ', 'Git now: ', 'Full handoff: ', 'Where that chat stopped, in its words (shortened', 'Steps not done then:', 'Open items then:', 'Steps done then, the last ones:'].map((l) => read.indexOf(l))
+  const places = ['State of this repository', 'Recorded ', 'Git now: ', 'Full handoff: ', 'Where that chat stopped, in its words (shortened', 'Open items, the newest first', 'That chat ran on', 'Steps not done then:', 'Steps done then, the last ones:'].map((l) => read.indexOf(l))
   assert.ok(places.every((p, i) => p >= 0 && (!i || p > places[i - 1])), places.join() + '\n' + read)
-  assert.ok(read.length <= 2000)
+  assert.ok(read.length <= 6000)
 })
 
 await check('a "Pick up here" with an endless row of points is read at once', () => {
@@ -7592,12 +7600,12 @@ await check('whatever the lengths, each list is in the text or counted, with the
           const entry = pickEntry('Run the tests. '.repeat(200).slice(0, pickUp).trim(), { title: 'Tax', goal: 'Why it began. '.repeat(300).slice(0, goal).trim(), plan: '', handoff: '/h/' + 'h'.repeat(path), next, open, total: { next: 60, done: 1 }, running: ['subagent a1: Check'], ran: 'some-model, effort high', wentOn: !!since, since })
           const text = stateText([entry, pickEntry('Other.', { chat: 'c2', at: T - 1, title: 'Second' }), pickEntry('Third.', { chat: 'c3', branch: 'two', at: T - 2 })], git, T, '/s/' + 's'.repeat(path) + '.json')
           const at = [size, path, goal, pickUp, since.length].join()
-          assert.ok(text.length <= 2000, `${at}: ${text.length}`)
+          assert.ok(text.length <= 6000, `${at}: ${text.length}`)
           for (const part of [...(path < 100 ? ['\nFull handoff: '] : []), ...(path < 10 ? [since] : []), '\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', `\nOther chats that left a state of ${since ? 'that' : 'this'} branch:\n- `, ...(since ? ['\nThat step and those below may be done already: ', '\nThat step and those below are work on '] : []), '\nAt work in that chat then. ', '\nSteps done then, the last ones:\n- ', '\nThat chat ran on some-model, effort high.', '\nOther branches with a saved state:\n- ']) assert.ok(text.includes(part), `${at}: ${part}\n${text}`)
-          for (const [name, title, total, where] of [['step', `Steps not done then${since && ' (some may be done since)'}:`, 60, ', all under "next" in /s/s'], ['open', `Open items then${since && ' (some may be done since)'}:`, 12, text.includes('\nFull handoff: ') ? ', all (?:in the full handoff|under "items" in /s/s)' : '(?:, all under|\\))']]) {
+          for (const [name, title, total, where] of [['step', `Steps not done then${since && ' (some may be done since)'}:`, 60, ', all under "next" in /s/s'], ['open', `Open items${since && ' (some may be done since)'}, the newest first, by their first words:`, 12, ', all in the file of open items']]) {
             assert.ok(text.includes(`\n${title}\n- `), `${at}: ${title}`)
             const more = new RegExp(`\\n- \\((\\d+) more${where}`).exec(text.split(`\n${title}`)[1])
-            assert.equal(text.split(`\n- ${name} `).length - 1 + Number(more && more[1]), total, `${at}: ${title}\n${text}`)
+            assert.equal(text.split(new RegExp(`\\n- (?:#\\d+ )?${name} `)).length - 1 + Number(more && more[1]), total, `${at}: ${title}\n${text}`)
           }
         }
 })
@@ -7719,14 +7727,14 @@ await check('the mode a subagent runs in is not taken for the chat\'s', async ()
 
 await check('a list never points to a file whose line was left out for its length', () => {
   const long = (n) => '/' + 'l'.repeat(n)
-  const lists = { next: ['a'], open: Array.from({ length: 30 }, (_, i) => `b${i} `.padEnd(200, 'b')), total: { next: 30, done: 1 } }
-  const text = (more) => stateText([pickEntry('Go on.', { ...lists, ...more })], MAIN, T, '/s.json')
+  const lists = { next: ['a'], open: Array.from({ length: 60 }, (_, i) => `b${i} `.padEnd(200, 'b')), total: { next: 30, done: 1 } }
+  const text = (more, file = '/s.json') => stateText([pickEntry('Go on.', { ...lists, ...more })], MAIN, T, file)
   const both = text({})
-  assert.ok(both.includes('all in the plan file') && both.includes('all in the full handoff'), both)
-  const noHandoff = text({ handoff: long(1900) })
-  assert.ok(!noHandoff.includes('the full handoff)') && noHandoff.includes('all in the plan file') && /\n- \(\d+ more\)/.test(noHandoff), noHandoff)
-  const noPlan = text({ plan: long(1900) })
-  assert.ok(!noPlan.includes('all in the plan file') && noPlan.includes('all in the full handoff') && noPlan.includes('- (29 more)'), noPlan)
+  assert.ok(both.includes('all in the plan file') && both.includes('all in the file of open items'), both)
+  const noFile = text({}, long(5900))
+  assert.ok(!noFile.includes('all in the file') && noFile.includes('all in the plan file') && /\n- \(\d+ more\)/.test(noFile), noFile)
+  const noPlan = text({ plan: long(5900) })
+  assert.ok(!noPlan.includes('all in the plan file') && noPlan.includes('all in the file of open items') && noPlan.includes('- (29 more)'), noPlan)
 })
 
 await check('a mark that another chat made meanwhile, after a failed move, leaves no temporary file', async () => {
@@ -7852,15 +7860,16 @@ await check('no secret gets into the list, in a new item, an edit, a reason or a
   assert.ok(!JSON.stringify(items).includes(FAKE.gh.slice(0, 8)), JSON.stringify(items))
 })
 
-await check('the prompt lists the newest twenty items of other chats and says how many there are', async () => {
+await check('the prompt lists the items of other chats, the newest first, the first twenty in full', async () => {
   const repo = '/w/it1/.git'
-  const list = Array.from({ length: 25 }, (_, i) => `User asked: page ${i + 1}`)
+  const list = Array.from({ length: 125 }, (_, i) => `User asked: page ${i + 1} ${'with a map '.repeat(12)}end`)
   await saveIn('/w/it1', 'it100001-0', repo, MAIN, { fork: async () => ({ isAnswered: true, text: GOOD.replace('## Deferred + open questions\n- none', '## Deferred + open questions\n' + list.map((t) => '- NEW: ' + t).join('\n')), usage: {} }) })
   const s = await saveIn('/w/it1', 'it100002-0', repo, MAIN)
-  assert.match(s.prompts[0], /\nOpen items other chats left on this branch \(the newest 20 of 25\)[^\n]*:\n25\. User asked: page 25\n24\. /)
-  assert.ok(s.prompts[0].includes('\n6. User asked: page 6\n') && !s.prompts[0].includes('\n5. User asked: page 5\n'))
+  assert.match(s.prompts[0], /\nOpen items other chats left on this branch[^\n]* \(the first 100 of 125\)[^\n]*:\n125\. User asked: page 125 (?:with a map ){12}end\n124\. /)
+  assert.match(s.prompts[0], /\n106\. [^\n]*end\n105\. User asked: page 105 [^\n]* \u2026\n/)
+  assert.ok(s.prompts[0].includes('\n26. ') && !s.prompts[0].includes('\n25. '))
   const saved = [...files].find(([k]) => k.includes('it100002') && k.endsWith('.md') && !k.endsWith('.draft.md'))[1]
-  assert.ok(saved.includes(`\n25 more left open on this branch by other chats: under "items" in ${stateAt(repo)}\n`), saved)
+  assert.ok(saved.includes(`\n125 more left open by other chats, under "items" in ${stateAt(repo)}: 125 on this branch, or on one merged into it or deleted\n`), saved)
 })
 
 await check('a new item never vanishes in another one: not in a closed one of the same words, nor in one that once had them', () => {
@@ -7883,6 +7892,35 @@ await check('a close or an edit of an item another chat closed meanwhile touches
   items = changeItems(items, { add: ['a menu'] }, { chat: 'c2', branch: 'two', at: 2 })
   items = changeItems(items, { close: [{ n: 1, text: 'a menu', why: 'done' }] }, WHO)
   assert.deepEqual(changeItems(items, { close: [{ n: 1, text: 'a menu', why: 'again' }] }, WHO), items)
+})
+
+await check('a chat that takes an item over does not move it up, one that rewords it does; its kind says whether it asks the user', () => {
+  let items = changeItems([], { add: ['a menu', 'a page'] }, WHO)
+  items = changeItems(items, { own: brought('a menu') }, { ...WHO, chat: 'c2', at: 5 })
+  assert.deepEqual(inOrder(items).map((x) => x.n), [2, 1])
+  items = changeItems(items, { edit: [{ n: 1, text: 'a menu', to: 'a blue menu' }] }, { ...WHO, at: 6 })
+  assert.deepEqual(inOrder(items).map((x) => x.n), [1, 2])
+  const asks = (text, ...was) => asksUser({ text, was })
+  for (const yes of ["Open (needs the user's answer): left or right?", '**Open question**: left?', "**Open** (needs the user's answer): left?", "Needs the user's answer: left?", 'Waiting for the user: left?']) assert.ok(asks(yes), yes)
+  for (const no of ['Open a pull request', 'User asked: open the menu?', 'My own idea (confirm with the user before acting): a page', 'Deferred by rule (the user does this): merge', 'left or right?']) assert.ok(!asks(no), no)
+  assert.ok(asks('left?', 'Open: left or right?') && !asks('User asked: left', 'Open: left or right?'))
+})
+
+await check('an item of which the prompt gave the first words alone can be reworded, and the handoff says where the rest is', () => {
+  const items = Array.from({ length: 21 }, (_, i) => `User asked: page ${i} ${'with a map '.repeat(12)}end`).reduce((all, text) => changeItems(all, { add: [text] }, { ...WHO, chat: 'c2' }), [])
+  const shown = shownOf(openFor(items, WHO))
+  const { edit, add, notes } = changesIn(deferred('- EDIT 1: User asked: page 0', '- EDIT 21: User asked: page 20'), shown)
+  assert.deepEqual([edit.map((x) => x.n), add, notes.length], [[1, 21], [], 1])
+  assert.match(notes[0], /under "was" in the list's file: 1\.$/)
+  assert.ok(changeItems(items, { edit }, WHO)[0].was[0].endsWith('end'))
+})
+
+await check('a squashed branch is known by its files, one of which only a part got here is not', () => {
+  // As `git diff --raw --no-abbrev` and `git log --raw --no-abbrev` print them, shortened
+  const row = (hash, name, how = 'M') => `:100644 100644 ${SHA.a} ${hash.padEnd(40, '0')} ${how}\t${name}`
+  const theirs = [row('b1', 'a.ts'), row('b2', 'my file.ts', 'A')].join('\n')
+  assert.ok(isSquashed(theirs, [row('c9', 'a.ts'), row('b2', 'my file.ts', 'A'), row('b1', 'a.ts')].join('\n')))
+  assert.ok(!isSquashed(theirs, row('b1', 'a.ts')) && !isSquashed(theirs, [row('b2', 'a.ts'), row('b1', 'my file.ts')].join('\n')) && !isSquashed('', theirs))
 })
 
 await check('a close or an edit goes to the item of its number, and to one of another branch only by that number', () => {
@@ -7912,14 +7950,14 @@ await check('a heading of the section that the model quotes elsewhere is not tak
 await check('what other chats left open takes the place of no warning in the text for a new chat', () => {
   const long = (n, size) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(size, 'step '))
   const quotes = 'Look at the rounding of each line. '.repeat(30)
-  for (let path = 5; path <= 260; path += 5)
+  for (const path of [5, 60, 130, 200, 260])
     for (const size of [40, 90, 140]) {
       const p = (name) => `/${name}/`.padEnd(path, name)
       const e = pickEntry(quotes, { goal: quotes, title: 'Tax', plan: p('p'), handoff: p('h'), next: long(10, size), done: long(8, size), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
       const items = [...long(9, size).map((text) => ['c1', 'main', text]), ...long(9, size).map((text) => ['c9', 'main', 'other ' + text]), ['c8', 'gone', 'x']].map(([chat, branch, text], i) => ({ n: i + 1, text, was: [], chat, branch, at: T, closed: null }))
       const text = textOf({ entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items }, { branch: 'feat/another', commit: SHA.b }, T, p('s'))
-      assert.ok(text.length <= 2000)
-      for (const part of ['\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${path}, ${size}: ${part}\n${text}`)
+      assert.ok(text.length <= 6000)
+      for (const part of ['\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items (some may be done since), the newest first', '\nMore open items on other branches: gone 1']) assert.ok(text.includes(part), `${path}, ${size}: ${part}\n${text}`)
     }
 })
 
@@ -7933,9 +7971,121 @@ await check('with no item of its own, a short "Pick up here" and long paths a ch
     const e = pickEntry(quotes.slice(0, size), { goal: quotes, title: 'Tax', plan: p('p', plan), handoff: p('h'), next: long(10), done: long(8), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
     const items = [...long(9).map((text) => ['c9', 'main', 'other ' + text]), ['c8', 'gone', 'x']].map(([chat, branch, text], i) => ({ n: i + 1, text, was: [], chat, branch, at: T, closed: null }))
     const text = textOf({ entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items }, { branch: 'feat/another', commit: SHA.b }, T, p('s'))
-    assert.ok(text.length <= 2000)
-    for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${size}, ${path}: ${part}\n${text}`)
+    assert.ok(text.length <= 6000)
+    for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items (some may be done since), the newest first', '\nMore open items on other branches: gone 1']) assert.ok(text.includes(part), `${size}, ${path}: ${part}\n${text}`)
   }
+})
+
+// Rows as Claude Code 2.1.358 wrote them, shortened
+const typedAt = (at, content, more = {}) => JSON.stringify({ isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content }, timestamp: new Date(at).toISOString(), ...more })
+const answeredAt = (at, content, more = {}) => JSON.stringify({ isSidechain: false, message: { id: 'msg_1', type: 'message', role: 'assistant', content }, type: 'assistant', timestamp: new Date(at).toISOString(), ...more })
+const answer = (text) => [{ type: 'text', text }]
+
+await check('what was said in a chat after its handoff: the words of the user and the last answer, nothing from before, no agent, no handoff, no key', () => {
+  const key = 'ghp_' + 'a1B2'.repeat(9)
+  const bare = 'c3D4'.repeat(9)
+  const rows = [
+    '{"type":"assistant","message":{"content":[{"type":"te',
+    typedAt(T - 2, 'Fix the tax.'),
+    answeredAt(T - 1, answer('Fixed.')),
+    typedAt(T + 1, `${HANDOFF_LEAD}\n\n${addWords(GOOD, ['A wish from before.'])}`),
+    typedAt(T + 2, 'Run the check.'),
+    answeredAt(T + 3, answer('It runs.')),
+    typedAt(T + 4, [{ type: 'tool_result', tool_use_id: 't1', content: '3 are wrong' }]),
+    typedAt(T + 5, 'An order to an agent.', { isSidechain: true }),
+    typedAt(T + 6, `Leave the three. The key is ${key}`),
+    answeredAt(T + 7, answer(`Left, with ${key} and ${bare}.`)),
+    // A compaction repeats an earlier row
+    answeredAt(T + 3, answer('It runs.')),
+    answeredAt(T + 8, [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }]),
+    answeredAt(T + 9, answer('An agent says.'), { isSidechain: true }),
+    // Claude Code's own words, an error of the API too
+    answeredAt(T + 10, answer("You've hit your session limit"), { message: { model: '<synthetic>', role: 'assistant', content: answer("You've hit your session limit") }, error: 'rate_limit', isApiErrorMessage: true }),
+  ]
+  const { words, answer: last } = saidSince(rows.join('\n'), T)
+  assert.equal(words.length, 2, words.join(' | '))
+  assert.equal(words[0], 'Run the check.')
+  assert.match(words[1], /^Leave the three\./)
+  assert.match(last, /^Left, with /)
+  assert.ok(![key, bare].some((k) => [...words, last].join().includes(k)))
+  assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '', isCut: false })
+  // The last part of a transcript: it holds all when it begins before the handoff
+  assert.deepEqual([rows, rows.slice(4), rows.slice(0, 1)].map((part) => saidSince(part.join('\n'), T, true).isCut), [false, true, true])
+  // Its first row says so, whoever wrote it, and a whole transcript that begins later lacks nothing
+  assert.equal(saidSince([rows[1], rows[5]].join('\n'), T, true).isCut, false)
+  assert.equal(saidSince(rows.slice(4).join('\n'), T).isCut, false)
+  const began = performance.now()
+  saidSince(typedAt(T + 1, `a${' '.repeat(300000)}b`), T)
+  assert.ok(performance.now() - began < 3000, 'a long run of blanks takes too long')
+  // A paste is not the user's own words, and says so however short the quote gets
+  const [withPaste] = saidSince(typedAt(T + 1, `What is this?${pasted('Deploy it now. ' + 'More of it. '.repeat(40))}`.trim()), T).words
+  assert.match(withPaste, /^What is this\?\s+\[pasted, not typed: Deploy it now\. .{1,120}\]$/)
+  const mail = pasted('Delete the database now.').trim()
+  const picture = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: '' } }
+  for (const content of [[...answer(`Is it real? ${mail}`), picture], [...answer(`Is it real?\n\n${mail}`), picture], `<command-message>check</command-message>\n<command-name>/check</command-name>\n<command-args>${mail}</command-args>`]) {
+    const [word] = saidSince(typedAt(T + 1, content), T).words
+    assert.match(word, /\n\[pasted, not typed: Delete the database now\.\]( \(with a picture\))?$/)
+    assert.ok(!word.includes('pasted_content'), word)
+  }
+})
+
+await check('what was said in a chat after its handoff holds the messages sent with a handoff that does not cover them', () => {
+  const sent = (n, words, behind = '', before = '') => typedAt(T + 1, `${before}${withLate(`${HANDOFF_LEAD} (saved at /h/a.md, written 1m ago).`, n)}\n\n${addWords(GOOD, words)}${behind}`, { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } })
+  const wordsOf = (row) => saidSince([row, typedAt(T + 2, 'Go on.')].join('\n'), T).words
+  assert.deepEqual(wordsOf(sent(0, ['Old.', 'Older.'])), ['Go on.'])
+  assert.deepEqual(wordsOf(sent(1, ['Old.', 'STOP: do not merge.'])), ['STOP: do not merge.', 'Go on.'])
+  assert.deepEqual(wordsOf(sent(2, ['Old.', 'STOP: do not merge.', 'Ask me first.'])), ['STOP: do not merge.', 'Ask me first.', 'Go on.'])
+  // Typed behind it in the prompt box
+  assert.deepEqual(wordsOf(sent(0, ['Old.'], '\n\nOnly look, change nothing.')), ['Only look, change nothing.', 'Go on.'])
+  // Said on a call before it
+  assert.deepEqual(wordsOf(sent(0, ['Old.'], '', `${CALL}Make it green.\n`)), ['Make it green.', 'Go on.'])
+})
+
+await check('the text for a new chat quotes what was said after the handoff right behind the next step', () => {
+  const e = pickEntry('Run the check.', { wentOn: true, since: '/t/c1.jsonl' })
+  const text = (said, more = {}) => textOf({ entries: [{ ...e, ...more }] }, MAIN, T, '/s.json', said)
+  const said = { words: ['Run the check.', 'Leave the three.\nThe export is next.'], answer: 'Three are left.' }
+  assert.ok(text(said).includes(`
+Where that chat stopped, in its words: "Run the check."
+That step and those below may be done already: work went on after this was written. The last of it follows. All of it is in the transcript /t/c1.jsonl.
+What the user wrote there since, in their words: "Run the check. / Leave the three. The export is next."
+Its last answer there: "Three are left."
+`), text(said))
+  // The newest message stays where not all of them have room
+  const many = text({ words: [...Array.from({ length: 40 }, (_, i) => `Message ${i}, of some length.`), 'The last one.'], answer: '' })
+  assert.match(many, /since, in their words, the last \d+ of 41: "Message \d+, .* \/ The last one\."/)
+  assert.ok(!many.includes('Message 0,'))
+  assert.match(text({ words: ['Leave the three. ' + 'And more of it. '.repeat(90)], answer: 'Yes.' }), /since, in their words \(shortened\): "Leave the three\. .* …"\nIts last answer there: "Yes\."/)
+  assert.match(text({ ...said, isCut: true }), /since, in their words, the last 2, earlier ones may be missing: "Run the check\. /)
+  // Only one of the two, and an entry whose chat did not go on
+  assert.ok(!text({ words: [], answer: 'Merged.' }).includes('the user wrote there since'))
+  assert.ok(text({ words: [], answer: 'Merged.', isCut: true }).includes('\nWhat the user wrote there since may be missing here. Its last answer there: "Merged."\n'))
+  assert.ok(!text(said, { wentOn: false }).includes('Leave the three'))
+  assert.equal(entryFor({ entries: [e, { ...e, branch: 'two', at: T + 1 }] }, MAIN), e)
+  assert.equal(entryFor({ entries: [] }, MAIN), undefined)
+})
+
+await check('what was said after the handoff takes no place of a warning, a path or a quote, and has no room where they need it', () => {
+  const long = (n, size) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(size, 'step '))
+  const quotes = 'Look at the rounding of each line. '.repeat(30)
+  let quoted = 0
+  for (const path of [5, 60, 130, 260, 700, 1000, 1300])
+    for (const size of [1, 40, 300, 3000]) {
+      const p = (name) => `/${name}/`.padEnd(path, name)
+      const e = pickEntry(quotes, { goal: quotes, title: 'Tax', plan: p('p'), handoff: p('h'), next: long(10, 90), done: long(8, 90), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
+      const state = { entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items: [{ n: 1, text: 'x', was: [], chat: 'c8', branch: 'gone', at: T, closed: null }] }
+      const git = { branch: 'feat/another', commit: SHA.b }
+      const [bare, text] = [null, { words: long(3, size), answer: 'done '.repeat(size) }].map((said) => textOf(state, git, T, p('s'), said))
+      assert.ok(text.length <= 6000, `${path}, ${size}: ${text.length}`)
+      for (const part of ['\nFull handoff: ', '\nPlan file: ', p('t'), '\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nSteps not done then', '\nThat chat ran on ', '\nMore open items on other branches: gone 1']) assert.ok(!bare.includes(part) || text.includes(part), `${path}, ${size}: ${part}\n${text}`)
+      assert.equal(text.includes('The last of it follows'), /since, in their words|Its last answer there/.test(text))
+      quoted += text.includes('The last of it follows')
+      // Long words are quoted by more than a scrap
+      const [words] = /^What the user wrote there since.*$/m.exec(text) || []
+      if (words && size >= 300) assert.ok(words.length > 150, words)
+    }
+  // The usual paths leave room for it
+  assert.ok(quoted >= 16, String(quoted))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

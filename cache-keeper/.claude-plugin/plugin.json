@@ -27,7 +27,7 @@
     "repoState": {
       "type": "string",
       "title": "State for new chats",
-      "description": "Each saved handoff also leaves a short state of its git branch on this computer, and a brand-new chat in the same repository starts with it (up to 2,000 characters, for 14 days). off: neither saved nor read.",
+      "description": "Each saved handoff also leaves a short state of its git branch on this computer, and a brand-new chat in the same repository starts with it (up to 6,000 characters; what the chat did for 14 days, open items until they are closed). off: neither saved nor read.",
       "default": "on",
       "options": [
         "on",
