@@ -1,7 +1,7 @@
 // Run: claude plugin test hook-lane
 import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
-import { join, read1, register } from './register'
+import { join, matches, read1, register } from './register'
 
 declare function setTimeout(handler: () => void, ms: number): number
 
@@ -12,19 +12,22 @@ const hook = (event: string, command = COMMAND, matcher?: string) => ({ event, t
 const HOOKS = [hook('PreToolUse', COMMAND, '^(Bash|Read)$'), hook('PostToolUse'), hook('PostToolUseFailure'), hook('SessionStart'), hook('UserPromptSubmit'), hook('PreToolUse', 'node other.mjs')]
 
 // The kit gives an inline plugin neither a version nor command hooks, so admission is asked of the registered hooks themselves.
-async function admit(over: object) {
+async function admit(over: object, files: Record<string, string> = {}) {
   const hooks: Record<string, (...a: unknown[]) => Promise<unknown>> = {}
-  register(((event: string, fn: never) => { hooks[event] = fn }) as never, {})
+  register(((event: string, fn: never) => { hooks[event] = fn; return { catch: () => {} } }) as never, {})
   const toasts: string[] = []
+  const state: Record<string, any> = {}
   const $ = {
-    state: { get: async () => ({ value: undefined, version: 0 }), set: async () => ({ isSet: true, version: 1 }) },
+    state: { get: async (ref: { key: string }) => ({ value: state[ref.key], version: 0 }), set: async (ref: { key: string }, value: unknown) => { state[ref.key] = value; return { isSet: true, version: 1 } } },
+    fs: { exists: async (path: string) => path in files, read: async (path: string) => files[path], write: async (path: string, text: string) => { files[path] = text } },
+    env: { get: async (name: string) => (name === 'HOME' ? '/h' : undefined) }, session: { id: async () => 's1' },
     ui: { log: () => {}, toast: (text: string) => { toasts.push(text); throw new TypeError('no toasts here') } },
   }
   let passed: any
   const e = { name: 'context-mode', version: '2.2.24', root: 'C:\\plugins\\context-mode', provides: { hooks: HOOKS, skills: ['a'] }, ...over }
   await hooks['plugin.register']?.($, e, (x: unknown) => { passed = x; return { allow: true } })
   for (let i = 0; i < 2; i++) await hooks['session.start']?.($, { cwd: '/' }, () => ({ cwd: '/' }))
-  return { e, passed, toasts }
+  return { e, passed, toasts, state, files }
 }
 
 test('a tested version loses its three tool hooks and nothing else, without a word', async () => {
@@ -43,6 +46,32 @@ test('another plugin is left whole, whatever it runs', async () => {
   const { e, passed, toasts } = await admit({ name: 'other' })
   expect(passed).toEqual(e)
   expect(toasts).toEqual([])
+})
+
+// The entry as `claude plugin validate` and plugin.register list a hook started without a shell.
+const python = (file: string, over: object = {}) => ({ event: 'PreToolUse', matcher: 'Bash', type: 'command', command: 'python', args: [file], ...over })
+const GUARDED = { name: 'my-guards', version: '1.0.0', root: 'C:\\plugins\\my-guards' }
+const OPT_IN = 'C:/plugins/my-guards/hook-lane.json'
+
+test('a plugin that asks for it loses its python guards and nothing else', async () => {
+  const others = [python('C:/g/after.py', { event: 'PostToolUse' }), python('C:/g/a.py', { args: ['-m', 'a'] }), hook('PreToolUse', 'python "C:/g/a.py"'), hook('PreToolUse', 'rtk'), python('C:/g/a.py', { command: 'python3' })]
+  const { passed, state } = await admit({ ...GUARDED, provides: { hooks: [python('C:\\g\\a.py'), ...others, python('${CLAUDE_PLUGIN_ROOT}/b.py', { matcher: undefined })], skills: ['a'] } }, { [OPT_IN]: '{"own":{"b.py":"merge"}}' })
+  expect(passed.provides).toEqual({ hooks: others, skills: ['a'] })
+  expect(state.guards.value).toEqual([{ plugin: 'my-guards', root: 'C:/plugins/my-guards', script: 'C:/g/a.py', matcher: 'Bash' }, { plugin: 'my-guards', root: 'C:/plugins/my-guards', script: 'C:/plugins/my-guards/b.py', own: 'merge' }])
+})
+
+test('a plugin that does not ask, or asks in a file nobody can read, or has a matcher that is no pattern, is left whole', async () => {
+  const hooks = [python('C:/g/a.py', { matcher: 'Bash.*' })]
+  for (const [files, own] of [[{}, hooks], [{ [OPT_IN]: '{ broken' }, hooks], [{ [OPT_IN]: '{}' }, [python('C:/g/a.py', { matcher: '(' })]]] as [Record<string, string>, object[]][]) {
+    const { e, passed, state } = await admit({ ...GUARDED, provides: { hooks: own } }, files)
+    expect(passed).toEqual(e)
+    expect(state.guards?.value ?? []).toEqual([])
+  }
+})
+
+test('matches: a list by name, anything else as a pattern found anywhere', () => {
+  for (const [matcher, tool] of [[undefined, 'Bash'], ['*', 'Bash'], ['Bash', 'Bash'], ['Bash|Edit', 'Edit'], ['Bash, Edit', 'Edit'], ['Bash|.*navigate.*', 'mcp__browser__navigate'], ['mcp__.*_event', 'mcp__calendar__create_event_x'], ['Edit|.*x.*', 'NotebookEdit']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(true)
+  for (const [matcher, tool] of [['Bash', 'BashOutput'], ['Bash|Edit', 'NotebookEdit'], ['^(Grep|Bash)$', 'BashOutput']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(false)
 })
 
 const contextMode = { name: 'context-mode', register(on: On) { on('session.end', (_$, e, next) => next(e)) } }
@@ -96,25 +125,25 @@ const TAKEN = { shape: 'taken-1', value: { root: ROOT, rules: [{ event: 'PreTool
 // The engine beneath, with context-mode's hooks already taken out: `helper` answers a question put to the held process,
 // or says with `w.say` what the reader gets instead: pieces of an answer, the end of the process, an error.
 function world(on: On, helper: ((body: any) => object | void) | Error) {
-  const pieces: (object | Error)[] = []
-  let wake = () => {}
+  const pieces: { piece: object | Error; by?: string }[] = [] // `by`: the helper it comes from, else the newest reader gets it
+  const wakes: (() => void)[] = []
   const w = {
     clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], killed: [] as string[], own: said(2, '', 'own command says no'), tools: 0,
-    state: TAKEN as unknown, closed: 0, sent: 0, starting: undefined as Promise<void> | undefined, info: undefined as Promise<void> | undefined, beside: undefined as Promise<void> | undefined, env: undefined as Promise<void> | undefined,
+    state: TAKEN as unknown, guards: undefined as unknown, types: undefined as unknown, plugins: [{ name: 'context-mode', state: 'loaded' }], agentType: undefined as string | undefined, closed: 0, sent: 0, starting: undefined as Promise<void> | undefined, info: undefined as Promise<void> | undefined, beside: undefined as Promise<void> | undefined, env: undefined as Promise<void> | undefined,
     files: {} as Record<string, string>, toasts: [] as string[], isFull: false, isGone: false,
-    say(piece: object | Error) { pieces.push(piece); wake() },
+    say(piece: object | Error, by?: string) { pieces.push({ piece, by }); wakes.splice(0).reverse().forEach(wake => wake()) },
   }
   mock.env(on, { USERPROFILE: 'C:\\Users\\x' })
   on('fs.exists', (_$, e) => ({ value: slashes(e.path) in w.files }))
   on('fs.read', (_$, e) => ({ value: w.files[slashes(e.path)] }) as never)
   on('fs.write', (_$, e) => { if (w.isFull) throw new Error('disk full'); w.files[slashes(e.path)] = e.text!; return { value: undefined } })
   on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
-  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w.state : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
-  on('state.set', (_$, e) => { w.state = e.value; return { value: { isSet: true, version: 2 } } as never })
+  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w[({ taken: 'state', guards: 'guards', types: 'types' } as const)[e.key as 'taken']] : w.plugins, version: 1 } }) as never)
+  on('state.set', (_$, e) => { w[({ taken: 'state', guards: 'guards', types: 'types' } as const)[e.key as 'taken']] = e.value; return { value: { isSet: true, version: 2 } } as never })
   on('ui.log', () => ({ value: undefined }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
-  on('session.info', async () => { await w.info; return { value: { transcriptPath: '/t.jsonl' } } as never })
+  on('session.info', async () => { await w.info; return { value: { transcriptPath: '/t.jsonl', agentType: w.agentType } } as never })
   on('process.hookEnv', async () => { await w.env; return { value: { FROM: 'the engine' } } })
   on('process.open', async (_$, e) => {
     if (helper instanceof Error) throw helper
@@ -123,15 +152,16 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
     return { value: {} }
   })
   on('process.send', (_$, e) => {
-    const { id, body, session, cwd } = JSON.parse(e.text)
+    const { id, body, session, cwd, script, root } = JSON.parse(e.text)
     w.sent++
-    const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id, folder: cwd })
-    if (answer) w.say({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
+    const answer = (helper as (body: any) => object | void)({ ...JSON.parse(body), session, id, folder: cwd, script, root })
+    if (answer) w.say({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' }, (e as any).token)
     return { value: undefined }
   })
-  on('process.read', async () => {
-    while (pieces.length === 0) await new Promise<void>(ok => { wake = ok })
-    const piece = pieces.shift()
+  on('process.read', async (_$, e) => {
+    const mine = () => pieces.findIndex(({ by }) => !by || by === (e as any).token)
+    while (mine() < 0) await new Promise<void>(ok => { wakes.push(ok) })
+    const [{ piece }] = pieces.splice(mine(), 1) as [{ piece: object | Error }]
     if (piece instanceof Error) throw piece
     return { value: piece } as never
   })
@@ -363,4 +393,99 @@ test('a record that cannot be written changes nothing for the call', async ($, o
   expect((await bash($)).text).toContain('own command says no')
   await pause()
   expect(w.ran.length).toBe(1)
+})
+
+const guard = (name: string, over: object = {}) => ({ plugin: 'my-guards', root: '/g', script: `/g/${name}.py`, matcher: 'Bash', ...over })
+function guarded(on: On, helper: ((body: any) => object | void) | Error, ...guards: object[]) {
+  const w = world(on, helper)
+  w.state = undefined
+  w.guards = { shape: 'guards-1', value: guards }
+  w.plugins.push({ name: 'my-guards', state: 'loaded' })
+  return w
+}
+
+test('each guard of the tool is asked in the held python, and one refusal is enough', async ($, on) => {
+  const asked: any[] = []
+  const w = guarded(on, body => { asked.push(body); return body.script === '/g/b.py' ? specific({ permissionDecision: 'deny', permissionDecisionReason: 'b says no' }) : specific({ additionalContext: 'note' }) }, guard('a'), guard('b'), guard('c', { matcher: 'Edit' }))
+  w.agentType = 'keeper'
+  const refused = await bash($, 'rm x')
+  expect([refused.isError, refused.text]).toEqual([true, expect.stringContaining('PreToolUse:Bash hook error: b says no')])
+  expect(asked.map(b => [b.script, b.root, b.session, b.folder])).toEqual([['/g/a.py', '/g', 's1', '/w'], ['/g/b.py', '/g', 's1', '/w']])
+  const { id, script, root, session, folder, ...body } = asked[0]
+  expect(body, 'what a command hook reads').toEqual({ session_id: 's1', transcript_path: '/t.jsonl', cwd: '/w', agent_type: 'keeper', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm x' }, tool_use_id: expect.any(String) })
+  expect([w.opened.map(argv => [argv[0], argv[1]?.split('/').pop(), argv.length]), w.ran]).toEqual([[['python', 'pyhost.py', 2]], []])
+})
+
+test('context-mode and a guard are asked side by side, each in its own helper', async ($, on) => {
+  const w = guarded(on, body => (body.script ? said(0, '') : said(2, '', 'context-mode says no')), guard('a'))
+  w.state = TAKEN
+  expect((await bash($)).text).toContain('context-mode says no')
+  expect(w.opened.map(argv => argv[0])).toEqual(['node', 'python'])
+})
+
+test("a subagent's guard knows its type, also after the worker restarted and forgot it", async ($, on) => {
+  const asked: any[] = []
+  const w = guarded(on, body => { asked.push([body.agent_id, body.agent_type]); return said(0, '') }, guard('a'))
+  w.types = { shape: 'types-1', value: { a0: 'older' } }
+  w.agentType = 'keeper'
+  await bash($)
+  await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+  for (const agentId of ['a1', 'a0']) await $.tool.call({ tool: 'Bash', command: 'ls', agentId })
+  expect(asked).toEqual([[undefined, 'keeper'], ['a1', 'Explore'], ['a0', 'older']])
+  expect(w.types).toEqual({ shape: 'types-1', value: { a0: 'older', a1: 'Explore' } })
+})
+
+test('a call with the word a guard names gets a process of its own, which is no failure', async ($, on) => {
+  const asked: string[] = []
+  const w = guarded(on, body => { asked.push(body.script); return said(0, '') }, guard('a'), guard('b', { own: 'merge' }))
+  w.own = said(0, { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'not merged' } })
+  expect((await bash($, 'gh pr merge 1')).text).toContain('not merged')
+  expect((await bash($, 'ls')).text).toBe('ran')
+  await pause()
+  expect([asked, w.ran, w.files]).toEqual([['/g/a.py', '/g/a.py', '/g/b.py'], [['python', '/g/b.py']], {}])
+})
+
+test('a guard whose helper fails is asked by its own command, and a guard nobody can ask refuses the call', async ($, on) => {
+  const w = guarded(on, () => ({ failed: 'Error: x' }), guard('a'))
+  expect((await bash($)).text).toContain('own command says no')
+  w.own = said(1, '', 'Traceback')
+  expect((await bash($)).text, 'one that crashed by itself lets the call go, as today').toBe('ran')
+  w.isGone = true
+  const refused = await bash($)
+  expect([refused.isError, refused.text]).toEqual([true, expect.stringContaining('Hook Lane could not run a.py, so this call was not checked')])
+  await pause()
+  expect(logged(w).map(l => [l.hook, l.own.slice(0, 7)])).toEqual([['a.py', 'answere'], ['a.py', 'answere'], ['a.py', 'failed:']])
+  expect(w.tools).toBe(1)
+})
+
+test('when the lane itself fails a guarded call is refused, one without guards goes on', async ($, on) => {
+  const w = guarded(on, () => said(0, ''), guard('a'))
+  w.info = Promise.reject(new Error('no info'))
+  w.info.catch(() => {})
+  const refused = await bash($)
+  expect([refused.isError, refused.text]).toEqual([true, expect.stringContaining('Hook Lane failed before the guards could answer')])
+  await pause()
+  expect(logged(w).map(l => [l.hook, l.tool])).toEqual([['guards', 'Bash']])
+})
+
+test('without guards a failure of the lane costs nothing but context-mode', async ($, on) => {
+  const w = world(on, () => said(0, ''))
+  w.info = Promise.reject(new Error('no info'))
+  w.info.catch(() => {})
+  expect((await bash($)).text).toBe('ran')
+})
+
+test('a guard of a plugin that is switched off is not asked, and /clear keeps the others', async ($, on) => {
+  const w = guarded(on, () => said(2, '', 'no'), guard('a'))
+  await bash($)
+  const { guards } = w
+  w.guards = undefined
+  await $.classic.SessionStart({ source: 'clear' })
+  expect(w.guards).toEqual(guards)
+  w.plugins = [{ name: 'my-guards', state: 'disabled' }]
+  expect((await bash($)).text).toBe('ran')
+})
+
+test('read1: a hook that stops Claude refuses the call', () => {
+  expect(read1(said(0, { continue: false, stopReason: 'enough' }), true)).toEqual({ deny: 'enough' })
 })
