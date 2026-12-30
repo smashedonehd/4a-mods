@@ -2,7 +2,8 @@
 // per repository, with the last saved handoffs of each branch in short, and of the
 // text a new chat reads. Code alone fills it. No `$` here: register.mjs does the I/O.
 
-import { itemsOf, sectionOf, redact, LONE_SURROGATE } from './handoff.mjs'
+import { sectionOf, redact, LONE_SURROGATE } from './handoff.mjs'
+import { isItem, openFor } from './items.mjs'
 import { clip, minutes } from './fmt.mjs'
 
 const STATE_MAX_AGE = 14 * 24 * 3600e3
@@ -48,7 +49,6 @@ export const isThin = ({ messages, words, from }) => !from.length && words.lengt
 export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin = false, running = [], reports = '', ran = {} }) {
   // A plan's steps go before the chat's task list
   const [done, next] = (plan ? [plan.doneItems, plan.openItems] : [tasks.done, [...tasks.open, tasks.last && `${tasks.last} (begun as the last step, not known to be done)`]]).map(lines)
-  const open = lines(itemsOf(text))
   return {
     at,
     chat,
@@ -60,8 +60,7 @@ export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin =
     plan: plan ? plan.path : '',
     done: done.slice(-ITEMS_MAX),
     next: next.slice(0, plan ? ITEMS_MAX : NEXT_MAX),
-    open: open.slice(0, ITEMS_MAX),
-    total: { done: done.length, next: next.length, open: open.length },
+    total: { done: done.length, next: next.length },
     pickUp: line(sectionOf(text, 'Pick up here')),
     handoff: path,
     running: lines(running),
@@ -72,18 +71,26 @@ export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin =
   }
 }
 
-const isEntry = (e) => !!e && !!e.total && Number.isFinite(e.at) && ['chat', 'branch', 'commit', 'title', 'goal', 'plan', 'pickUp', 'handoff', 'reports', 'ran'].every((k) => typeof e[k] === 'string') && ['done', 'next', 'open', 'running'].every((k) => Array.isArray(e[k]) && e[k].every((t) => typeof t === 'string')) && ['done', 'next', 'open'].every((k) => Number.isFinite(e.total[k]))
+const isEntry = (e) => !!e && !!e.total && Number.isFinite(e.at) && ['chat', 'branch', 'commit', 'title', 'goal', 'plan', 'pickUp', 'handoff', 'reports', 'ran'].every((k) => typeof e[k] === 'string') && ['done', 'next', 'running'].every((k) => Array.isArray(e[k]) && e[k].every((t) => typeof t === 'string')) && ['done', 'next'].every((k) => Number.isFinite(e.total[k]))
 
-// The entries of a file that still count, newest first; [] for a damaged file or another repository's
+// What a file holds: { entries } that still count, newest first, { items } for as long as the file is
+// there, and { old } the entries whose items are still to be made a list of (a file from before it had
+// one). All empty for a damaged file or another repository's
 export function readState(json, repo, now) {
   let saved
   try {
     saved = JSON.parse(json)
   } catch {
-    return []
+    saved = null
   }
-  if (!saved || pathOf(saved.repo) !== pathOf(repo) || !Array.isArray(saved.branches)) return []
-  return saved.branches.filter((e) => isEntry(e) && now - e.at <= STATE_MAX_AGE).sort((a, b) => b.at - a.at)
+  const isGood = !!saved && pathOf(saved.repo) === pathOf(repo) && Array.isArray(saved.branches)
+  const all = isGood ? saved.branches.filter(isEntry) : []
+  const hasItems = isGood && Array.isArray(saved.items)
+  return {
+    entries: all.filter((e) => now - e.at <= STATE_MAX_AGE).sort((a, b) => b.at - a.at),
+    items: hasItems ? saved.items.filter(isItem) : [],
+    old: hasItems ? [] : all.filter((e) => Array.isArray(e.open) && e.open.length),
+  }
 }
 
 // The entries by branch, the branch of the newest first. In each the chat a new one goes on from
@@ -97,19 +104,19 @@ function byBranch(entries) {
   })
 }
 
-const fileOf = (entries, repo) => JSON.stringify({ repo, branches: byBranch(entries).slice(0, BRANCHES_MAX).flatMap((chats) => chats.slice(0, CHATS_MAX)) }, null, 1) + '\n'
+const fileOf = ({ entries, items }, repo) => JSON.stringify({ repo, items, branches: byBranch(entries).slice(0, BRANCHES_MAX).flatMap((chats) => chats.slice(0, CHATS_MAX)) }, null, 1) + '\n'
 
 // The file with this entry in it. It takes the place of its chat's older one on the branch and
 // of the one whose handoff the chat went on from; other chats' stay. from: the first lines of
 // the handoffs sent to the chat, which name their files
-export function writeState(entries, entry, repo, from = []) {
+export function writeState({ entries, items }, entry, repo, from = []) {
   const isOver = (e) => e.branch === entry.branch && (e.chat === entry.chat || from.some((l) => l.includes(e.handoff)))
-  return fileOf([entry, ...entries.filter((e) => !isOver(e))], repo)
+  return fileOf({ entries: [entry, ...entries.filter((e) => !isOver(e))], items }, repo)
 }
 
 // The file with the entry of this handoff marked: work went on after it, in the chat of the
 // transcript since, '' when that is not known
-export const markWentOn = (entries, handoff, since, repo) => fileOf(entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true, since } : e)), repo)
+export const markWentOn = ({ entries, items }, handoff, since, repo) => fileOf({ entries: entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true, since } : e)), items }, repo)
 
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
@@ -149,12 +156,17 @@ function quote(lead, text, most, max, where = '') {
 // What a new chat reads, '' with no entry: this branch's state, else the newest. Facts, no
 // orders. Never longer than STATE_CHARS: an item that does not fit is left out whole and
 // counted, the quotes are shortened instead. file: where the entries are kept
-export function stateText(entries, git, now, file = '') {
+export function stateText({ entries, items = [] }, git, now, file = '') {
   const branches = byBranch(entries)
   const chats = branches.find(([x]) => x.branch === git.branch) || branches[0]
-  if (!chats) return ''
+  const stillOpen = items.filter((x) => !x.closed)
+  if (!chats) return stillOpen.length ? `Cache Keeper: no chat left a state of this repository in the last 14 days, but earlier ones left open items (${stillOpen.length}, ${stillOpen.filter((x) => x.branch === git.branch).length} of them on this branch), under "items" in ${file}. This is background, not a request of the user.` : ''
   const [e, ...others] = chats
   const isHere = e.branch === git.branch
+  // The chat's own items first, then those others left on its branch
+  const { own, others: beside } = openFor(items, e)
+  // Of branches this text does not name: their state was too old, or one of too many
+  const unnamed = stillOpen.filter((x) => x.chat !== e.chat && !branches.some(([y]) => y.branch === x.branch)).length
   const out = [
     'State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.',
     `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`,
@@ -171,7 +183,7 @@ export function stateText(entries, git, now, file = '') {
   // were, items may hold fewer
   const maybe = e.wentOn ? ' (some may be done since)' : ''
   const steps = { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
-  const open = { title: `Open items then${maybe}:`, items: e.open, total: e.total.open, where: 'all in the full handoff' }
+  const open = { title: `Open items then${maybe}:`, items: [...own, ...beside].map((x) => line(x.text)), where: beside.length && file ? `all under "items" in ${file}` : 'all in the full handoff' }
   const lists = [
     { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${line(clip(x.title, 80))}", ${age(now - x.at)} ago: ${x.handoff}`) },
     { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
@@ -181,10 +193,11 @@ export function stateText(entries, git, now, file = '') {
     { title: 'Other branches with a saved state:', items: branches.filter((x) => x !== chats).map(([x]) => `${x.branch || 'detached HEAD'}, ${age(now - x.at)} ago: ${x.handoff}`) },
   ].filter((l) => l.items.length)
   const switches = e.ran ? `That chat ran on ${e.ran}. What was switched on in it, skills and modes too, is not on here because of that.` : ''
+  const elsewhere = unnamed && file ? `Open items of branches not named here: ${unnamed}, under "items" in ${file}` : ''
   // Kept free for each list to come: its title and the line that says how many are missing
   const more = (n, where) => `- (${n} more${where ? ', ' + where : ''})`
   const room = (list) => list.title.length + 1 + more(9999, list.where).length + 1
-  let spare = lists.reduce((n, l) => n + room(l), switches ? switches.length + 1 : 0)
+  let spare = lists.reduce((n, l) => n + room(l), [elsewhere, switches].filter(Boolean).reduce((n, t) => n + t.length + 1, 0))
   const goal = [e.title, e.goal].filter(Boolean).join(/[.!?]$/.test(e.title) ? ' ' : '. ')
   // Right after the next step, where they count: facts a new chat else reads over
   const what = e.pickUp ? 'That step and those below' : 'What is below'
@@ -195,7 +208,7 @@ export function stateText(entries, git, now, file = '') {
   spare += notes.reduce((n, t) => n + t.length + 1, 0)
   const least = (text, min) => text && Math.min(min, text.length + 50) // with its lead
   const quotes = (least(e.pickUp, PICKUP_MIN) || 0) + (least(goal, GOAL_MIN) || 0)
-  if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes)) open.where = ''
+  if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes) && !beside.length) open.where = ''
   if (e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
   // The transcript only where it takes no path's place
   const inTranscript = e.wentOn && e.since ? ` It is in the transcript ${e.since}.` : ''
@@ -222,6 +235,7 @@ export function stateText(entries, git, now, file = '') {
     if (missing) add(more(missing, where))
     if (after) add(after, spare)
   }
+  if (elsewhere) add(elsewhere)
   if (switches) add(switches)
   return out.join('\n')
 }

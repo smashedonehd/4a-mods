@@ -12,7 +12,8 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { changeItems, openFor, othersFacts, othersLine, changesIn, openSection, withSection, itemsOfEntries } from './items.mjs'
 import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
 
 const MIN = 60000
@@ -973,6 +974,7 @@ async function runPipeline($, after = 'ask') {
     now = await $.clock.now()
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
+    const listP = listedItems($)
     const read = await runStep($, p, 0, async () => {
       const r = await readMessages($)
       return { ...r, ...(await userMessages($, r.messages)) }
@@ -997,7 +999,13 @@ async function runPipeline($, after = 'ask') {
     const facts = { ...found, prs: [...prs], agents, plan: await planP }
     // Before a long one loses its middle: half of a secret is no longer known for one
     const words = ownWords(rows).map((w) => redact(w))
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: openItems(rows), files, facts }
+    // The items as they stand, those of the handoffs this chat was sent included
+    const listed = (await soon($, listP, null)) || NO_LIST
+    const who = { chat: chat.id, branch: listed.branch, at: now }
+    const own = openItems(rows)
+    const known = changeItems(listed.items, { own }, who)
+    const { own: mine, others } = openFor(known, who)
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: mine, othersFacts: othersFacts(others), othersLine: othersLine(others, listed.file), files, facts }
     const name = await handoffName($, chat)
     const reply = await runStep($, p, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
@@ -1016,9 +1024,14 @@ async function runPipeline($, after = 'ask') {
     // Given up before the save: from here on a reload starts no second one
     if (!isLeft() && !(await keepDue($, ''))) return
     const saved = await runStep($, p, 5, async () => {
-      const red = redact(cleanReply(reply.text) + '\n\n' + wordsSection(g.words, g.hasGap))
-      const text = red.text.trim()
-      const missing = missingSections(text)
+      const red = redact(cleanReply(reply.text))
+      const missing = missingSections(red.text)
+      // On the list of this moment: another chat may have changed it while the model wrote
+      const changes = { own, ...changesIn(red.text, known) }
+      const fresh = (await soon($, listedItems($), null)) || listed
+      const mineNow = { ...who, branch: fresh.branch }
+      const open = openFor(changeItems(fresh.items, changes, mineNow), mineNow)
+      const text = `${withSection(red.text, openSection(open, changes, fresh.file))}\n\n${redact(wordsSection(g.words, g.hasGap)).text}`.trim()
       if (missing.length) {
         // Kept as the draft to open: not a handoff to continue with
         await saveDraft($, p, name, text + '\n')
@@ -1031,7 +1044,7 @@ async function runPipeline($, after = 'ask') {
       // Alongside: a slow git holds up neither the handoff nor the clear
       if (stateOn) {
         const running = [...agents.map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...facts.shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
-        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
+        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), changes, chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
       }
       return { ...out, text, secrets: words.reduce((n, w) => n + w.count, red.count) }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
@@ -1826,11 +1839,33 @@ const deleteFiles = ($, paths, timeoutMs, cwd) => $.process.run(windows ? ['cmd'
 // Only with a home folder: without one the path would lie in the working folder, so in the repository
 const stateFile = (repo) => `${home}/.claude/mods-data/cache-keeper/state/${pathKey(repo)}.json`.replace(/\\/g, '/')
 
-// The repository's entries; [] with no file or a damaged one. Throws when the file is there but
-// cannot be read: taken for empty, a save would drop the other branches
-async function stateEntries($, repo) {
+// The repository's state, readState()'s; empty with no file or a damaged one. Throws when the file
+// is there but cannot be read: taken for empty, a save would drop the other branches
+async function stateOf($, repo) {
   const file = stateFile(repo)
-  return (await $.fs.exists(file)) ? readState(await $.fs.read(file), repo, await $.clock.now()) : []
+  const state = readState((await $.fs.exists(file)) ? await $.fs.read(file) : '', repo, await $.clock.now())
+  if (!state.old.length) return state
+  // From before the file had a list of items: an entry holds the first ten, its handoff all
+  const all = {}
+  for (const e of state.old) {
+    const text = await $.fs.read(e.handoff).catch(() => '')
+    if (text) all[e.handoff] = itemsOf(sectionOf(text, OPEN_TITLE))
+  }
+  return { ...state, items: itemsOfEntries(state.old, all) }
+}
+
+// The repository's items, the branch they are asked for on, and their file. null where none are
+// kept: the state is off, no git or no home folder. There a handoff brings its own to the next
+const NO_LIST = { items: [], branch: '', file: '' }
+async function listedItems($) {
+  if (!stateOn || !home) return null
+  try {
+    await stateWork
+    const git = await gitPlace($, S.cwd)
+    return git && { items: (await stateOf($, git.repo)).items, branch: git.branch, file: stateFile(git.repo) }
+  } catch {
+    return null
+  }
 }
 
 // One write of this chat after another: a mark waits for the entry it is for
@@ -1843,8 +1878,8 @@ const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
   const reports = of.running.length && (await $.fs.exists(folder).catch(() => false)) ? folder : ''
   const entry = stateEntry({ ...of, at, git, reports })
   return {
-    write: (entries) => writeState(entries, entry, git.repo, from),
-    isIn: (entries) => entries.some((e) => e.branch === entry.branch && e.handoff === entry.handoff), // each has a file of its own
+    write: ({ entries, items }) => writeState({ entries, items: changeItems(items, of.changes, { chat: of.chat, branch: git.branch, at }) }, entry, git.repo, from),
+    isIn: ({ entries }) => entries.some((e) => e.branch === entry.branch && e.handoff === entry.handoff), // each has a file of its own
   }
 })
 
@@ -1852,13 +1887,13 @@ const saveState = ($, of, from) => putState($, of.chat, async (git, at) => {
 const stateWentOn = ($, handoff, transcript = transcriptPath(home, S.cwd, S.id)) => putState($, S.id, async (git) => {
   const since = (await $.fs.exists(transcript).catch(() => false)) ? transcript : ''
   return {
-    write: (entries) => markWentOn(entries, handoff, since, git.repo),
-    isIn: (entries) => !entries.some((e) => e.handoff === handoff && !(e.wentOn && e.since === since)),
+    write: (state) => markWentOn(state, handoff, since, git.repo),
+    isIn: ({ entries }) => !entries.some((e) => e.handoff === handoff && !(e.wentOn && e.since === since)),
   }
 })
 
-// Changes the state's file: change(git, at) gives write, the new file of its entries, and isIn,
-// whether they hold the change already. The file is written beside and moved
+// Changes the state's file: change(git, at) gives write, the new file of its state, and isIn,
+// whether it holds the change already. The file is written beside and moved
 // over, so no chat reads half of one; when another chat moved its own over this change
 // meanwhile, once more with that one's
 const putState = ($, id, change) => (stateWork = stateWork.then(async () => {
@@ -1876,10 +1911,10 @@ const putState = ($, id, change) => (stateWork = stateWork.then(async () => {
     const [target, source] = [file, temp].map((f) => (cwd ? basename(f) : f))
     for (let tries = 0; tries < 3; tries++) {
       if (tries) await new Promise((r) => $.clock.after(200, r))
-      const entries = await stateEntries($, git.repo).catch(() => null)
-      if (!entries) continue
-      if (isIn(entries)) break
-      await $.fs.write(temp, write(entries))
+      const state = await stateOf($, git.repo).catch(() => null)
+      if (!state) continue
+      if (isIn(state)) break
+      await $.fs.write(temp, write(state))
       await $.process.run(windows ? ['cmd', '/d', '/c', 'move', '/y', backslashed(source), backslashed(target)] : ['mv', '-f', '--', source, target], { timeoutMs: LIVE_TIMEOUT, ...(cwd && { cwd }) })
     }
     // Only a failed move leaves it, as with a file held open: the old state stays
@@ -1895,7 +1930,7 @@ async function newChatState($, cwd) {
     home = home || (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     if (!home) return ''
     const git = await gitPlace($, cwd)
-    return git ? stateText(await stateEntries($, git.repo), git, await $.clock.now(), stateFile(git.repo)) : ''
+    return git ? stateText(await stateOf($, git.repo), git, await $.clock.now(), stateFile(git.repo)) : ''
   } catch {
     return ''
   }
