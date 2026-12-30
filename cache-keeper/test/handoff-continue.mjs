@@ -7901,7 +7901,7 @@ await check('a chat that takes an item over does not move it up, one that reword
   items = changeItems(items, { edit: [{ n: 1, text: 'a menu', to: 'a blue menu' }] }, { ...WHO, at: 6 })
   assert.deepEqual(inOrder(items).map((x) => x.n), [1, 2])
   const asks = (text, ...was) => asksUser({ text, was })
-  for (const yes of ["Open (needs the user's answer): left or right?", '**Open question**: left?', "Needs the user's answer: left?", 'Waiting for the user: left?']) assert.ok(asks(yes), yes)
+  for (const yes of ["Open (needs the user's answer): left or right?", '**Open question**: left?', "**Open** (needs the user's answer): left?", "Needs the user's answer: left?", 'Waiting for the user: left?']) assert.ok(asks(yes), yes)
   for (const no of ['Open a pull request', 'User asked: open the menu?', 'My own idea (confirm with the user before acting): a page', 'Deferred by rule (the user does this): merge', 'left or right?']) assert.ok(!asks(no), no)
   assert.ok(asks('left?', 'Open: left or right?') && !asks('User asked: left', 'Open: left or right?'))
 })

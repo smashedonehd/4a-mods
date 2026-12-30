@@ -995,7 +995,7 @@ async function runPipeline($, after = 'ask') {
     // Before a long one loses its middle: half of a secret is no longer known for one
     const words = ownWords(rows).map((w) => redact(w))
     // The items as they stand, those of the handoffs this chat was sent included
-    const listed = (await soon($, listP, null)) || NO_LIST
+    const listed = (await soon($, listP, null, LIST_WAIT)) || NO_LIST
     const who = { chat: chat.id, branch: listed.branch, here: listed.here, at: now }
     const own = broughtItems(rows)
     const known = changeItems(listed.items, { own }, who)
@@ -1025,7 +1025,7 @@ async function runPipeline($, after = 'ask') {
       const missing = missingSections(red.text)
       // On the list of this moment: another chat may have changed it while the model wrote
       const changes = { own, ...changesIn(red.text, shown) }
-      const fresh = (await soon($, listedItems($), null)) || listed
+      const fresh = (await soon($, listedItems($), null, LIST_WAIT)) || listed
       const mineNow = { ...who, branch: fresh.branch, here: fresh.here }
       const open = openFor(changeItems(fresh.items, changes, mineNow), mineNow)
       changes.notes.push(...closedNotes(fresh.items, own, mineNow))
@@ -1854,7 +1854,7 @@ async function stateOf($, repo) {
 
 // The names whose items count as those of the branch git stands on, see hereOf(). Without an answer
 // of git's a branch is taken for one still at work: its items are counted, not listed
-const hereIn = ($, cwd, state, git) => soon($, askHere($, cwd, state, git), hereOf(state, git), HERE_TIMEOUT)
+const hereIn = ($, cwd, state, git, ms) => soon($, askHere($, cwd, state, git), hereOf(state, git), ms)
 async function askHere($, cwd, state, git) {
   const names = branchesOf(state, git).slice(0, HERE_MAX)
   if (!names.length) return hereOf(state, git)
@@ -1878,11 +1878,15 @@ async function askHere($, cwd, state, git) {
     const [theirs, ours] = await Promise.all([gitText($, ['diff', ...raw, `HEAD...${ref}`], cwd), gitText($, ['log', '--first-parent', '-m', '-n', '300', '--format=', ...raw, `${ref}..HEAD`], cwd)])
     return theirs && ours && isSquashed(theirs, ours) ? 'its changes are here' : ''
   }
-  const ends = await Promise.all(names.map(endOf))
+  // A few at a time: each is up to two processes
+  const ends = []
+  for (let i = 0; i < names.length; i += 5) ends.push(...(await Promise.all(names.slice(i, i + 5).map(endOf))))
   return hereOf(state, git, names.map((n, i) => [n, ends[i]]).filter(([, end]) => end))
 }
 const HERE_MAX = 20 // branches asked about
-const HERE_TIMEOUT = 1500 // a new chat waits for it
+const START_WAIT = 1500 // of a new chat for hereIn()
+const HERE_WAIT = 5000 // of a handoff: it must know every number a new chat read
+const LIST_WAIT = 10000 // for listedItems(), which holds that
 
 // What a git command prints, null when it fails
 async function gitText($, argv, cwd) {
@@ -1896,7 +1900,7 @@ async function gitText($, argv, cwd) {
 
 // The repository's items, the branch they are asked for on, hereIn()'s names, and their file. null where none are
 // kept: the state is off, no git or no home folder. There a handoff brings its own to the next
-const NO_LIST = { items: [], branch: '', here: new Map(), file: '' }
+const NO_LIST = { items: [], branch: '', here: { names: new Map(), chats: [] }, file: '' }
 async function listedItems($) {
   if (!stateOn || !home) return null
   try {
@@ -1904,7 +1908,7 @@ async function listedItems($) {
     const git = await gitPlace($, S.cwd)
     if (!git) return null
     const state = await stateOf($, git.repo)
-    return { items: state.items, branch: git.branch, here: await hereIn($, S.cwd, state, git), file: stateFile(git.repo) }
+    return { items: state.items, branch: git.branch, here: await hereIn($, S.cwd, state, git, HERE_WAIT), file: stateFile(git.repo) }
   } catch {
     return null
   }
@@ -2021,7 +2025,7 @@ async function newChatState($, cwd) {
     if (!git) return ''
     const state = await stateOf($, git.repo)
     if (state.isDamaged) $.ui.toast('Cache Keeper: the file of this repository\'s state is damaged, items may be missing. The next handoff keeps a copy of it.', { timeoutMs: 15000 })
-    const [said, here] = await Promise.all([saidIn($, entryFor(state, git)), hereIn($, cwd, state, git)])
+    const [said, here] = await Promise.all([saidIn($, entryFor(state, git)), hereIn($, cwd, state, git, START_WAIT)])
     return stateText(state, git, await $.clock.now(), stateFile(git.repo), said, here, await damagedCopy($, stateFile(git.repo)))
   } catch {
     return ''

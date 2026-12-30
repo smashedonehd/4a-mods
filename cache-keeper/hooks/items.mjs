@@ -34,7 +34,7 @@ export function mendItems(rows) {
 
 // Whether an item is a question to the user. Its newest wording that begins with one of the
 // template's kinds tells: an EDIT may have left the kind out
-const KIND = /^\W*(?:(open\s*(?:\(|:|question)|(?:needs?|wait\w*|question)\b[^:]{0,30}\buser\b)|user asked|my own idea|deferred by rule)/i
+const KIND = /^\W*(?:(open[\s*]*(?:\(|:|question)|(?:needs?|wait\w*|question)\b[^:]{0,30}\buser\b)|user asked|my own idea|deferred by rule)/i
 export function asksUser(x) {
   const kind = [x.text, ...[...x.was].reverse()].map((t) => KIND.exec(t)).find(Boolean)
   return !!kind && !!kind[1]
@@ -51,11 +51,14 @@ function cut(text, max) {
 }
 
 // An item, or a reason, in one line by its first words, without what the template says of its kind
-export const startOf = (text) => cut(text.replace(/\s+/g, ' ').trim().replace(/^(\W*(?:open|my own idea|deferred by rule)) \([^)]*\)/i, '$1'), START_MAX)
+export const startOf = (text) => cut(text.replace(/\s+/g, ' ').trim().replace(/^(\W*(?:open|my own idea|deferred by rule)\**) \([^)]*\)/i, '$1'), START_MAX)
 
-// What is said of an item of another branch. here: a Map of hereOf()'s names, each with what
-// became of that branch, '' for nothing
-const placeOf = (x, here) => `${x.branch ? `branch ${clip(x.branch, 60)}` : 'no branch'}${here.get(x.branch) ? `, ${here.get(x.branch)}` : ''}`
+// here: hereOf()'s, whose items count as this branch's: { names: a Map of branches, each with what
+// became of it, '' for nothing, chats: those that worked here, whose items may be of another branch }
+export const isHere = (x, here) => here.names.has(x.branch) || here.chats.includes(x.chat)
+
+// What is said of an item of another branch
+const placeOf = (x, here) => `${x.branch ? `branch ${clip(x.branch, 60)}` : 'no branch'}${here.names.get(x.branch) ? `, ${here.names.get(x.branch)}` : ''}`
 export const tagOf = (x, home, here) => (x.branch === home ? '' : ` (${placeOf(x, here)})`)
 
 const isOf = (x, text) => x.text === text || x.was.includes(text)
@@ -110,11 +113,10 @@ export function changeItems(items, { own = [], close = [], edit = [], add = [] }
 
 // The open items for a chat: its own, the others that count as its branch's (here: hereOf()'s,
 // by default its branch alone), and the questions to the user from all other branches
-export function openFor(items, { chat, branch, here = new Map([[branch, '']]) }) {
+export function openFor(items, { chat, branch, here = { names: new Map([[branch, '']]), chats: [] } }) {
   const open = items.filter((x) => !x.closed)
   const rest = inOrder(open.filter((x) => x.chat !== chat))
-  const isHere = (x) => here.has(x.branch)
-  return { own: open.filter((x) => x.chat === chat), others: rest.filter(isHere), asked: rest.filter((x) => !isHere(x) && asksUser(x)) }
+  return { own: open.filter((x) => x.chat === chat), others: rest.filter((x) => isHere(x, here)), asked: rest.filter((x) => !isHere(x, here) && asksUser(x)) }
 }
 
 // What the handoff says of items an earlier one brought and the list has closed
@@ -130,7 +132,7 @@ const isCut = (x) => !!x.given && x.given.endsWith(' …') && !x.text.endsWith('
 export const shownOf = ({ own, others, asked = [] }) => [...own, ...givenOf(others), ...givenOf(asked)]
 
 // The others as the prompt's facts list them
-export function othersFacts({ others, asked = [] }, { branch, here = new Map() }, file) {
+export function othersFacts({ others, asked = [] }, { branch, here }, file) {
   const rows = (items) => givenOf(items).map((x) => `${x.n}. ${x.branch === branch ? '' : `[${placeOf(x, here)}] `}${x.given}`)
   const first = (items) => (items.length > OTHERS_MAX ? ` (the first ${OTHERS_MAX} of ${items.length})` : '')
   return [

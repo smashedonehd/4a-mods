@@ -3,7 +3,7 @@
 // text a new chat reads. Code alone fills it. No `$` here: register.mjs does the I/O.
 
 import { sectionOf, redact, LONE_SURROGATE } from './handoff.mjs'
-import { mendItems, asksUser, inOrder, startOf, tagOf } from './items.mjs'
+import { mendItems, asksUser, inOrder, startOf, tagOf, isHere as countsHere } from './items.mjs'
 import { clip, minutes } from './fmt.mjs'
 
 const STATE_MAX_AGE = 14 * 24 * 3600e3
@@ -172,12 +172,16 @@ const BASE = /^(?:main|master|dev|develop|trunk)$/
 // The other branches with open items, those with the newest first, for git to say which are done
 export const branchesOf = ({ items }, git) => [...new Set(inOrder(items.filter((x) => !x.closed)).map((x) => x.branch))].filter((b) => b && b !== git.branch && !BASE.test(b))
 
-// The branches whose items count as this one's, a Map of what became of each: done, the names git
-// says are merged or deleted, and with no state of its own the one whose state a new chat here reads.
-// An item of no branch has no other place
+// Whose items count as this branch's, for countsHere(). names: done, the branches git says are merged
+// or deleted, and with no state of its own the one whose state a new chat here reads; an item of no
+// branch has no other place. chats: those with a state on that branch. One that came from another
+// branch brought its items along, and they keep the branch they were begun on
 export function hereOf(state, git, done = []) {
   const e = entryFor(state, git)
-  return new Map([...(e ? [[e.branch, '']] : []), ...done, ['', ''], [git.branch, '']])
+  return {
+    names: new Map([...(e ? [[e.branch, '']] : []), ...done, ['', ''], [git.branch, '']]),
+    chats: state.entries.filter((x) => x.chat && x.branch === e.branch).map((x) => x.chat),
+  }
 }
 
 // Whether a branch's work got here as other commits (squashed or rebased): each file as it left it
@@ -251,7 +255,7 @@ export function stateText(state, git, now, file = '', said = null, here = hereOf
   }
   const asks = stillOpen.filter(asksUser)
   const rest = stillOpen.filter((x) => !asksUser(x))
-  const isOfHere = (x) => here.has(x.branch)
+  const isOfHere = (x) => countsHere(x, here)
   const closed = items.filter((x) => x.closed && isOfHere(x) && now - x.closed.at <= CLOSED_AGE).sort((a, b) => b.closed.at - a.closed.at)
   const inFile = 'all in the file of open items'
   const short = (t) => clip(t, 300)

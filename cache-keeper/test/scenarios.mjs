@@ -1021,6 +1021,13 @@ for (const [id, title, end, note] of [
     has(c.prompts[0], `\n1. [branch feat/menu, ${note}] User asked: a menu`)
     ok(itemsIn(w)[0].closed?.why === 'shipped', 'not closed')
   })
+add('continue', 'branch-slow', 'git takes two seconds: the handoff still knows the items of a merged branch', async (w) => {
+  await branchWith(w, () => w.git('merge', '-q', '--ff-only', 'feat/menu'))
+  const c = await (await chat(w, w.repo, { messages: WORK, onRun: async (argv, go) => (argv.includes('for-each-ref') && (await new Promise((r) => setTimeout(r, 2000))), go()) })).up()
+  await c.handOff()
+  while (!c.sent.length) await new Promise((r) => setTimeout(r, 50))
+  has(c.prompts[0], '\n1. [branch feat/menu, merged] User asked: a menu')
+})
 add('start', 'branch-open', 'a branch still at work: its open items are counted, its question to the user is read whole', async (w) => {
   await branchWith(w, undefined, ['NEW: User asked: a menu', "NEW: Open (needs the user's answer): left or right? Suggestion: left"])
   const told = await w.start()
@@ -1030,6 +1037,22 @@ add('start', 'branch-open', 'a branch still at work: its open items are counted,
   const c = await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 1: no', 'CLOSE 2: the user said left'] }) })
   lacks(c.prompts[0], 'User asked: a menu')
   ok(itemsIn(w).map((x) => !!x.closed).join() === 'false,true,false', 'closed the wrong one')
+})
+add('start', 'branch-moved', 'a chat that began on main and went on to a branch: its items of main are read there too, also after the next chat', async (w) => {
+  const c = await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a menu', 'NEW: User asked: a page'] }) })
+  w.git('checkout', '-q', '-b', 'feat/menu')
+  w.git('commit', '-q', '--allow-empty', '-m', 'menu')
+  w.shift += 60e3
+  await c.save()
+  for (const n of [1, 2]) {
+    w.shift += 60e3
+    const told = await w.start()
+    sound(w, told, { branch: 'feat/menu' })
+    const shown = counts(told, OPEN, itemsIn(w).filter((x) => !x.closed).length)
+    ok(shown.includes(`User asked: ${n === 1 ? 'a menu' : 'a page'} (branch main)`), 'not read: ' + shown)
+    await w.saved({ messages: WORK, reply: handoff({ open: [`CLOSE ${n}: shipped`] }) })
+    ok(itemsIn(w)[n - 1].closed?.why === 'shipped', 'not closed')
+  }
 })
 add('start', 'branch-below', 'a branch cut from one that is on the server too: the items of that one are only counted', async (w) => {
   await branchWith(w, () => pushed(w))
@@ -1086,13 +1109,14 @@ add('start', 'item-damaged', 'one damaged item in the state file: it is mended o
   const state = JSON.parse(readFileSync(file, 'utf8'))
   delete state.items[1].was
   delete state.items[2].text
+  state.items.push({ ...state.items[0], text: 'User asked: the same number' })
   writeFileSync(file, JSON.stringify(state))
   const told = await w.start()
   if (!told.includes('is damaged')) none('nothing is said of it')
-  ok(counts(told, OPEN, 2).sort().join() === 'User asked: a menu,User asked: a page', 'the others are not there')
+  ok(counts(told, OPEN, 3).sort().join() === 'User asked: a menu,User asked: a page,User asked: the same number', 'the others are not there')
   w.shift += 60e3
   await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a header'] }) })
-  ok(new Set(itemsIn(w).map((x) => x.n)).size === 3, 'not three numbers')
+  ok(itemsIn(w).length === 4 && new Set(itemsIn(w).map((x) => x.n)).size === 4, 'not four numbers')
   has(await w.start(), 'was damaged')
 })
 
