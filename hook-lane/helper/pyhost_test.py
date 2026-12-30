@@ -33,6 +33,7 @@ HOOKS = {
     'wrapped errors': "import io, sys\nsys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')\nprint('no, because', file=sys.stderr)\nsys.exit(2)\n",
     'flushed': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=out, flush=True)\n",
     'beyond a byte': "import sys\nprint('no, because', file=sys.stderr)\nsys.exit(-254)\n",  # 2 on POSIX
+    'loaded at the start': "import sys\nprint('sitecustomize' in sys.modules)\n",
     'on the path': "import path_module\npath_module.count += 1\nprint(path_module.count, path_module.WORD)\n",
 }
 # What the helper cannot do as a process of its own does it. It has to say so, and the lane asks the hook's own command.
@@ -50,10 +51,13 @@ NO_ANSWER = {
     'keeps words back': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nout.write('no')\n",
     # A process writes these out while it ends. Here they come after the answer, or never.
     'module keeps words back': "import helper_module, io, sys\nhelper_module.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nhelper_module.out.write('no')\n",
+    'module keeps words back, another wrapper goes first': "import helper_module, io, sys\nhelper_module.out, out = [io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8') for _ in range(2)]\nhelper_module.out.write('no')\n",
     'cycle keeps words back': "import io, sys\nclass Out: pass\no = Out()\no.me, o.out = o, io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\no.out.write('no')\n",
     'sys.stdout keeps words back': "import io, sys\nclass Out:\n    def __init__(self, out): self.write, self.me = out.write, self\n    def flush(self): pass\nsys.stdout = Out(io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8'))\nprint('no')\n",
     'says it as it goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\n",
     'says it as a cycle goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\no.me = o\n",
+    'sys.stdout says it as it goes': "import sys\nclass Out:\n    def __init__(self): self.me = self\n    def flush(self): pass\n    def __del__(self):\n        import sys\n        print('no')\nsys.stdout = Out()\n",
+    'crash that keeps itself': "def main():\n    try:\n        raise ValueError\n    except ValueError as e:\n        kept = e\n        raise\nmain()\n",
     'child says why': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.exit(\"because\")'])\nsys.exit(2)\n",
 }
 # A thread that is left ends it: what it prints later would stand in the next hook's answer.
@@ -82,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return os.path.join(hooks, name + '.py')
 
     open(os.path.join(chat, 'here.txt'), 'w').close()
-    for module in ('helper_module', '../lib/path_module'):
+    for module in ('helper_module', '../lib/path_module', '../lib/sitecustomize'):
         write(module, "count = 0\nWORD = 'one'\n")
     paths = {name: write(name, text) for name, text in HOOKS.items()}
 

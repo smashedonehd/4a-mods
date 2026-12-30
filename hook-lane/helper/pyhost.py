@@ -75,7 +75,6 @@ def set_traps():
 def is_untouched():
     """The place in a file is shared with whoever inherits it, so a program the hook started shows here as well."""
     try:
-        sys.stdout.flush()  # the helper's own: what went as the hook was let go of may have printed there
         return all(os.path.sameopenfile(trap.fileno(), fd) for fd, trap in enumerate(TRAPS)) and os.lseek(0, 0, os.SEEK_CUR) == 0 and os.fstat(1).st_size == 0
     except OSError:
         return False  # closed
@@ -148,9 +147,11 @@ def run(script, body, extra, cwd):
         return said
     finally:
         atexit._clear()  # after a crash
+        # Python gives the streams back before it lets go of anything, so what a __del__ prints still comes into them.
+        sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__
         main.__dict__.clear()
         forget()
-        gc.collect()  # while the streams are still the hook's
+        gc.collect()
         os.chdir('/')  # Windows does not delete a folder some process stands in, and a chat's folder can be a worktree
         sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__ = STREAMS
         sys.modules['__main__'] = HOST
@@ -180,7 +181,7 @@ for line in questions:
         said = run(q['script'], q['body'].encode('utf-8'), {'CLAUDE_CODE_SESSION_ID': q['session'], 'CLAUDE_PLUGIN_ROOT': q['root']}, q.get('cwd'))
     except BaseException as e:  # a crash of the hook, or trouble of the helper's own. The name alone: a message can hold what the hook was given
         said = {'failed': type(e).__name__}
-    gc.collect()  # what a crash or sys.stdout held goes now, and not in the middle of the next hook
+    gc.collect()  # what a crash held goes now, and not in the middle of the next hook
     gc.freeze()  # what is left stays: the next collection passes it over, else each takes 1 ms
     if 'failed' not in said and (why := doubt(said)):
         said = {'failed': why}
