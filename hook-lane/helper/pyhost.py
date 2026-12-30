@@ -8,6 +8,7 @@ import gc
 import io
 import json
 import os
+import signal
 import site
 import sys
 import sysconfig
@@ -143,6 +144,11 @@ def run(script, body, extra, cwd):
                 os._exit(1)  # what the thread still prints is part of the answer, and here it would stand in the next one
         # As at the end of a process: what the hook registered may print the verdict, and what it left open is written out.
         atexit._run_exitfuncs()
+        # Python registers these two once only, so from the second hook on nobody else calls them.
+        weakref.finalize._exitfunc()
+        weakref.finalize._shutdown = False
+        if 'logging' in sys.modules:
+            sys.modules['logging'].shutdown()
         sys.stdout.flush()
         sys.stderr.flush()
         said = {'code': code, 'stdout': out.getvalue().decode('utf-8', 'replace'), 'stderr': err.getvalue().decode('utf-8', 'replace')}
@@ -150,6 +156,8 @@ def run(script, body, extra, cwd):
         err.end()
         return said
     finally:
+        if hasattr(signal, 'alarm'):
+            signal.alarm(0)  # else a watchdog of this hook goes off in the next one
         atexit._clear()  # after a crash
         # Python gives the streams back before it lets go of anything, so what a __del__ prints still comes into them.
         sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__

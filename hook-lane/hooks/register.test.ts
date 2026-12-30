@@ -35,6 +35,28 @@ async function admit(over: object | object[], files: Record<string, string> = {}
   return { e, passed, toasts, state, files }
 }
 
+// First in this file: the read counts only while the module does not know the guards yet, and its variables last from test to test.
+test('a plugin that registers during a slow first read of the state keeps its guards', async () => {
+  const hooks: Record<string, any> = {}
+  register(((event: string, handler: any) => { hooks[event] ??= handler; return { catch: () => {} } }) as never, {})
+  let stored: any
+  let answer: any
+  const $ = {
+    state: {
+      get: ({ key }: { key: string }) => (key === 'guards' && !answer ? new Promise((ok) => { answer = ok }) : Promise.resolve({ value: key === 'guards' ? stored : undefined, version: 0 })),
+      set: async (_: unknown, value: unknown) => { stored = value; return { isSet: true, version: 1 } },
+    },
+    fs: { exists: async () => true, read: async () => '{}' }, ui: { log: () => {} },
+  }
+  const start = hooks['session.start']($, {}, () => {})
+  await pause()
+  await hooks['plugin.register']($, { ...GUARDED, provides: { hooks: [python('C:/g/a.py')] } }, () => {})
+  answer({ value: undefined, version: 0 })
+  await start
+  stored = undefined
+  await hooks['classic.SessionStart']($, {}, () => {})
+  expect(stored?.value.map((g: any) => g.script)).toEqual(['C:/g/a.py'])
+})
 test('a tested version loses its three tool hooks and nothing else, without a word', async () => {
   const { passed, toasts } = await admit({})
   expect(passed.provides).toEqual({ hooks: HOOKS.slice(3), skills: ['a'] })
