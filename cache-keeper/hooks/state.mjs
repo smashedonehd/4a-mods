@@ -169,8 +169,10 @@ export const entryFor = ({ entries }, git) => (shown(byBranch(entries), git) || 
 
 // Branches that others are cut from: one of these below this branch is no branch merged into it
 const BASE = /^(?:main|master|dev|develop|trunk)$/
-// The other branches with open items, those with the newest first, for git to say which are done
-export const branchesOf = ({ items }, git) => [...new Set(inOrder(items.filter((x) => !x.closed)).map((x) => x.branch))].filter((b) => b && b !== git.branch && !BASE.test(b))
+const closedLately = (items, now) => items.filter((x) => x.closed && now - x.closed.at <= CLOSED_AGE).sort((a, b) => b.closed.at - a.closed.at)
+// The other branches with items the text may name, for git to say which are done: those with open
+// ones first, the newest of them before the others
+export const branchesOf = ({ items }, git, now) => [...new Set([...inOrder(items.filter((x) => !x.closed)), ...closedLately(items, now)].map((x) => x.branch))].filter((b) => b && b !== git.branch && !BASE.test(b))
 
 // Whose items count as this branch's, for countsHere(). names: done, the branches git says are merged
 // or deleted, and with no state of its own the one whose state a new chat here reads; an item of no
@@ -256,7 +258,7 @@ export function stateText(state, git, now, file = '', said = null, here = hereOf
   const asks = stillOpen.filter(asksUser)
   const rest = stillOpen.filter((x) => !asksUser(x))
   const isOfHere = (x) => countsHere(x, here)
-  const closed = items.filter((x) => x.closed && isOfHere(x) && now - x.closed.at <= CLOSED_AGE).sort((a, b) => b.closed.at - a.closed.at)
+  const closed = closedLately(items, now).filter(isOfHere)
   const inFile = 'all in the file of open items'
   const short = (t) => clip(t, 300)
   // where: the place of the whole list, for a list that is not whole here. total: how many there

@@ -1020,6 +1020,8 @@ for (const [id, title, end, note] of [
     const c = await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 1: shipped'] }) })
     has(c.prompts[0], `\n1. [branch feat/menu, ${note}] User asked: a menu`)
     ok(itemsIn(w)[0].closed?.why === 'shipped', 'not closed')
+    w.shift += 60e3
+    has(await w.start(), `\n- #1 User asked: a menu (branch feat/menu, ${note}): shipped`)
   })
 add('continue', 'branch-slow', 'git takes two seconds: the handoff still knows the items of a merged branch', async (w) => {
   await branchWith(w, () => w.git('merge', '-q', '--ff-only', 'feat/menu'))

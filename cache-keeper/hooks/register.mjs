@@ -1856,7 +1856,7 @@ async function stateOf($, repo) {
 // of git's a branch is taken for one still at work: its items are counted, not listed
 const hereIn = ($, cwd, state, git, ms) => soon($, askHere($, cwd, state, git), hereOf(state, git), ms)
 async function askHere($, cwd, state, git) {
-  const names = branchesOf(state, git).slice(0, HERE_MAX)
+  const names = branchesOf(state, git, await $.clock.now()).slice(0, HERE_MAX)
   if (!names.length) return hereOf(state, git)
   const refs = async (...more) => {
     const r = await gitText($, ['for-each-ref', ...more, ...names.flatMap((n) => [`refs/heads/${n}`, `refs/remotes/*/${n}`])], cwd)
