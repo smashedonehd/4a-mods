@@ -258,8 +258,10 @@ export function stateText({ entries, items = [] }, git, now, file = '', said = n
     if (elsewhere) elsewhere += place
     spare += places
   }
-  // What came of it, in place of the word that it is not in here
-  const later = said && e.wentOn ? saidLines(said, Math.min(SAID_MAX, left - spare - quotes - 3)) : ''
+  // What came of it, in place of the word that it is not in here. It counts for more than both
+  // quotes, which are older: they keep their very least
+  const oldest = (least(e.pickUp, PICKUP_LEAST) || 0) + (least(goal, GOAL_LEAST) || 0)
+  const later = said && e.wentOn ? saidLines(said, Math.min(SAID_MAX, left - spare - oldest - 3)) : ''
   if (later) {
     const [had] = notes
     notes[0] = `${had.replace(', and what came of it is not in here.', '. The last of it follows.')}\n${later}`

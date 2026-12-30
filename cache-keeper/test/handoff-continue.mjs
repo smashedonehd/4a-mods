@@ -8006,7 +8006,8 @@ await check('what was said after the handoff takes no place of a warning, a path
       assert.equal(text.includes('The last of it follows'), /since, in their words|Its last answer there/.test(text))
       quoted += text.includes('The last of it follows')
     }
-  assert.ok(quoted > 20, String(quoted))
+  // Most of these 208 crowded states have room for it
+  assert.ok(quoted > 150, String(quoted))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)
