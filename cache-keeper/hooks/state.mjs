@@ -22,6 +22,9 @@ const PICKUP_MIN = 300 // what the lines around it leave its line at least
 const GOAL_LEAST = 80
 const PICKUP_LEAST = 130
 const STEPS_MIN = 240 // what a longer one leaves the steps after it
+// What was said in that chat after its handoff: at most, with less than the least not at all
+const SAID_MAX = 700
+const SAID_MIN = 240
 const BRANCH_MAX = 60 // a branch's name in the lines before that
 
 // A path, the same for either slash and any case: Windows gives one folder in several spellings
@@ -48,12 +51,14 @@ export const isThin = ({ messages, words, from }) => !from.length && words.lengt
 // One chat's entry. text: the saved handoff, its secrets already out. git: { branch
 // ('' when detached), commit }. plan: planFacts()'s answer or null. tasks: openTasks()'s.
 // chat: the chat's id. thin: isThin()'s. running: what was still at work, a line each, and
-// reports: the folder of the subagents' transcripts. ran: { model, effort, mode } of the chat
-export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin = false, running = [], reports = '', ran = {} }) {
+// reports: the folder of the subagents' transcripts. ran: { model, effort, mode } of the chat.
+// readAt: when its messages were read, so the handoff holds nothing said later
+export function stateEntry({ at, readAt = at, git, text, path, plan, tasks, chat = '', thin = false, running = [], reports = '', ran = {} }) {
   // A plan's steps go before the chat's task list
   const [done, next] = (plan ? [plan.doneItems, plan.openItems] : [tasks.done, [...tasks.open, tasks.last && `${tasks.last} (begun as the last step, not known to be done)`]]).map(lines)
   return {
     at,
+    readAt,
     chat,
     thin,
     branch: git.branch,
@@ -156,12 +161,38 @@ function quote(lead, text, most, max, where = '') {
   return short(shorten(text, Math.min(most, max - short('').length)))
 }
 
+// The entry a new chat reads, the others of its branch behind it; undefined with none
+const shown = (branches, git) => branches.find(([x]) => x.branch === git.branch) || branches[0]
+export const entryFor = ({ entries }, git) => (shown(byBranch(entries), git) || [])[0]
+
+// What was said in that chat after its handoff, saidSince()'s, within max characters: the user's
+// newest messages first of all, then the last answer. '' when neither fits
+function saidLines({ words, answer, isCut }, max) {
+  if (max < SAID_MIN) return ''
+  const out = []
+  const newest = []
+  const lead = (n) => `What the user wrote there since, in their words${isCut ? `, the last ${n}, earlier ones may be missing` : n < words.length ? `, the last ${n} of ${words.length}` : ''}`
+  // An answer has a third of the room
+  let left = answer ? Math.ceil((max * 2) / 3) : max
+  for (const word of words.map(line).reverse()) {
+    const text = [word, ...newest].join(' / ')
+    if (newest.length && lead(newest.length + 1).length + text.length + 4 > left) break
+    newest.unshift(word)
+  }
+  if (newest.length) out.push(quote(lead(newest.length), newest.join(' / '), max, left))
+  left = max - out.join('').length - 1
+  const missing = isCut && !newest.length ? 'What the user wrote there since may be missing here. ' : ''
+  if (answer) out.push(quote(`${missing}Its last answer there`, line(answer), max, left))
+  return out.join('\n')
+}
+
 // What a new chat reads, '' with no entry: this branch's state, else the newest. Facts, no
 // orders. Never longer than STATE_CHARS: an item that does not fit is left out whole and
-// counted, the quotes are shortened instead. file: where the entries are kept
-export function stateText({ entries, items = [] }, git, now, file = '') {
+// counted, the quotes are shortened instead. file: where the entries are kept. said: saidSince()'s
+// of the entry's chat
+export function stateText({ entries, items = [] }, git, now, file = '', said = null) {
   const branches = byBranch(entries)
-  const chats = branches.find(([x]) => x.branch === git.branch) || branches[0]
+  const chats = shown(branches, git)
   const stillOpen = items.filter((x) => !x.closed)
   if (!chats) return stillOpen.length ? `Cache Keeper: no chat left a state of this repository in the last 14 days, but earlier ones left open items (${stillOpen.length}, ${stillOpen.filter((x) => x.branch === git.branch).length} of them on this branch), under "items" in ${file}. This is background, not a request of the user.` : ''
   const [e, ...others] = chats
@@ -215,7 +246,7 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
   if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes)) open.where = ''
   if (e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
   // The transcript only where it takes no path's place
-  const inTranscript = e.wentOn && e.since ? ` It is in the transcript ${e.since}.` : ''
+  const inTranscript = e.wentOn && e.since ? ` All of it is in the transcript ${e.since}.` : ''
   if (inTranscript && inTranscript.length + spare + quotes <= left) {
     notes[0] += inTranscript
     spare += inTranscript.length
@@ -229,6 +260,15 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
     if (inFile) open.where = inFile
     if (elsewhere) elsewhere += place
     spare += places
+  }
+  // What came of it, in place of the word that it is not in here. It counts for more than both
+  // quotes, which are older: they keep their very least
+  const oldest = (least(e.pickUp, PICKUP_LEAST) || 0) + (least(goal, GOAL_LEAST) || 0)
+  const later = said && e.wentOn ? saidLines(said, Math.min(SAID_MAX, left - spare - oldest - 3)) : ''
+  if (later) {
+    const [had] = notes
+    notes[0] = `${had.replace(', and what came of it is not in here.', '. The last of it follows.')}\n${later}`
+    spare += notes[0].length - had.length
   }
   // The room of both quotes: the goal takes what a whole "Pick up here" leaves
   const free = left - 2 - spare

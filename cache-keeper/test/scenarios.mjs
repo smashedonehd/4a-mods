@@ -10,7 +10,7 @@
 // Every scenario runs, whatever the others do. The run fails only when the code beside this file
 // does not end as `expected` says: a new fault, or a known one that is gone, whose entry then goes.
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -665,9 +665,83 @@ add('start', 'late-result', 'a result came into the chat after its handoff: a ne
   const text = await w.start()
   sound(w, text)
   const rows = text.split('\n')
-  const [, transcript] = /^That step and those below may be done already: work went on after this was written, .* in the transcript (.+)\.$/.exec(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1]) || []
+  const [, transcript] = /^That step and those below may be done already: work went on after this was written.* in the transcript (.+)\.$/.exec(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1]) || []
   ok(transcript, 'the next step has no word beside it that it may be done')
   ok(existsSync(transcript), 'the transcript is not where the text says')
+})
+add('start', 'late-words', 'the user decided something after the handoff, and no commit tells it: a new chat reads the decision and the last answer', async (w) => {
+  await lateResult(w)
+  const [, transcript] = / in the transcript (.+)\.\n/.exec(await w.start()) || []
+  ok(transcript, 'no transcript is named')
+  const at = new Date(Date.now() + w.shift + 1000).toISOString()
+  // As Claude Code 2.1.358 writes them, shortened
+  const rows = [
+    { isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content: 'Leave the three credit notes as they are. The export is next.' }, timestamp: at },
+    { isSidechain: false, message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Three do not match, and I leave them.' }] }, type: 'assistant', timestamp: at },
+  ]
+  appendFileSync(transcript, rows.map((r) => JSON.stringify(r) + '\n').join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'Leave the three credit notes', 'what the user decided')
+  has(text, 'Three do not match', 'the last answer')
+  has(text, PICK_UP, 'the next step')
+  // An entry of an older version does not say when the messages were read
+  const state = readFileSync(w.stateFile(), 'utf8')
+  ok(state.includes('"readAt"'), 'the entry does not say when the messages were read')
+  writeFileSync(w.stateFile(), state.replace(/"readAt": ?\d+,/g, ''))
+  has(await w.start(), 'Leave the three credit notes', 'what the user decided, with an entry of an older version')
+})
+// The rows as Claude Code 2.1.358 writes them, shortened
+const transcriptOf = (w) => {
+  const root = join(w.home, '.claude/projects')
+  const [file, ...more] = readdirSync(root).flatMap((d) => readdirSync(join(root, d)).map((f) => join(root, d, f)))
+  ok(file && !more.length, 'not one transcript')
+  return file
+}
+const typedRow = (w, content) => JSON.stringify({ isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content }, timestamp: new Date(Date.now() + w.shift).toISOString() }) + '\n'
+// 1.5 MB, as a tool's result
+const PICTURE = [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(1.5 * 1024 * 1024) } }] }]
+add('start', 'late-words-far', 'more was said after the handoff than is read of the transcript: a new chat is told that words may be missing, and still gets the state when the transcript is gone', async (w) => {
+  await lateResult(w)
+  const file = transcriptOf(w)
+  w.shift += 1000
+  appendFileSync(file, [typedRow(w, 'Do not merge, the numbers are wrong.'), ...[1, 2, 3].map(() => typedRow(w, PICTURE)), typedRow(w, 'Now the export.')].join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'the last 1, earlier ones may be missing: "Now the export."', 'a word that some may be missing')
+  rmSync(file)
+  const without = await w.start()
+  sound(w, without)
+  has(without, 'work went on after this')
+})
+add('start', 'late-words-none', 'what the user wrote after the handoff lies before the part that is read of the transcript: a new chat is told that it may be missing', async (w) => {
+  await lateResult(w)
+  const file = transcriptOf(w)
+  w.shift += 1000
+  const answered = JSON.stringify({ isSidechain: false, message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'The pictures are the same.' }] }, type: 'assistant', timestamp: new Date(Date.now() + w.shift).toISOString() }) + '\n'
+  appendFileSync(file, [typedRow(w, 'Do not merge, compare the pictures first.'), ...[1, 2, 3].map(() => typedRow(w, PICTURE)), answered].join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'What the user wrote there since may be missing here. Its last answer there: "The pictures are the same."', 'a word that the messages may be missing')
+})
+add('start', 'late-words-meanwhile', 'the user wrote while /handoff keep was at work, so the handoff does not cover it: a new chat reads it', async (w) => {
+  const c = await w.saved({
+    messages: WORK,
+    reply: () => {
+      w.shift += 30e3
+      appendFileSync(transcriptOf(w), typedRow(w, 'Do not merge, the numbers are wrong.'))
+      w.shift += 30e3
+      return handoff()
+    },
+  })
+  await c.fire('turn.start', { turnId: 'late' })
+  await c.fire('turn.complete', { turnId: 'late' })
+  await c.settle()
+  w.shift += 1000
+  appendFileSync(transcriptOf(w), typedRow(w, 'Thanks.'))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'in their words: "Do not merge, the numbers are wrong. / Thanks."', 'what the user wrote meanwhile')
 })
 add('start', 'taken-over', 'a chat went on with the handoff and made none of its own: a new chat is told so', async (w) => {
   await w.sent({ messages: WORK })
