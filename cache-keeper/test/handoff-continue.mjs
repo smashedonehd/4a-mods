@@ -7885,6 +7885,18 @@ await check('a close or an edit of an item another chat closed meanwhile touches
   assert.deepEqual(changeItems(items, { close: [{ n: 1, text: 'a menu', why: 'again' }] }, WHO), items)
 })
 
+await check('a close or an edit goes to the item of its number, and to one of another branch only by that number', () => {
+  // Of the same words: this chat's from a branch it was on before, and another chat's on this branch
+  const items = changeItems(changeItems([], { add: ['a menu'] }, { ...WHO, branch: 'two' }), { add: ['a menu'] }, { ...WHO, chat: 'c2' })
+  assert.equal(items.length, 2)
+  for (const change of [{ close: [{ n: 2, text: 'a menu', why: 'done' }] }, { edit: [{ n: 2, text: 'a menu', to: 'a page' }] }])
+    assert.deepEqual(changeItems(items, change, WHO).map((x) => !!x.closed || x.text !== 'a menu'), [false, true])
+  // The list was lost meanwhile and has another chat's item of these words, on another branch
+  const foreign = changeItems([], { add: ['a menu'] }, { chat: 'c2', branch: 'two', at: 1 })
+  assert.deepEqual(changeItems(foreign, { close: [{ n: 9, text: 'a menu', why: 'done' }] }, WHO), foreign)
+  assert.deepEqual(changeItems(foreign, { edit: [{ n: 9, text: 'a menu', to: 'a page' }] }, WHO)[0], foreign[0])
+})
+
 await check('a heading of the section that the model quotes elsewhere is not taken for it, by this chat or the next', () => {
   const quoted = (at) => HEADINGS.map((h) => (h.startsWith('## Deferred') ? `${h}\n- NEW: a page` : `${h}\nx`) + (h.startsWith(at) ? '\n## Deferred + open questions\n- CLOSE 1: quoted' : '')).join('\n\n')
   const known = changeItems([], { add: ['a menu'] }, WHO)
@@ -7909,6 +7921,20 @@ await check('what other chats left open takes the place of no warning in the tex
       assert.ok(text.length <= 2000)
       for (const part of ['\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${path}, ${size}: ${part}\n${text}`)
     }
+})
+
+await check('with no item of its own, a short "Pick up here" and long paths a chat still leaves every warning and both quotes', () => {
+  const long = (n) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(90, 'step '))
+  const quotes = 'Look at the rounding of each line. '.repeat(30)
+  // How long the quote and the paths are: where the quotes get least, and by the usual ones
+  for (const [size, path, plan] of [[100, 220, 110], [60, 220, 140], [1000, 60, 60]]) {
+    const p = (name, length = path) => `/${name}/`.padEnd(length, name)
+    const e = pickEntry(quotes.slice(0, size), { goal: quotes, title: 'Tax', plan: p('p', plan), handoff: p('h'), next: long(10), done: long(8), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
+    const items = [...long(9).map((text) => ['c9', 'main', 'other ' + text]), ['c8', 'gone', 'x']].map(([chat, branch, text], i) => ({ n: i + 1, text, was: [], chat, branch, at: T, closed: null }))
+    const text = textOf({ entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items }, { branch: 'feat/another', commit: SHA.b }, T, p('s'))
+    assert.ok(text.length <= 2000)
+    for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${size}, ${path}: ${part}\n${text}`)
+  }
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)
