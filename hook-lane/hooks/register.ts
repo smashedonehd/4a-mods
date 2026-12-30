@@ -254,7 +254,7 @@ export function matches(matcher: string | undefined, tool: string): boolean {
 
 // `python <file>`, started without a shell, with a place this mod can tell: what else stands in ${} only the command hook knows.
 const SCRIPT = /^(\$\{CLAUDE_PLUGIN_ROOT\}|[A-Za-z]:)?[\\/][^$]*\.py$/
-const OF_CODE_MODE = /\bREPL\b/ // its own tool reaches only a hook whose matcher spells the name, and this mod's has none
+const OF_CODE_MODE = /\bREPL\b/ // a guard of that mode's own tool stays a command: how a mod hears that tool was never seen, only read in the engine's types
 type Found = { found: Guard[]; hooks: any[] }
 const NONE: Found = { found: [], hooks: [] }
 /** The hooks of a plugin that the held python may answer, if it has a hook-lane.json. */
@@ -379,6 +379,23 @@ function tell($: Engine) {
  * all mods share hangs while the hook is under way, and the guards are off without a word. */
 const goOn = (_$: unknown, e: any, next: (e: any) => any) => next(e)
 
+/** Before a call: context-mode and the guards are asked beside whatever else is there. */
+async function guarded($: Engine, e: any, next: any) {
+  const asked = [await contextMode($, 'PreToolUse', e.tool), ...(await guardsFor($, e.tool))].filter((held) => held !== undefined)
+  if (asked.length === 0) return next(e)
+  const body = await bodyOf($, e)
+  const [rest, ...answers] = await Promise.all([next(e), ...asked.map((held) => verdict($, held, body, next.signal))])
+  return answers.reduce(join, rest)
+}
+
+/** When that fails, nobody knows what a guard would have said. */
+async function refuse($: Engine, e: any, next: any) {
+  const isGuarded = await guardsNow($).then((all) => all.length > 0, () => true)
+  if (!isGuarded) return next(e)
+  record($, { hook: 'guards', event: 'PreToolUse', tool: e.tool, why: messageOf(next.error) })
+  return { deny: refusal(e.tool, 'Hook Lane failed before the guards could answer, so this call was not checked and does not go through. Try it again.') }
+}
+
 export const register: Register = (on) => {
   on('plugin.register', async ($, e, next) => {
     if (e.name !== 'context-mode') {
@@ -423,18 +440,8 @@ export const register: Register = (on) => {
     if (e.agentId) agents.set(e.tool_use_id, e.agentId)
     try { return await next(e) } finally { agents.delete(e.tool_use_id) }
   }).catch(goOn)
-  on('classic.PreToolUse', async ($, e: any, next) => {
-    const asked = [await contextMode($, 'PreToolUse', e.tool), ...(await guardsFor($, e.tool))].filter((held) => held !== undefined)
-    if (asked.length === 0) return next(e)
-    const body = await bodyOf($, e)
-    const [rest, ...answers] = await Promise.all([next(e), ...asked.map((held) => verdict($, held, body, next.signal))])
-    return answers.reduce(join, rest)
-  }).catch(async ($, e, next) => {
-    const isGuarded = await guardsNow($).then((all) => all.length > 0, () => true)
-    if (!isGuarded) return next(e)
-    record($, { hook: 'guards', event: 'PreToolUse', tool: e.tool, why: messageOf(next.error) })
-    return { deny: refusal(e.tool, 'Hook Lane failed before the guards could answer, so this call was not checked and does not go through. Try it again.') }
-  })
+  on('classic.PreToolUse', guarded).catch(refuse)
+  on('classic.PreToolUse', { tool: 'REPL' as any }, guarded).catch(refuse) // Code Mode's own tool reaches only a hook that names it: for the guards of every tool
   on('classic.PostToolUse', async ($, e: any, next) => {
     const held = await contextMode($, 'PostToolUse', e.tool_name)
     if (!held) return next(e)

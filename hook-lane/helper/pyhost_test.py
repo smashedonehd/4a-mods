@@ -33,7 +33,6 @@ HOOKS = {
     'wrapped errors': "import io, sys\nsys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')\nprint('no, because', file=sys.stderr)\nsys.exit(2)\n",
     'flushed': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=out, flush=True)\n",
     'beyond a byte': "import sys\nprint('no, because', file=sys.stderr)\nsys.exit(-254)\n",  # 2 on POSIX
-    'loaded at the start': "import sys\nprint('sitecustomize' in sys.modules)\n",
     'on the path': "import path_module\npath_module.count += 1\nprint(path_module.count, path_module.WORD)\n",
 }
 # What the helper cannot do as a process of its own does it. It has to say so, and the lane asks the hook's own command.
@@ -86,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return os.path.join(hooks, name + '.py')
 
     open(os.path.join(chat, 'here.txt'), 'w').close()
-    for module in ('helper_module', '../lib/path_module', '../lib/sitecustomize'):
+    for module in ('helper_module', '../lib/path_module'):
         write(module, "count = 0\nWORD = 'one'\n")
     paths = {name: write(name, text) for name, text in HOOKS.items()}
 
@@ -120,7 +119,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ask(write(name, text), body) is None and helper.wait(10) == 1, (name, 'ends the helper, which the lane sees')
             helper = start()
         parked = write('parked', "import io, sys\nif not hasattr(sys, 'out'): sys.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=sys.out, flush=True)\n")
-        assert [list(ask(parked, '')) for _ in range(2)] == [['id', 'failed']] * 2, 'the second time the words go to the stream of the first'
+        assert list(ask(parked, '')) == ['id', 'failed'] and helper.wait(10) == 0, 'the next time the words would go to the stream of the first, so there is none'
+        early = write('../lib/sitecustomize', '')
+        helper = start()
+        assert list(ask(paths['none'], '')) == ['id', 'failed'], "a module of somebody's own that Python loads at its start is not read anew"
+        os.remove(early)
         extension = next(name for name in ('_queue', '_bz2', '_lzma') if os.path.isfile(importlib.util.find_spec(name).origin))
         shutil.copy(importlib.util.find_spec(extension).origin, ENV['PYTHONPATH'])
         helper.kill(), helper.wait()

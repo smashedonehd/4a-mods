@@ -31,7 +31,6 @@ OWN = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in (
     *map(sysconfig.get_path, ('stdlib', 'platstdlib', 'purelib', 'platlib')), os.path.join(sys.base_prefix, 'DLLs'),
     *site.getsitepackages(), site.getusersitepackages()) if p and p not in site.PREFIXES)
 HOST = sys.modules['__main__']
-START = dict(sys.modules)  # Python and this helper stand on these, wherever they lie
 compiled = {}
 streams = weakref.WeakSet()  # those somebody still holds
 doubts = []  # what happened in this question that would go another way in a process of its own
@@ -90,14 +89,19 @@ def code_of(script):
     return compiled[script][1]
 
 
+def is_foreign(module):
+    file = getattr(module, '__file__', None)
+    places = [file] if file else getattr(module, '__path__', ())  # a package without __init__.py has no file
+    return module is not HOST and any(not os.path.normcase(os.path.abspath(place)).startswith(OWN) for place in places)
+
+
+# A sitecustomize on PYTHONPATH or an import in a .pth file: a process of its own reads such a module anew before the hook, here it is loaded for good.
+STARTS_FOREIGN = any(map(is_foreign, list(sys.modules.values())))
+
+
 def forget():
     """Modules from outside Python's own folders (those beside the hook) are read anew each time, as in a new process."""
-    def is_foreign(name, module):
-        file = getattr(module, '__file__', None)
-        places = [file] if file else getattr(module, '__path__', ())  # a package without __init__.py has no file
-        return START.get(name) is not module and any(not os.path.normcase(os.path.abspath(place)).startswith(OWN) for place in places)
-
-    for name in [name for name, module in list(sys.modules.items()) if is_foreign(name, module)]:
+    for name in [name for name, module in list(sys.modules.items()) if is_foreign(module)]:
         del sys.modules[name]
     if 'logging' in sys.modules:  # its handlers write to the streams of this hook, and with one in place basicConfig does nothing
         root = sys.modules['logging'].root
@@ -166,7 +170,7 @@ def doubt(said):
         return 'descriptor 0 or 1 used'
     if doubts:
         return doubts[0]
-    if streams:  # by now nobody but a module that stays: the next hook would write its verdict into the old one
+    if streams:
         return 'a stream is still held'
     if said['code'] == 2 and not said['stderr'].strip() and '{' not in said['stdout']:
         return 'refused without a word'  # a program it started may have said why
@@ -178,7 +182,7 @@ for line in questions:
     set_traps()
     doubts.clear()
     try:
-        said = run(q['script'], q['body'].encode('utf-8'), {'CLAUDE_CODE_SESSION_ID': q['session'], 'CLAUDE_PLUGIN_ROOT': q['root']}, q.get('cwd'))
+        said = {'failed': 'Python loads a module from elsewhere at its start'} if STARTS_FOREIGN else run(q['script'], q['body'].encode('utf-8'), {'CLAUDE_CODE_SESSION_ID': q['session'], 'CLAUDE_PLUGIN_ROOT': q['root']}, q.get('cwd'))
     except BaseException as e:  # a crash of the hook, or trouble of the helper's own. The name alone: a message can hold what the hook was given
         said = {'failed': type(e).__name__}
     gc.collect()  # what a crash held goes now, and not in the middle of the next hook
@@ -187,3 +191,5 @@ for line in questions:
         said = {'failed': why}
     answers.write(json.dumps({'id': q['id'], **said}).encode('ascii') + b'\n')
     answers.flush()
+    if streams:
+        break  # only a module that stays can hold one by now, and the next hook would write its verdict into it

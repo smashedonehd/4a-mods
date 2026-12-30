@@ -18,7 +18,7 @@ async function admit(over: object | object[], files: Record<string, string> = {}
   const toasts: string[] = []
   const state: Record<string, any> = {}
   const $ = {
-    state: { get: async (ref: { key: string }) => ({ value: state[ref.key], version: 0 }), set: async (ref: { key: string }, value: unknown) => { state[ref.key] = value; return { isSet: true, version: 1 } } },
+    state: { get: async (ref: { key: string }) => ({ value: state[ref.key], version: 0 }), set: async (ref: { key: string }, value: unknown) => { if (JSON.stringify(value).includes('unwritable')) throw new Error('disk full'); state[ref.key] = value; return { isSet: true, version: 1 } } },
     fs: { exists: async (path: string) => path in files, read: async (path: string) => files[path], write: async (path: string, text: string) => { files[path] = text } },
     env: { get: async (name: string) => (name === 'HOME' ? '/h' : undefined) }, session: { id: async () => 's1' },
     ui: { log: () => {}, toast: (text: string) => { toasts.push(text); throw new TypeError('no toasts here') } },
@@ -29,7 +29,7 @@ async function admit(over: object | object[], files: Record<string, string> = {}
     e = { name: 'context-mode', version: '2.2.24', root: 'C:\\plugins\\context-mode', provenance: 'context-mode@mine', provides: { hooks: HOOKS, skills: ['a'] }, ...one }
     await hooks['plugin.register']?.($, e, (x: unknown) => { passed = x; return { allow: true } })
   }
-  if (isAtOnce) await Promise.all([over].flat().map(load))
+  if (isAtOnce) await Promise.allSettled([over].flat().map(load))
   else for (const one of [over].flat()) await load(one)
   for (let i = 0; i < 2; i++) await hooks['session.start']?.($, { cwd: '/' }, () => ({ cwd: '/' }))
   return { e, passed, toasts, state, files }
@@ -81,7 +81,13 @@ test('a guard whose place only the command hook knows stays one', async () => {
 })
 
 // From the engine's types: a call of Code Mode's own tool reaches only a hook whose matcher spells its name.
-test('a guard that names the tool of Code Mode stays a command, the lane would not hear that call', async () => {
+test('the lane listens for the tool of Code Mode by name, for the guards of every tool', () => {
+  const named: unknown[] = []
+  register(((event: string, matcher: unknown, fn?: unknown) => { if (fn) named.push([event, matcher]); return { catch: () => {} } }) as never, {})
+  expect(named).toEqual([['classic.PreToolUse', { tool: 'REPL' }]])
+})
+
+test('a guard that names the tool of Code Mode stays a command', async () => {
   const hooks = ['REPL', 'Bash|REPL', '^(Bash|REPL)$'].map((matcher) => python('C:/g/a.py', { matcher }))
   const { e, passed } = await admit({ ...GUARDED, provides: { hooks } }, { [OPT_IN]: '{}' })
   expect(passed).toEqual(e)
@@ -110,6 +116,11 @@ test('two plugins that register at the same time keep their guards both', async 
   const { state } = await admit([named('left'), named('right')], files, true)
   const later = (await admit(named('later'), files)).state // empty before: what it holds of the two is what the mod remembers
   for (const name of ['left', 'right']) expect([scripts(state, name), scripts(later, name)]).toEqual(Array(2).fill([`C:/plugins/${name}/a.py`]))
+})
+
+test('a plugin whose guards cannot be written down does not hold up the next one', async () => {
+  const { state } = await admit([named('unwritable'), named('next')], optIn('plugins/unwritable', 'plugins/next'), true)
+  expect([scripts(state, 'unwritable'), scripts(state, 'next')]).toEqual([[], ['C:/plugins/next/a.py']])
 })
 
 test('a plugin that is updated or reloaded loses the guards it had', async () => {
@@ -365,6 +376,15 @@ test("the plugin's own command is asked when the helper ends in the middle, and 
   isEnding = false
   expect((await bash($)).text).toBe('ran')
   expect([w.opened.length, w.ran.length]).toEqual([2, 1])
+})
+
+test('half an answer of a helper that is gone does not stand before the answers of the next', async ($, on) => {
+  let isEnding = true
+  const w = world(on, () => (isEnding ? (w.say({ stream: 'stdout', text: '{"id":' }), w.say({ exit: { code: 1, signal: null } })) : said(2, '', 'helper says no')))
+  await bash($)
+  isEnding = false
+  expect((await bash($)).text).toContain('helper says no')
+  expect(w.ran.length).toBe(1)
 })
 
 test('a helper that cannot be read any more is closed, not left behind', async ($, on) => {
