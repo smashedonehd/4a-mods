@@ -1,7 +1,9 @@
 # Run: python hook-lane/helper/pyhost_test.py
 # The helper on made-up hooks, each beside the same file started as a program of its own: both must say the same.
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,11 @@ HOOKS = {
     'at exit': "import atexit, sys\natexit.register(print, 'no')\nsys.exit(3)\n",
     'joined': "import threading\nt = threading.Thread(target=print, args=('no',))\nt.start()\nt.join()\n",
     'logged': "import logging, sys\nlogging.basicConfig(format='%(message)s')\nlogging.warning('no, because')\nlog = logging.getLogger('guard')\nif not log.handlers:\n    log.addHandler(logging.StreamHandler())\nlog.error('of that')\nsys.exit(2)\n",
+    'quieter': "import logging\nlogging.basicConfig(format='%(message)s')\nlogging.warning('no')\nlogging.getLogger().setLevel('ERROR')\n",
+    'wrapped errors': "import io, sys\nsys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')\nprint('no, because', file=sys.stderr)\nsys.exit(2)\n",
+    'flushed': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=out, flush=True)\n",
+    'beyond a byte': "import sys\nprint('no, because', file=sys.stderr)\nsys.exit(-254)\n",  # 2 on POSIX
+    'on the path': "import path_module\npath_module.count += 1\nprint(path_module.count, path_module.WORD)\n",
 }
 # What the helper cannot do as a process of its own does it. It has to say so, and the lane asks the hook's own command.
 NO_ANSWER = {
@@ -41,6 +48,13 @@ NO_ANSWER = {
     'caught child reads': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.stdin.read()'], capture_output=True)\n",
     'child writes': "import os\nos.system('echo no')\n",
     'keeps words back': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nout.write('no')\n",
+    # A process writes these out while it ends. Here they come after the answer, or never.
+    'module keeps words back': "import helper_module, io, sys\nhelper_module.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nhelper_module.out.write('no')\n",
+    'cycle keeps words back': "import io, sys\nclass Out: pass\no = Out()\no.me, o.out = o, io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\no.out.write('no')\n",
+    'sys.stdout keeps words back': "import io, sys\nclass Out:\n    def __init__(self, out): self.write, self.me = out.write, self\n    def flush(self): pass\nsys.stdout = Out(io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8'))\nprint('no')\n",
+    'says it as it goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\n",
+    'says it as a cycle goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\no.me = o\n",
+    'child says why': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.exit(\"because\")'])\nsys.exit(2)\n",
 }
 # A thread that is left ends it: what it prints later would stand in the next hook's answer.
 LEFT = {
@@ -59,7 +73,8 @@ def own(script, body, cwd):
 with tempfile.TemporaryDirectory() as tmp:
     tmp = os.path.realpath(tmp)
     chat, hooks = os.path.join(tmp, 'chat'), os.path.join(tmp, 'hooks')
-    os.mkdir(chat), os.mkdir(hooks)
+    ENV['PYTHONPATH'] = os.path.join(tmp, 'lib')
+    os.mkdir(chat), os.mkdir(hooks), os.mkdir(ENV['PYTHONPATH'])
 
     def write(name, text):
         with open(os.path.join(hooks, name + '.py'), 'w', encoding='utf-8') as f:
@@ -67,7 +82,8 @@ with tempfile.TemporaryDirectory() as tmp:
         return os.path.join(hooks, name + '.py')
 
     open(os.path.join(chat, 'here.txt'), 'w').close()
-    write('helper_module', "count = 0\nWORD = 'one'\n")
+    for module in ('helper_module', '../lib/path_module'):
+        write(module, "count = 0\nWORD = 'one'\n")
     paths = {name: write(name, text) for name, text in HOOKS.items()}
 
     def start():
@@ -99,6 +115,14 @@ with tempfile.TemporaryDirectory() as tmp:
         for name, text in LEFT.items():
             assert ask(write(name, text), body) is None and helper.wait(10) == 1, (name, 'ends the helper, which the lane sees')
             helper = start()
+        parked = write('parked', "import io, sys\nif not hasattr(sys, 'out'): sys.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=sys.out, flush=True)\n")
+        assert [list(ask(parked, '')) for _ in range(2)] == [['id', 'failed']] * 2, 'the second time the words go to the stream of the first'
+        extension = next(name for name in ('_queue', '_bz2', '_lzma') if os.path.isfile(importlib.util.find_spec(name).origin))
+        shutil.copy(importlib.util.find_spec(extension).origin, ENV['PYTHONPATH'])
+        helper.kill(), helper.wait()
+        helper = start()
+        loads = write('loads', f"try:\n    import {extension}\nexcept ImportError:\n    pass\nprint('no')\n")
+        assert [list(ask(loads, ''))[1] for _ in range(2)] == ['code', 'failed'], 'a C extension that does not load again would be taken for one that is missing'
         print('ok   what it cannot answer as a process does, it does not answer')
 
         kept = write('kept', "import os\nf = open('kept.txt', 'a')\nf.write('x')\ndef use(): return f\nprint(os.path.getsize('kept.txt'))\n")
@@ -109,10 +133,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ask(write(place + '/packed', 'from lib.deep import rules\nprint(rules.WORD)\n'), '')['stdout'].strip() == word, 'its own rules, as they are now'
         print('ok   files left open, packages without __init__.py')
 
-        write('helper_module', "count = 5\nWORD = 'changed'\n")
+        for module, hook in (('helper_module', 'beside'), ('../lib/path_module', 'on the path')):
+            write(module, "count = 5\nWORD = 'changed'\n")
+            assert ask(paths[hook], '')['stdout'].split() == ['6', 'changed'], ('a changed module counts at once', hook)
         changed = write('text', "print('changed')\n")
-        assert ask(paths['beside'], '')['stdout'].split() == ['6', 'changed'], 'a changed module beside the hook counts at once'
         assert ask(changed, '')['stdout'].split() == ['changed'], 'and so does a changed hook'
+        seen = os.stat(changed)
+        os.utime(write('text', "print('in the same moment')\n"), ns=(seen.st_atime_ns, seen.st_mtime_ns))
+        assert ask(changed, '')['stdout'].split() == ['in', 'the', 'same', 'moment'], 'also when only its size tells'
+        own_module = write('own module', "import colorsys\nprint(hasattr(colorsys, 'seen'))\ncolorsys.seen = 1\n")
+        assert [ask(own_module, '')['stdout'].strip() for _ in range(2)] == ['False', 'True'], "Python's own modules are loaded once"
 
         os.rename(chat, chat + '2')  # Windows refuses this while a process stands in the folder
         assert ask(paths['none'], '', chat)['code'] == 0, 'a folder that is gone costs nothing'

@@ -4,13 +4,18 @@
 # In: one JSON line { id, script, body, session, root, cwd } on stdin. Out: one line { id, code, stdout, stderr }, or { id, failed } wherever the hook
 # may have gone another way than in a process of its own. The hook can be a guard: the lane then asks its own command.
 import atexit
+import gc
 import io
 import json
 import os
+import site
 import sys
+import sysconfig
 import tempfile
 import threading
 import types
+import weakref
+from importlib.machinery import ExtensionFileLoader
 
 questions, answers = os.fdopen(os.dup(0), 'rb'), os.fdopen(os.dup(1), 'wb')
 # A hook that goes around sys.stdin and sys.stdout, or a program it starts, meets these at 0 and 1: one byte to read, and nothing written yet.
@@ -21,9 +26,16 @@ TRAPS[0].flush()
 FORMS = {name: {'encoding': s.encoding, 'errors': s.errors} for name in ('stdin', 'stdout', 'stderr') for s in (getattr(sys, name),)}
 STREAMS = sys.stdin, sys.stdout, sys.stderr
 PATH = sys.path[1:]  # without the helper's own folder
-OWN = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in PATH if p)
+# Python's own folders and those pip installs into. Not all of sys.path: what PYTHONPATH or a .pth file adds to it is somebody's own work.
+OWN = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in (
+    *map(sysconfig.get_path, ('stdlib', 'platstdlib', 'purelib', 'platlib')), os.path.join(sys.base_prefix, 'DLLs'),
+    *site.getsitepackages(), site.getusersitepackages()) if p and p not in site.PREFIXES)
 HOST = sys.modules['__main__']
+START = dict(sys.modules)  # Python and this helper stand on these, wherever they lie
 compiled = {}
+streams = weakref.WeakSet()  # those somebody still holds
+doubts = []  # what happened in this question that would go another way in a process of its own
+loaded = set()  # C extensions
 
 
 class Stream(io.BytesIO):
@@ -32,9 +44,25 @@ class Stream(io.BytesIO):
     def __init__(self, number, data=b''):
         super().__init__(data)
         self.number = number
+        streams.add(self)
 
     def fileno(self):
         return self.number
+
+    def end(self):
+        """The answer is taken. A process also writes out what a wrapper still keeps, or prints what a __del__ says, in an order only a process knows."""
+        self.write, self.close = lambda data: doubts.append('words after its end'), lambda: None  # one wrapper that goes may not close it to the words of the next
+
+
+def create_module(self, spec, create=ExtensionFileLoader.create_module):
+    """Many a C extension that is forgotten and loaded again breaks, and a hook can take the error for leave to let the call go."""
+    if (self.name, self.path) in loaded:
+        doubts.append('a C extension loaded twice')
+    loaded.add((self.name, self.path))
+    return create(self, spec)
+
+
+ExtensionFileLoader.create_module = create_module
 
 
 def set_traps():
@@ -46,7 +74,11 @@ def set_traps():
 
 def is_untouched():
     """The place in a file is shared with whoever inherits it, so a program the hook started shows here as well."""
-    return all(os.path.sameopenfile(trap.fileno(), fd) for fd, trap in enumerate(TRAPS)) and os.lseek(0, 0, os.SEEK_CUR) == 0 and os.fstat(1).st_size == 0
+    try:
+        sys.stdout.flush()  # the helper's own: what went as the hook was let go of may have printed there
+        return all(os.path.sameopenfile(trap.fileno(), fd) for fd, trap in enumerate(TRAPS)) and os.lseek(0, 0, os.SEEK_CUR) == 0 and os.fstat(1).st_size == 0
+    except OSError:
+        return False  # closed
 
 
 def code_of(script):
@@ -61,12 +93,12 @@ def code_of(script):
 
 def forget():
     """Modules from outside Python's own folders (those beside the hook) are read anew each time, as in a new process."""
-    def is_foreign(module):
+    def is_foreign(name, module):
         file = getattr(module, '__file__', None)
         places = [file] if file else getattr(module, '__path__', ())  # a package without __init__.py has no file
-        return module is not HOST and any(not os.path.normcase(os.path.abspath(place)).startswith(OWN) for place in places)
+        return START.get(name) is not module and any(not os.path.normcase(os.path.abspath(place)).startswith(OWN) for place in places)
 
-    for name in [name for name, module in list(sys.modules.items()) if is_foreign(module)]:
+    for name in [name for name, module in list(sys.modules.items()) if is_foreign(name, module)]:
         del sys.modules[name]
     if 'logging' in sys.modules:  # its handlers write to the streams of this hook, and with one in place basicConfig does nothing
         root = sys.modules['logging'].root
@@ -99,7 +131,7 @@ def run(script, body, extra, cwd):
             exec(program, main.__dict__)
         except SystemExit as end:
             if isinstance(end.code, int):
-                code = end.code
+                code = end.code & (0xFF if os.name == 'posix' else 0xFFFFFFFF)  # what the system keeps of it
             elif end.code is not None:
                 print(end.code, file=sys.stderr)
                 code = 1
@@ -109,29 +141,48 @@ def run(script, body, extra, cwd):
         # As at the end of a process: what the hook registered may print the verdict, and what it left open is written out.
         atexit._run_exitfuncs()
         sys.stdout.flush()
-        main.__dict__.clear()
-        return {'code': code, 'stdout': out.getvalue().decode('utf-8', 'replace'), 'stderr': err.getvalue().decode('utf-8', 'replace')}
+        sys.stderr.flush()
+        said = {'code': code, 'stdout': out.getvalue().decode('utf-8', 'replace'), 'stderr': err.getvalue().decode('utf-8', 'replace')}
+        out.end()
+        err.end()
+        return said
     finally:
         atexit._clear()  # after a crash
+        main.__dict__.clear()
+        forget()
+        gc.collect()  # while the streams are still the hook's
         os.chdir('/')  # Windows does not delete a folder some process stands in, and a chat's folder can be a worktree
         sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__ = STREAMS
         sys.modules['__main__'] = HOST
-        sys.path[:] = PATH
-        forget()
         if dict(os.environ) != before:
             os.environ.clear()
             os.environ.update(before)
+
+
+def doubt(said):
+    """Why a process of its own may have said something else."""
+    if not is_untouched():
+        return 'descriptor 0 or 1 used'
+    if doubts:
+        return doubts[0]
+    if streams:  # by now nobody but a module that stays: the next hook would write its verdict into the old one
+        return 'a stream is still held'
+    if said['code'] == 2 and not said['stderr'].strip() and '{' not in said['stdout']:
+        return 'refused without a word'  # a program it started may have said why
 
 
 os.chdir('/')
 for line in questions:
     q = json.loads(line)
     set_traps()
+    doubts.clear()
     try:
         said = run(q['script'], q['body'].encode('utf-8'), {'CLAUDE_CODE_SESSION_ID': q['session'], 'CLAUDE_PLUGIN_ROOT': q['root']}, q.get('cwd'))
-        if not is_untouched():
-            said = {'failed': 'descriptor 0 or 1 used'}
     except BaseException as e:  # a crash of the hook, or trouble of the helper's own. The name alone: a message can hold what the hook was given
         said = {'failed': type(e).__name__}
+    gc.collect()  # what a crash or sys.stdout held goes now, and not in the middle of the next hook
+    gc.freeze()  # what is left stays: the next collection passes it over, else each takes 1 ms
+    if 'failed' not in said and (why := doubt(said)):
+        said = {'failed': why}
     answers.write(json.dumps({'id': q['id'], **said}).encode('ascii') + b'\n')
     answers.flush()
