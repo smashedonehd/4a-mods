@@ -12,9 +12,9 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad, fileStamp } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, broughtItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, saidSince, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, broughtItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 import { changeItems, closedNotes, openFor, shownOf, oneSection, othersFacts, othersLine, changesIn, openSection, withSection, itemsOfEntries } from './items.mjs'
-import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, entryFor, stateText } from './state.mjs'
 
 const MIN = 60000
 const HEARTBEAT_EVERY = 30000
@@ -1926,9 +1926,24 @@ async function newChatState($, cwd) {
     home = home || (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
     if (!home) return ''
     const git = await gitPlace($, cwd)
-    return git ? stateText(await stateOf($, git.repo), git, await $.clock.now(), stateFile(git.repo)) : ''
+    if (!git) return ''
+    const state = await stateOf($, git.repo)
+    return stateText(state, git, await $.clock.now(), stateFile(git.repo), await saidIn($, entryFor(state, git)))
   } catch {
     return ''
+  }
+}
+
+// What was said in this entry's chat after its handoff, null when nothing was or it cannot be read.
+// shortcut: the transcript's last 4 MiB, more when a chat goes on for longer than that after a handoff
+async function saidIn($, e) {
+  if (!e || !e.wentOn || !e.since) return null
+  try {
+    const { size } = await $.fs.stat(e.since)
+    const said = saidSince(String(await $.fs.read(e.since, { offset: Math.max(0, size - SCAN_READ), length: SCAN_READ })), e.at)
+    return said.words.length || said.answer ? said : null
+  } catch {
+    return null
   }
 }
 

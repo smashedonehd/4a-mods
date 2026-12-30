@@ -5,11 +5,11 @@
 import assert from 'node:assert/strict'
 import {
   normalizePath, commandPaths, rankFiles, gatherFacts, runningAgents, openTasks, redact, draftText, forkPrompt, cleanReply,
-  missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
+  missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, saidSince, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
 import { changeItems, changesIn, closedNotes, itemsOfEntries, oneSection, openFor, openSection, withSection } from '../hooks/items.mjs'
-import { pathKey, isThin, stateEntry, readState, writeState, stateText as textOf } from '../hooks/state.mjs'
+import { pathKey, isThin, stateEntry, readState, writeState, entryFor, stateText as textOf } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
 let passed = 0
@@ -7936,6 +7936,77 @@ await check('with no item of its own, a short "Pick up here" and long paths a ch
     assert.ok(text.length <= 2000)
     for (const part of ['\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${size}, ${path}: ${part}\n${text}`)
   }
+})
+
+// Rows as Claude Code 2.1.358 wrote them, shortened
+const typedAt = (at, content, more = {}) => JSON.stringify({ isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content }, timestamp: new Date(at).toISOString(), ...more })
+const answeredAt = (at, content, more = {}) => JSON.stringify({ isSidechain: false, message: { id: 'msg_1', type: 'message', role: 'assistant', content }, type: 'assistant', timestamp: new Date(at).toISOString(), ...more })
+const answer = (text) => [{ type: 'text', text }]
+
+await check('what was said in a chat after its handoff: the words of the user and the last answer, nothing from before, no agent, no handoff, no key', () => {
+  const key = 'ghp_' + 'a1B2'.repeat(9)
+  const rows = [
+    '{"type":"assistant","message":{"content":[{"type":"te',
+    typedAt(T - 2, 'Fix the tax.'),
+    answeredAt(T - 1, answer('Fixed.')),
+    typedAt(T + 1, `${HANDOFF_LEAD}\n\n${GOOD}`),
+    typedAt(T + 2, 'Run the check.'),
+    answeredAt(T + 3, answer('It runs.')),
+    typedAt(T + 4, [{ type: 'tool_result', tool_use_id: 't1', content: '3 are wrong' }]),
+    typedAt(T + 5, 'An order to an agent.', { isSidechain: true }),
+    typedAt(T + 6, `Leave the three. The key is ${key}`),
+    answeredAt(T + 7, answer(`Left, with ${key}.`)),
+    answeredAt(T + 8, [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }]),
+    answeredAt(T + 9, answer('An agent says.'), { isSidechain: true }),
+  ]
+  const { words, answer: last } = saidSince(rows.join('\n'), T)
+  assert.equal(words.length, 2, words.join(' | '))
+  assert.equal(words[0], 'Run the check.')
+  assert.match(words[1], /^Leave the three\./)
+  assert.match(last, /^Left, with /)
+  assert.ok(![...words, last].join().includes(key))
+  assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '' })
+})
+
+await check('the text for a new chat quotes what was said after the handoff right behind the next step', () => {
+  const e = pickEntry('Run the check.', { wentOn: true, since: '/t/c1.jsonl' })
+  const text = (said, more = {}) => textOf({ entries: [{ ...e, ...more }] }, MAIN, T, '/s.json', said)
+  const said = { words: ['Run the check.', 'Leave the three.\nThe export is next.'], answer: 'Three are left.' }
+  assert.ok(text(said).includes(`
+Where that chat stopped, in its words: "Run the check."
+That step and those below may be done already: work went on after this was written. The last of it follows. All of it is in the transcript /t/c1.jsonl.
+What the user wrote there since, in their words: "Run the check. / Leave the three. The export is next."
+Its last answer there: "Three are left."
+`), text(said))
+  // The newest message stays where not all of them have room
+  const many = text({ words: [...Array.from({ length: 40 }, (_, i) => `Message ${i}, of some length.`), 'The last one.'], answer: '' })
+  assert.match(many, /since, in their words: "Message \d+, .* \/ The last one\."/)
+  assert.ok(!many.includes('Message 0,'))
+  assert.match(text({ words: ['Leave the three. ' + 'And more of it. '.repeat(90)], answer: 'Yes.' }), /since, in their words \(shortened\): "Leave the three\. .* …"\nIts last answer there: "Yes\."/)
+  // Only one of the two, and an entry whose chat did not go on
+  assert.ok(!text({ words: [], answer: 'Merged.' }).includes('the user wrote there since'))
+  assert.ok(!text(said, { wentOn: false }).includes('Leave the three'))
+  assert.equal(entryFor({ entries: [e, { ...e, branch: 'two', at: T + 1 }] }, MAIN), e)
+  assert.equal(entryFor({ entries: [] }, MAIN), undefined)
+})
+
+await check('what was said after the handoff takes no place of a warning, a path or a quote, and has no room where they need it', () => {
+  const long = (n, size) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(size, 'step '))
+  const quotes = 'Look at the rounding of each line. '.repeat(30)
+  let quoted = 0
+  for (let path = 5; path <= 260; path += 5)
+    for (const size of [1, 40, 300, 3000]) {
+      const p = (name) => `/${name}/`.padEnd(path, name)
+      const e = pickEntry(quotes, { goal: quotes, title: 'Tax', plan: p('p'), handoff: p('h'), next: long(10, 90), done: long(8, 90), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
+      const state = { entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items: [{ n: 1, text: 'x', was: [], chat: 'c8', branch: 'gone', at: T, closed: null }] }
+      const git = { branch: 'feat/another', commit: SHA.b }
+      const [bare, text] = [null, { words: long(3, size), answer: 'done '.repeat(size) }].map((said) => textOf(state, git, T, p('s'), said))
+      assert.ok(text.length <= 2000, `${path}, ${size}: ${text.length}`)
+      for (const part of ['\nFull handoff: ', '\nPlan file: ', p('t'), '\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nSteps not done then', '\nThat chat ran on ', '\nOpen items of branches not named here: 1']) assert.ok(!bare.includes(part) || text.includes(part), `${path}, ${size}: ${part}\n${text}`)
+      assert.equal(text.includes('The last of it follows'), /since, in their words|Its last answer there/.test(text))
+      quoted += text.includes('The last of it follows')
+    }
+  assert.ok(quoted > 20, String(quoted))
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)

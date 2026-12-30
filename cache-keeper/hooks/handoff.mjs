@@ -1034,6 +1034,25 @@ export function parseTranscript(jsonl) {
   return out
 }
 
+// What was said in a chat after `since` (ms), from its transcript's last part: { words } the
+// user's messages, oldest first, without a handoff sent there, and { answer } Claude's last one, '' for none. Secrets are out
+export function saidSince(jsonl, since) {
+  const isLater = (at) => Date.parse(at) > since
+  const words = ownWords(userRows(jsonl).filter((row) => isLater(row.at) && !handoffIn(row.text).handoff))
+  let answer = ''
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes('"assistant"')) continue
+    try {
+      const row = JSON.parse(line)
+      if (row.type === 'assistant' && !row.isSidechain && isLater(row.timestamp)) answer = contentText(row.message.content).trim() || answer
+    } catch {
+      // half a row, where the part begins
+    }
+  }
+  const clean = (text) => redact(text.replace(BARE_KEY, SECRET)).text
+  return { words: words.map(clean), answer: clean(answer) }
+}
+
 // ---- the session's goal (/goal) -----------------------------------------------
 
 // What a transcript JSONL last says about the session's goal: { at, condition },

@@ -10,7 +10,7 @@
 // Every scenario runs, whatever the others do. The run fails only when the code beside this file
 // does not end as `expected` says: a new fault, or a known one that is gone, whose entry then goes.
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -665,9 +665,26 @@ add('start', 'late-result', 'a result came into the chat after its handoff: a ne
   const text = await w.start()
   sound(w, text)
   const rows = text.split('\n')
-  const [, transcript] = /^That step and those below may be done already: work went on after this was written, .* in the transcript (.+)\.$/.exec(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1]) || []
+  const [, transcript] = /^That step and those below may be done already: work went on after this was written.* in the transcript (.+)\.$/.exec(rows[rows.findIndex((r) => r.includes(PICK_UP)) + 1]) || []
   ok(transcript, 'the next step has no word beside it that it may be done')
   ok(existsSync(transcript), 'the transcript is not where the text says')
+})
+add('start', 'late-words', 'the user decided something after the handoff, and no commit tells it: a new chat reads the decision and the last answer', async (w) => {
+  await lateResult(w)
+  const [, transcript] = / in the transcript (.+)\.\n/.exec(await w.start()) || []
+  ok(transcript, 'no transcript is named')
+  const at = new Date(Date.now() + w.shift + 1000).toISOString()
+  // As Claude Code 2.1.358 writes them, shortened
+  const rows = [
+    { isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content: 'Leave the three credit notes as they are. The export is next.' }, timestamp: at },
+    { isSidechain: false, message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Three do not match, and I leave them.' }] }, type: 'assistant', timestamp: at },
+  ]
+  appendFileSync(transcript, rows.map((r) => JSON.stringify(r) + '\n').join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'Leave the three credit notes', 'what the user decided')
+  has(text, 'Three do not match', 'the last answer')
+  has(text, PICK_UP, 'the next step')
 })
 add('start', 'taken-over', 'a chat went on with the handoff and made none of its own: a new chat is told so', async (w) => {
   await w.sent({ messages: WORK })
