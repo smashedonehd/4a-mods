@@ -80,6 +80,13 @@ test('a guard whose place only the command hook knows stays one', async () => {
   expect(passed).toEqual(e)
 })
 
+// From the engine's types: a call of Code Mode's own tool reaches only a hook whose matcher spells its name.
+test('a guard that names the tool of Code Mode stays a command, the lane would not hear that call', async () => {
+  const hooks = ['REPL', 'Bash|REPL', '^(Bash|REPL)$'].map((matcher) => python('C:/g/a.py', { matcher }))
+  const { e, passed } = await admit({ ...GUARDED, provides: { hooks } }, { [OPT_IN]: '{}' })
+  expect(passed).toEqual(e)
+})
+
 // The variables of the module last from test to test, so each of these has a plugin name of its own.
 const named = (name: string, folder = 'plugins', from = `${name}@mine`) => ({ ...GUARDED, name, root: `C:\\${folder}\\${name}`, provenance: from, provides: { hooks: [python('${CLAUDE_PLUGIN_ROOT}/a.py')] } })
 const optIn = (...folders: string[]) => Object.fromEntries(folders.map((folder) => [`C:/${folder}/hook-lane.json`, '{}']))

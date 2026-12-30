@@ -254,12 +254,13 @@ export function matches(matcher: string | undefined, tool: string): boolean {
 
 // `python <file>`, started without a shell, with a place this mod can tell: what else stands in ${} only the command hook knows.
 const SCRIPT = /^(\$\{CLAUDE_PLUGIN_ROOT\}|[A-Za-z]:)?[\\/][^$]*\.py$/
+const OF_CODE_MODE = /\bREPL\b/ // its own tool reaches only a hook whose matcher spells the name, and this mod's has none
 type Found = { found: Guard[]; hooks: any[] }
 const NONE: Found = { found: [], hooks: [] }
 /** The hooks of a plugin that the held python may answer, if it has a hook-lane.json. */
 async function guardsOf($: Engine, e: any): Promise<Found> {
   const root = e.root.replaceAll('\\', '/')
-  const hooks = e.provides.hooks.filter((h: any) => h.type === 'command' && h.event === 'PreToolUse' && h.command === 'python' && h.args?.length === 1 && SCRIPT.test(h.args[0]))
+  const hooks = e.provides.hooks.filter((h: any) => h.type === 'command' && h.event === 'PreToolUse' && h.command === 'python' && h.args?.length === 1 && SCRIPT.test(h.args[0]) && !OF_CODE_MODE.test(h.matcher ?? ''))
   if (hooks.length === 0 || !(await $.fs.exists(root + '/hook-lane.json'))) return NONE
   const { own = {} } = JSON.parse(await $.fs.read(root + '/hook-lane.json'))
   const found = hooks.map((h: any) => {
