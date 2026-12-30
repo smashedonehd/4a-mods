@@ -686,6 +686,47 @@ add('start', 'late-words', 'the user decided something after the handoff, and no
   has(text, 'Three do not match', 'the last answer')
   has(text, PICK_UP, 'the next step')
 })
+// The rows as Claude Code 2.1.358 writes them, shortened
+const transcriptOf = (w) => {
+  const root = join(w.home, '.claude/projects')
+  const [file, ...more] = readdirSync(root).flatMap((d) => readdirSync(join(root, d)).map((f) => join(root, d, f)))
+  ok(file && !more.length, 'not one transcript')
+  return file
+}
+const typedRow = (w, content) => JSON.stringify({ isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content }, timestamp: new Date(Date.now() + w.shift).toISOString() }) + '\n'
+add('start', 'late-words-far', 'more was said after the handoff than is read of the transcript: a new chat is told that words may be missing, and still gets the state when the transcript is gone', async (w) => {
+  await lateResult(w)
+  const file = transcriptOf(w)
+  w.shift += 1000
+  const picture = [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(1.5 * 1024 * 1024) } }] }]
+  appendFileSync(file, [typedRow(w, 'Do not merge, the numbers are wrong.'), ...[1, 2, 3].map(() => typedRow(w, picture)), typedRow(w, 'Now the export.')].join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'the last 1, earlier ones may be missing: "Now the export."', 'a word that some may be missing')
+  rmSync(file)
+  const without = await w.start()
+  sound(w, without)
+  has(without, 'work went on after this')
+})
+add('start', 'late-words-meanwhile', 'the user wrote while /handoff keep was at work, so the handoff does not cover it: a new chat reads it', async (w) => {
+  const c = await w.saved({
+    messages: WORK,
+    reply: () => {
+      w.shift += 30e3
+      appendFileSync(transcriptOf(w), typedRow(w, 'Do not merge, the numbers are wrong.'))
+      w.shift += 30e3
+      return handoff()
+    },
+  })
+  await c.fire('turn.start', { turnId: 'late' })
+  await c.fire('turn.complete', { turnId: 'late' })
+  await c.settle()
+  w.shift += 1000
+  appendFileSync(transcriptOf(w), typedRow(w, 'Thanks.'))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'in their words: "Do not merge, the numbers are wrong. / Thanks."', 'what the user wrote meanwhile')
+})
 add('start', 'taken-over', 'a chat went on with the handoff and made none of its own: a new chat is told so', async (w) => {
   await w.sent({ messages: WORK })
   has(await w.start(), 'work went on after this', 'a word that the work went on')

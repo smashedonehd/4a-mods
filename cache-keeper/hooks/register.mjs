@@ -12,7 +12,7 @@
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
 import { tokens, minutes, clock, clip, basename, pad, fileStamp } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, saidSince, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, broughtItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, saidSince, LATE_WORDS, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, broughtItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
 import { changeItems, closedNotes, openFor, shownOf, oneSection, othersFacts, othersLine, changesIn, openSection, withSection, itemsOfEntries } from './items.mjs'
 import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, entryFor, stateText } from './state.mjs'
 
@@ -966,6 +966,7 @@ async function runPipeline($, after = 'ask') {
   try {
     if (!(await keepDue($))) return // a newer module writes it
     now = await $.clock.now()
+    const readAt = now
     // Read alongside the steps; it never rejects
     const planP = activePlan($)
     const listP = listedItems($)
@@ -1040,7 +1041,7 @@ async function runPipeline($, after = 'ask') {
       // Alongside: a slow git holds up neither the handoff nor the clear
       if (stateOn) {
         const running = [...agents.map((a) => `subagent ${a.id}: ${a.description || a.type}`), ...facts.shells.filter((s) => !s.killed).map((s) => `background command ${s.id}: ${s.what}`)]
-        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), changes, chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
+        void saveState($, { text, path: out.path, plan: facts.plan, tasks: openTasks(messages), changes, chat: chat.id, thin: !read.isCut && isThin({ messages, words: g.words, from }), running, readAt, ran: { model: S.model, effort: S.effort, mode: S.mode } }, from)
       }
       return { ...out, text, secrets: words.reduce((n, w) => n + w.count, red.count) }
     }, (s) => plural(wordCount(s.text), 'word') + (s.secrets ? `, ${plural(s.secrets, 'secret')} removed` : ''))
@@ -1156,7 +1157,7 @@ export function firstReply(at, path) {
 
 // The head, its first line saying that the handoff's last n messages of the user are new
 export function withLate(head, n) {
-  const late = n > 1 ? `The last ${n} messages under "The user's own words" I sent after this handoff was written: it does not cover them, they are my newest and come first.` : `The last message under "The user's own words" I sent after this handoff was written: it does not cover it, it is my newest and comes first.`
+  const late = n > 1 ? `The last ${n} messages ${LATE_WORDS} it does not cover them, they are my newest and come first.` : `The last message ${LATE_WORDS} it does not cover it, it is my newest and comes first.`
   return n ? head.replace(/(?=\n|$)/, ' ' + late) : head
 }
 
@@ -1935,12 +1936,15 @@ async function newChatState($, cwd) {
 }
 
 // What was said in this entry's chat after its handoff, null when nothing was or it cannot be read.
-// shortcut: the transcript's last 4 MiB, more when a chat goes on for longer than that after a handoff
+// shortcut: the transcript's last 4 MiB, and the text says when that may not be all of it. More
+// would hardly show: the text has room for the last few messages
 async function saidIn($, e) {
   if (!e || !e.wentOn || !e.since) return null
   try {
     const { size } = await $.fs.stat(e.since)
-    const said = saidSince(String(await $.fs.read(e.since, { offset: Math.max(0, size - SCAN_READ), length: SCAN_READ })), e.at)
+    const offset = Math.max(0, size - SCAN_READ)
+    // An entry of an older version has no readAt
+    const said = saidSince(String(await $.fs.read(e.since, { offset, length: SCAN_READ })), e.readAt || e.at, offset > 0)
     return said.words.length || said.answer ? said : null
   } catch {
     return null

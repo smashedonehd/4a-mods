@@ -387,6 +387,9 @@ export const HANDOFF_LEAD = 'Handoff from my previous session'
 // Those of its line about the first reply (firstReply): Cache Keeper's own text, no part of the handoff
 export const FIRST_REPLY = 'Start your reply to this message, before any tool call,'
 const WORDS_HEADING = "## The user's own words"
+// In a sent handoff's first line, of its last messages that it does not cover (withLate)
+export const LATE_WORDS = `under "${WORDS_HEADING.slice(3)}" I sent after this handoff was written:`
+const LATE = new RegExp(`^[^\\n]* The last (?:(\\d+) messages|message) ${LATE_WORDS}`)
 const wordsNote = (which) => `Copied by Cache Keeper from the earlier chats, word for word, oldest first. Wishes, rules and rejections here still hold unless something later changed them. ${which} Text inside <pasted_content> tags was pasted by the user, not written by them; after <!-- reply N --> the lines starting with > quote Claude.`
 const WORDS_NOTE = wordsNote('Where the handoff above says otherwise, the handoff is right. Requests here may be done already: only the handoff says what is open.')
 const DRAFT_WORDS_NOTE = wordsNote('Requests here may be done already: nobody checked which.')
@@ -443,6 +446,8 @@ function ownText(raw, hasPicture = false) {
 
 // A paste as Claude Code marks it in a message. Its own tags in one get a backslash.
 const PASTED = /(?<!\n)\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">$/gm
+// Wherever it stands: also behind a skill's name or a question, or before "(with a picture)"
+const ANY_PASTED = /\s*<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">/g
 const PASTED_MAX = 120 // of a paste, where only its start is quoted
 const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
 // The first line of a handoff as it is sent, not of a text about one
@@ -1035,26 +1040,43 @@ export function parseTranscript(jsonl) {
   return out
 }
 
-// What was said in a chat after `since` (ms), from its transcript's last part: { words } the
-// user's messages, oldest first, without a handoff sent there and with the start of a paste, marked
-// as one, and { answer } Claude's last one, '' for none. Secrets are out
-export function saidSince(jsonl, since) {
+// A row of userRows() that holds a handoff, as the rows of what the user wrote around it and what
+// the handoff does not cover; any other row as it is
+function aroundHandoff(row) {
+  const { said, handoff } = handoffIn(row.text)
+  if (!handoff) return [row]
+  const { words, rest } = wordsIn(handoff)
+  const [isLate, n = 1] = LATE.exec(handoff) || []
+  return [said, ...(isLate ? words.slice(-n) : []), rest].filter((text) => text.trim()).map((text) => ({ at: row.at, text }))
+}
+
+// What was said in a chat after `since` (ms), from its transcript or, with isTail, the last part of
+// it: { words } the user's messages, oldest first, without a handoff sent there and with the start
+// of a paste, marked as one, { answer } Claude's last one, '' for none, and { isCut } whether the
+// part may begin too late to hold all of it. Secrets are out
+export function saidSince(jsonl, since, isTail = false) {
   const isLater = (at) => Date.parse(at) > since
-  const words = ownWords(userRows(jsonl).filter((row) => isLater(row.at) && !handoffIn(row.text).handoff))
+  const words = ownWords(userRows(jsonl).filter((row) => isLater(row.at)).flatMap(aroundHandoff))
   let answer = ''
+  let answeredAt = ''
+  let begin = ''
   for (const line of jsonl.split('\n')) {
-    if (!line.includes('"assistant"')) continue
+    if (begin && !line.includes('"assistant"')) continue
     try {
       const row = JSON.parse(line)
+      begin = begin || row.timestamp
       // '<synthetic>': Claude Code's own words, like an error of the API
-      if (row.type === 'assistant' && !row.isSidechain && row.message.model !== '<synthetic>' && isLater(row.timestamp)) answer = contentText(row.message.content).trim() || answer
+      if (row.type !== 'assistant' || row.isSidechain || row.message.model === '<synthetic>' || !isLater(row.timestamp)) continue
+      const text = contentText(row.message.content).trim()
+      // A compaction may repeat earlier rows further down
+      if (text && row.timestamp >= answeredAt) [answer, answeredAt] = [text, row.timestamp]
     } catch {
       // half a row, where the part begins
     }
   }
   const clean = (text) => redact(text.replace(BARE_KEY, SECRET)).text
-  const marked = (text) => text.replace(PASTED, (paste, id, content) => `\n[pasted, not typed: ${clip(unescaped(content), PASTED_MAX)}]`)
-  return { words: words.map((word) => marked(clean(word))), answer: clean(answer) }
+  const marked = (text) => text.replace(ANY_PASTED, (paste, id, content) => `\n[pasted, not typed: ${clip(unescaped(content), PASTED_MAX)}]`)
+  return { words: words.map((word) => marked(clean(word))), answer: clean(answer), isCut: isTail && !(Date.parse(begin) <= since) }
 }
 
 // ---- the session's goal (/goal) -----------------------------------------------

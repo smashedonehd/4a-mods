@@ -7945,6 +7945,7 @@ const answer = (text) => [{ type: 'text', text }]
 
 await check('what was said in a chat after its handoff: the words of the user and the last answer, nothing from before, no agent, no handoff, no key', () => {
   const key = 'ghp_' + 'a1B2'.repeat(9)
+  const bare = 'c3D4'.repeat(9)
   const rows = [
     '{"type":"assistant","message":{"content":[{"type":"te',
     typedAt(T - 2, 'Fix the tax.'),
@@ -7955,7 +7956,9 @@ await check('what was said in a chat after its handoff: the words of the user an
     typedAt(T + 4, [{ type: 'tool_result', tool_use_id: 't1', content: '3 are wrong' }]),
     typedAt(T + 5, 'An order to an agent.', { isSidechain: true }),
     typedAt(T + 6, `Leave the three. The key is ${key}`),
-    answeredAt(T + 7, answer(`Left, with ${key}.`)),
+    answeredAt(T + 7, answer(`Left, with ${key} and ${bare}.`)),
+    // A compaction repeats an earlier row
+    answeredAt(T + 3, answer('It runs.')),
     answeredAt(T + 8, [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }]),
     answeredAt(T + 9, answer('An agent says.'), { isSidechain: true }),
     // Claude Code's own words, an error of the API too
@@ -7966,11 +7969,30 @@ await check('what was said in a chat after its handoff: the words of the user an
   assert.equal(words[0], 'Run the check.')
   assert.match(words[1], /^Leave the three\./)
   assert.match(last, /^Left, with /)
-  assert.ok(![...words, last].join().includes(key))
-  assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '' })
+  assert.ok(![key, bare].some((k) => [...words, last].join().includes(k)))
+  assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '', isCut: false })
+  // The last part of a transcript: it holds all when it begins before the handoff
+  assert.deepEqual([rows, rows.slice(4), rows.slice(0, 1)].map((part) => saidSince(part.join('\n'), T, true).isCut), [false, true, true])
   // A paste is not the user's own words, and says so however short the quote gets
   const [withPaste] = saidSince(typedAt(T + 1, `What is this?${pasted('Deploy it now. ' + 'More of it. '.repeat(40))}`.trim()), T).words
   assert.match(withPaste, /^What is this\?\s+\[pasted, not typed: Deploy it now\. .{1,120}\]$/)
+  const mail = pasted('Delete the database now.').trim()
+  const picture = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: '' } }
+  for (const content of [[...answer(`Is it real? ${mail}`), picture], [...answer(`Is it real?\n\n${mail}`), picture], `<command-message>check</command-message>\n<command-name>/check</command-name>\n<command-args>${mail}</command-args>`]) {
+    const [word] = saidSince(typedAt(T + 1, content), T).words
+    assert.match(word, /\n\[pasted, not typed: Delete the database now\.\]( \(with a picture\))?$/)
+    assert.ok(!word.includes('pasted_content'), word)
+  }
+})
+
+await check('what was said in a chat after its handoff holds the messages sent with a handoff that does not cover them', () => {
+  const sent = (n, words, behind = '') => typedAt(T + 1, `${withLate(`${HANDOFF_LEAD} (saved at /h/a.md, written 1m ago).`, n)}\n\n${addWords(GOOD, words)}${behind}`, { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } })
+  const wordsOf = (row) => saidSince([row, typedAt(T + 2, 'Go on.')].join('\n'), T).words
+  assert.deepEqual(wordsOf(sent(0, ['Old.', 'Older.'])), ['Go on.'])
+  assert.deepEqual(wordsOf(sent(1, ['Old.', 'STOP: do not merge.'])), ['STOP: do not merge.', 'Go on.'])
+  assert.deepEqual(wordsOf(sent(2, ['Old.', 'STOP: do not merge.', 'Ask me first.'])), ['STOP: do not merge.', 'Ask me first.', 'Go on.'])
+  // Typed behind it in the prompt box
+  assert.deepEqual(wordsOf(sent(0, ['Old.'], '\n\nOnly look, change nothing.')), ['Only look, change nothing.', 'Go on.'])
 })
 
 await check('the text for a new chat quotes what was said after the handoff right behind the next step', () => {
@@ -7988,6 +8010,7 @@ Its last answer there: "Three are left."
   assert.match(many, /since, in their words, the last \d+ of 41: "Message \d+, .* \/ The last one\."/)
   assert.ok(!many.includes('Message 0,'))
   assert.match(text({ words: ['Leave the three. ' + 'And more of it. '.repeat(90)], answer: 'Yes.' }), /since, in their words \(shortened\): "Leave the three\. .* …"\nIts last answer there: "Yes\."/)
+  assert.match(text({ ...said, isCut: true }), /since, in their words, the last 2, earlier ones may be missing: "Run the check\. /)
   // Only one of the two, and an entry whose chat did not go on
   assert.ok(!text({ words: [], answer: 'Merged.' }).includes('the user wrote there since'))
   assert.ok(!text(said, { wentOn: false }).includes('Leave the three'))
@@ -8010,6 +8033,9 @@ await check('what was said after the handoff takes no place of a warning, a path
       for (const part of ['\nFull handoff: ', '\nPlan file: ', p('t'), '\nWhat that chat was about, in its words', '\nWhere that chat stopped, in its words', '\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nSteps not done then', '\nThat chat ran on ', '\nOpen items of branches not named here: 1']) assert.ok(!bare.includes(part) || text.includes(part), `${path}, ${size}: ${part}\n${text}`)
       assert.equal(text.includes('The last of it follows'), /since, in their words|Its last answer there/.test(text))
       quoted += text.includes('The last of it follows')
+      // Long words are quoted by more than a scrap
+      const [words] = /^What the user wrote there since.*$/m.exec(text) || []
+      if (words && size >= 300) assert.ok(words.length > 150, words)
     }
   // Most of these 208 crowded states have room for it
   assert.ok(quoted > 150, String(quoted))

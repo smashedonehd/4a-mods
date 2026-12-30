@@ -51,12 +51,14 @@ export const isThin = ({ messages, words, from }) => !from.length && words.lengt
 // One chat's entry. text: the saved handoff, its secrets already out. git: { branch
 // ('' when detached), commit }. plan: planFacts()'s answer or null. tasks: openTasks()'s.
 // chat: the chat's id. thin: isThin()'s. running: what was still at work, a line each, and
-// reports: the folder of the subagents' transcripts. ran: { model, effort, mode } of the chat
-export function stateEntry({ at, git, text, path, plan, tasks, chat = '', thin = false, running = [], reports = '', ran = {} }) {
+// reports: the folder of the subagents' transcripts. ran: { model, effort, mode } of the chat.
+// readAt: when its messages were read, so the handoff holds nothing said later
+export function stateEntry({ at, readAt = at, git, text, path, plan, tasks, chat = '', thin = false, running = [], reports = '', ran = {} }) {
   // A plan's steps go before the chat's task list
   const [done, next] = (plan ? [plan.doneItems, plan.openItems] : [tasks.done, [...tasks.open, tasks.last && `${tasks.last} (begun as the last step, not known to be done)`]]).map(lines)
   return {
     at,
+    readAt,
     chat,
     thin,
     branch: git.branch,
@@ -165,11 +167,11 @@ export const entryFor = ({ entries }, git) => (shown(byBranch(entries), git) || 
 
 // What was said in that chat after its handoff, saidSince()'s, within max characters: the user's
 // newest messages first of all, then the last answer. '' when neither fits
-function saidLines({ words, answer }, max) {
+function saidLines({ words, answer, isCut }, max) {
   if (max < SAID_MIN) return ''
   const out = []
   const newest = []
-  const lead = (n) => `What the user wrote there since, in their words${n < words.length ? `, the last ${n} of ${words.length}` : ''}`
+  const lead = (n) => `What the user wrote there since, in their words${isCut ? `, the last ${n}, earlier ones may be missing` : n < words.length ? `, the last ${n} of ${words.length}` : ''}`
   // An answer has a third of the room
   let left = answer ? Math.ceil((max * 2) / 3) : max
   for (const word of words.map(line).reverse()) {
