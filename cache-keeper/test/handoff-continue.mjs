@@ -7926,8 +7926,9 @@ await check('what other chats left open takes the place of no warning in the tex
 await check('with no item of its own, a short "Pick up here" and long paths a chat still leaves every warning and both quotes', () => {
   const long = (n) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(90, 'step '))
   const quotes = 'Look at the rounding of each line. '.repeat(30)
-  // How long the quote and the paths are: where the quotes get least, and by the usual ones
-  for (const [size, path, plan] of [[100, 220, 110], [60, 220, 140], [1000, 60, 60]]) {
+  // How long the quote and the paths are: where the quotes get least, so that a higher or a lower
+  // least drops a warning, and by the usual ones
+  for (const [size, path, plan] of [[100, 220, 110], [60, 220, 140], [100, 190, 185], [200, 190, 80], [1000, 60, 60]]) {
     const p = (name, length = path) => `/${name}/`.padEnd(length, name)
     const e = pickEntry(quotes.slice(0, size), { goal: quotes, title: 'Tax', plan: p('p', plan), handoff: p('h'), next: long(10), done: long(8), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
     const items = [...long(9).map((text) => ['c9', 'main', 'other ' + text]), ['c8', 'gone', 'x']].map(([chat, branch, text], i) => ({ n: i + 1, text, was: [], chat, branch, at: T, closed: null }))
