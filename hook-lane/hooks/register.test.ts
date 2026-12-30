@@ -12,7 +12,7 @@ const hook = (event: string, command = COMMAND, matcher?: string) => ({ event, t
 const HOOKS = [hook('PreToolUse', COMMAND, '^(Bash|Read)$'), hook('PostToolUse'), hook('PostToolUseFailure'), hook('SessionStart'), hook('UserPromptSubmit'), hook('PreToolUse', 'node other.mjs')]
 
 // The kit gives an inline plugin neither a version nor command hooks, so admission is asked of the registered hooks themselves.
-async function admit(over: object | object[], files: Record<string, string> = {}) {
+async function admit(over: object | object[], files: Record<string, string> = {}, isAtOnce = false) {
   const hooks: Record<string, (...a: unknown[]) => Promise<unknown>> = {}
   register(((event: string, fn: never) => { hooks[event] = fn; return { catch: () => {} } }) as never, {})
   const toasts: string[] = []
@@ -25,10 +25,12 @@ async function admit(over: object | object[], files: Record<string, string> = {}
   }
   let passed: any
   let e: any
-  for (const one of [over].flat()) { // one plugin after another, as a chat loads them
+  const load = async (one: object) => {
     e = { name: 'context-mode', version: '2.2.24', root: 'C:\\plugins\\context-mode', provenance: 'context-mode@mine', provides: { hooks: HOOKS, skills: ['a'] }, ...one }
     await hooks['plugin.register']?.($, e, (x: unknown) => { passed = x; return { allow: true } })
   }
+  if (isAtOnce) await Promise.all([over].flat().map(load))
+  else for (const one of [over].flat()) await load(one)
   for (let i = 0; i < 2; i++) await hooks['session.start']?.($, { cwd: '/' }, () => ({ cwd: '/' }))
   return { e, passed, toasts, state, files }
 }
@@ -94,6 +96,13 @@ test('two folders of one name given to the chat keep their guards both', async (
   const [one, two] = [named('folder', 'one', 'folder@inline'), named('folder', 'two', 'folder@inline')]
   const { state } = await admit([one, two, one], optIn('one/folder', 'two/folder'))
   expect(scripts(state, 'folder')).toEqual(['C:/two/folder/a.py', 'C:/one/folder/a.py'])
+})
+
+test('two plugins that register at the same time keep their guards both', async () => {
+  const files = optIn('plugins/left', 'plugins/right', 'plugins/later')
+  const { state } = await admit([named('left'), named('right')], files, true)
+  const later = (await admit(named('later'), files)).state // empty before: what it holds of the two is what the mod remembers
+  for (const name of ['left', 'right']) expect([scripts(state, name), scripts(later, name)]).toEqual(Array(2).fill([`C:/plugins/${name}/a.py`]))
 })
 
 test('a plugin that is updated or reloaded loses the guards it had', async () => {
@@ -171,7 +180,7 @@ test('read1: what begins like JSON and is none are plain words', () => {
 
 // Claude Code drops an answer whose form it does not know, and asks the person as if the hook had said nothing.
 test('read1: an answer in a form Claude Code does not take permits nothing, and still refuses', () => {
-  for (const wrong of [{ hookEventName: undefined }, { hookEventName: 'PostToolUse' }, { permissionDecisionReason: null }, { permissionDecisionReason: 5 }, { additionalContext: 5 }]) {
+  for (const wrong of [{ hookEventName: undefined }, { hookEventName: 'PostToolUse' }, { permissionDecisionReason: null }, { permissionDecisionReason: 5 }, { additionalContext: 5 }, { updatedInput: ['ls'] }]) {
     expect(read1(said(0, specific({ permissionDecision: 'allow', ...updated, ...wrong })), true), JSON.stringify(wrong)).toEqual({})
     expect(read1(said(0, specific({ permissionDecision: 'deny', ...wrong })), true).deny, JSON.stringify(wrong)).toEqual(expect.any(String))
   }
@@ -225,7 +234,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   const w = {
     clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], killed: [] as string[], own: said(2, '', 'own command says no'), tools: 0,
     state: TAKEN as unknown, guards: undefined as unknown, types: undefined as unknown, plugins: [{ name: 'context-mode', state: 'loaded' }], agentType: undefined as string | undefined, closed: 0, ended: 0, sent: 0, limits: [] as unknown[], readers: [] as string[], starting: undefined as Promise<void> | undefined, info: undefined as Promise<void> | undefined, beside: undefined as Promise<void> | undefined, env: undefined as Promise<void> | undefined,
-    files: {} as Record<string, string>, toasts: [] as string[], isFull: false, isGone: false,
+    files: {} as Record<string, string>, toasts: [] as string[], isFull: false, isGone: false, isCut: false, unread: 0, // so many reads of the state fail
     say(piece: object | Error, by?: string) { pieces.push({ piece, by }); wakes.splice(0).reverse().forEach(wake => wake()) },
   }
   mock.env(on, { USERPROFILE: 'C:\\Users\\x' })
@@ -234,7 +243,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('fs.read', (_$, e) => ({ value: w.files[slashes(e.path)] }) as never)
   on('fs.write', (_$, e) => { if (w.isFull) throw new Error('disk full'); w.files[slashes(e.path)] = e.text!; return { value: undefined } })
   on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
-  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w[SLOT[e.key as 'taken']] : w.plugins, version: 1 } }) as never)
+  on('state.get', (_$, e) => (w.unread-- > 0 ? { deny: 'no state' } : { value: { value: e.plugin === 'hook-lane' ? w[SLOT[e.key as 'taken']] : w.plugins, version: 1 } }) as never)
   on('state.set', (_$, e) => { w[SLOT[e.key as 'taken']] = e.value; return { value: { isSet: true, version: 2 } } as never })
   on('ui.log', () => ({ value: undefined }))
   on('session.id', () => ({ value: 's1' }))
@@ -270,7 +279,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
     w.ran.push([...e.argv])
     w.limits.push(e.init?.timeoutMs)
     w.given.push({ ...JSON.parse(e.init?.stdin ?? 'null'), env: e.init?.env })
-    return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: w.isCut, isStderrTruncated: false } }
   })
   on('tool.call', () => { w.tools++; return { result: {}, text: 'ran' } as never })
   on('classic.PreToolUse', async () => { await w.beside; return {} })
@@ -616,6 +625,23 @@ test('when the lane itself fails a guarded call is refused, one without guards g
   expect(logged(w).map(l => [l.hook, l.tool])).toEqual([['guards', 'Bash']])
 })
 
+for (const [what, kept, unread, says] of [['a chat without guards goes on', [], 1, 'ran'], ['one with a guard refuses', [guard('a')], 1, 'before the guards could answer'], ['one nobody can tell refuses', [], 2, 'before the guards could answer']] as const) {
+  test(`the state could not be read, and the guards are looked up once more: ${what}`, async ($, on) => {
+    guarded(on, () => said(0, ''), ...kept).unread = unread
+    expect((await bash($)).text).toContain(says)
+  })
+}
+
+test('an answer of the own command that was cut is no answer of a guard; for context-mode it is what it was', async ($, on) => {
+  const w = guarded(on, () => ({ failed: 'Error: x' }), guard('a', { matcher: 'Edit' }))
+  w.state = TAKEN
+  w.isCut = true
+  expect((await bash($)).text).toContain('own command says no')
+  w.own = said(0, JSON.stringify(deny).slice(0, 60))
+  expect((await bash($)).text).toBe('ran')
+  expect((await $.tool.call({ tool: 'Edit', file_path: '/w/a', old_string: 'a', new_string: 'b' }) as { text?: string }).text).toContain('Hook Lane could not run a.py')
+})
+
 // The engine says why a hook failed in next.error. One out of time has no message there.
 test('a hook that ran out of time says so in the record', async () => {
   const files: Record<string, string> = {}
@@ -625,7 +651,7 @@ test('a hook that ran out of time says so in the record', async () => {
     env: { get: async (name: string) => (name === 'HOME' ? '/h' : undefined) }, session: { id: async () => 's1' }, ui: { log: () => {}, toast: () => {} },
     fs: { exists: async () => false, read: async () => '', write: async (path: string, text: string) => { files[path] = text } },
   }
-  expect(refuse($, { tool: 'Bash' }, { error: { kind: 'timeout', budget: 40_000 } }).deny).toContain('was not checked')
+  expect((await refuse($, { tool: 'Bash' }, { error: { kind: 'timeout', budget: 40_000 } })).deny).toContain('was not checked')
   await pause()
   expect(Object.values(files).map(text => JSON.parse(text).why)).toEqual(['timeout'])
 })
@@ -646,6 +672,24 @@ test('a guard of a plugin that is switched off is not asked, and /clear keeps th
   expect(w.guards).toEqual(guards)
   w.plugins = [{ name: 'my-guards', state: 'disabled' }]
   expect((await bash($)).text).toBe('ran')
+})
+
+test('a worker that was lost reads the guards at the start, so that a /clear after it keeps them', async ($, on) => {
+  const w = guarded(on, () => said(0, ''), guard('a'))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  const { guards } = w
+  await $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true })
+  w.guards = undefined
+  await $.classic.SessionStart({ source: 'clear' })
+  expect(w.guards).toEqual(guards)
+})
+
+test('a call that is over is no longer its agent\'s', async ($, on) => {
+  const asked: any[] = []
+  guarded(on, body => { asked.push([body.tool_use_id, body.agent_id]); return said(0, '') }, guard('a'))
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: asked[0][0] } as never)
+  expect(asked).toEqual([[expect.any(String), 'a1'], [asked[0][0], undefined]])
 })
 
 test('read1: a hook that stops Claude refuses the call', () => {

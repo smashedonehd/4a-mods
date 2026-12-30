@@ -26,6 +26,24 @@ let guards: Guard[] | undefined
 const keptTypes = atom({ plugin: 'hook-lane', key: 'types' } as const, {} as Record<string, string>, { shape: 'types-1' })
 let untested: string | undefined // the version context-mode was left alone for, until the person was told
 
+/** The guards, from the chat's state while this process does not know them yet. A plugin can register during the read. */
+async function guardsNow($: Engine) {
+  const stored = guards ?? (await read($, keptGuards))
+  return (guards ??= stored)
+}
+
+let changing: Promise<unknown> = Promise.resolve()
+/** One change after the other: of two plugins that register at the same time the later write would drop the guards of the first. */
+function change($: Engine, to: (all: Guard[]) => Guard[]) {
+  const mine = changing.then(async () => {
+    const now = to(await guardsNow($))
+    await update($, keptGuards, () => now)
+    guards = now
+  })
+  changing = mine.catch(() => {})
+  return mine
+}
+
 /** One held helper process and the questions it owes an answer. */
 type Lane = {
   name: string; token?: any; opened: string; buffer: string; seq: number; answers: number; quiet?: any; lastAnswer: number
@@ -81,7 +99,6 @@ const meant = (why: string) => Object.assign(new Error(why), { isMeant: true })
 
 function drop(lane: Lane, why: Error) {
   lane.token = undefined
-  lane.buffer = ''
   for (const w of lane.waiting.values()) w.no(why)
   lane.waiting.clear()
 }
@@ -175,13 +192,14 @@ async function ask($: Engine, held: Held, body: object, isOver: () => boolean, s
 }
 
 /** Today's way: the hook's own command. */
-async function original($: Engine, { own, ownLimit, root }: Held, body: object, stop: AbortSignal, why: unknown): Promise<Said | undefined> {
+async function original($: Engine, { lane, own, ownLimit, root }: Held, body: object, stop: AbortSignal, why: unknown): Promise<Said | undefined> {
   const env = await envOf($, root)
   // Of several calls interrupted at once the first ends the helper; the interrupt of the others is here only now.
   if (stop.aborted) return undefined
   $.ui.log(`hook-lane: ${String(why)}; asked the hook's own command`, { to: 'debug' })
   const r = await $.process.run(own, { stdin: textOf(body), env, timeoutMs: ownLimit })
   $.ui.log(`hook-lane: own command ${(body as any).hook_event_name} code ${r.exitCode}, out ${r.stdout.length}, err ${r.stderr.slice(0, 300)}`, { to: 'debug' })
+  if (r.isStdoutTruncated && lane === pythonLane) throw new Error('its output was cut') // a refusal in there would pass for plain words
   return { code: r.exitCode, stdout: r.stdout, stderr: r.stderr }
 }
 
@@ -258,9 +276,8 @@ const originOf = (e: any): string => (e.provenance.endsWith('@inline') ? `${e.pr
 
 /** The guards this tool is asked about, each once however many matchers it stands under. */
 async function guardsFor($: Engine, tool: string): Promise<Held[]> {
-  guards ??= await read($, keptGuards)
   const found: Held[] = []
-  for (const g of guards) {
+  for (const g of await guardsNow($)) {
     if (found.some((h) => h.extra.script === g.script && h.root === g.root) || !matches(g.matcher, tool) || !(await isLoaded($, g.plugin))) continue
     found.push({ lane: pythonLane, name: g.script.split('/').pop()!, root: g.root, helper: ['python', `${$.plugin.root}/helper/pyhost.py`], extra: { script: g.script, root: g.root }, own: ['python', g.script], ownLimit: OWN_LIMIT, word: g.own })
   }
@@ -307,7 +324,7 @@ const FORM: Record<string, string | string[]> = {
 /** Claude Code drops an answer whole when one field is not as it should be or the event is not named. Here it may still refuse, but permit nothing. */
 const isSound = (o: any, h: any) => (!o.hookSpecificOutput || h.hookEventName) && [o, h].every((part) => Object.entries(part).every(([name, value]) => {
   const form = FORM[name]
-  return Array.isArray(form) ? form.includes(value as string) : value !== null && typeof value === form
+  return Array.isArray(form) ? form.includes(value as string) : value !== null && !Array.isArray(value) && typeof value === form
 }))
 
 /** A command hook's exit code and JSON, as a hooks module says the same. The JSON counts with any exit code, and before what code 2 says. */
@@ -365,12 +382,8 @@ export const register: Register = (on) => {
   on('plugin.register', async ($, e, next) => {
     if (e.name !== 'context-mode') {
       const { found, hooks } = await guardsOf($, e).catch((err): Found => { record($, { hook: e.name, why: `hook-lane.json: ${String(err).slice(0, 300)}` }); return NONE })
-      const before = guards ?? (await read($, keptGuards))
-      const others = before.filter((g) => g.from !== originOf(e))
-      if (found.length === 0 && others.length === before.length) return next(e)
-      const now = [...others, ...found]
-      await update($, keptGuards, () => now) // before anything is taken out, as below
-      guards = now
+      if (found.length === 0 && !(await guardsNow($)).some((g) => g.from === originOf(e))) return next(e)
+      await change($, (all) => [...all.filter((g) => g.from !== originOf(e)), ...found]) // before anything is taken out, as below
       $.ui.log(`hook-lane: took ${JSON.stringify(found)}`, { to: 'debug' })
       return next({ ...e, provides: { ...e.provides, hooks: e.provides.hooks.filter((h) => !hooks.includes(h)) } })
     }
@@ -390,14 +403,14 @@ export const register: Register = (on) => {
   }).catch(goOn)
   on('session.start', async ($, e, next) => { // also runs when the engine restarts its worker
     taken ??= await read($, kept)
-    guards ??= await read($, keptGuards)
+    await guardsNow($)
     tell($)
     return next(e)
   }).catch(goOn)
   on('classic.SessionStart', async ($, e: any, next) => { // /clear empties the chat's state
-    const [now, held] = [taken, guards]
+    const now = taken
     if (now) await update($, kept, () => now)
-    if (held?.length) await update($, keptGuards, () => held)
+    if (guards?.length) await change($, (all) => all)
     return next(e)
   }).catch(goOn)
   on('classic.SubagentStart', async ($, e: any, next) => {
@@ -415,8 +428,9 @@ export const register: Register = (on) => {
     const body = await bodyOf($, e)
     const [rest, ...answers] = await Promise.all([next(e), ...asked.map((held) => verdict($, held, body, next.signal))])
     return answers.reduce(join, rest)
-  }).catch(($, e, next) => {
-    if (guards?.length === 0) return next(e)
+  }).catch(async ($, e, next) => {
+    const isGuarded = await guardsNow($).then((all) => all.length > 0, () => true)
+    if (!isGuarded) return next(e)
     record($, { hook: 'guards', event: 'PreToolUse', tool: e.tool, why: messageOf(next.error) })
     return { deny: refusal(e.tool, 'Hook Lane failed before the guards could answer, so this call was not checked and does not go through. Try it again.') }
   })
