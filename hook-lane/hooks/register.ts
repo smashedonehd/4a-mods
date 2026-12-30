@@ -21,7 +21,7 @@ type Said = { code: number; stdout: string; stderr: string; failed?: string }
 // all mods run in, registers nothing again, and a mod that forgot would leave context-mode switched off without a word.
 const kept = atom({ plugin: 'hook-lane', key: 'taken' } as const, null as Taken | null, { shape: 'taken-1' })
 let taken: Taken | null | undefined
-const keptGuards = atom({ plugin: 'hook-lane', key: 'guards' } as const, [] as Guard[], { shape: 'guards-1' })
+const keptGuards = atom({ plugin: 'hook-lane', key: 'guards' } as const, [] as Guard[], { shape: 'guards-2' })
 let guards: Guard[] | undefined
 const keptTypes = atom({ plugin: 'hook-lane', key: 'types' } as const, {} as Record<string, string>, { shape: 'types-1' })
 let untested: string | undefined // the version context-mode was left alone for, until the person was told
@@ -29,21 +29,20 @@ let untested: string | undefined // the version context-mode was left alone for,
 /** One held helper process and the questions it owes an answer. */
 type Lane = {
   name: string; token?: any; opened: string; buffer: string; seq: number; answers: number; quiet?: any; lastAnswer: number
-  lastWords: string // what the helper wrote to stderr
   waiting: Map<number, { ok: (a: Said) => void; no: (e: Error) => void }>
   opening?: Promise<any>
 }
-const newLane = (name: string): Lane => ({ name, opened: '', buffer: '', seq: 0, answers: 0, lastAnswer: 0, lastWords: '', waiting: new Map() })
+const newLane = (name: string): Lane => ({ name, opened: '', buffer: '', seq: 0, answers: 0, lastAnswer: 0, waiting: new Map() })
 const nodeLane = newLane('context-mode')
 const pythonLane = newLane('guards')
 /** A hook that a lane answers: the helper that holds it, what the question carries for that helper, and its own command. */
-type Held = { lane: Lane; name: string; root: string; helper: string[]; extra: object; own: string[]; ownLimit: number; word?: string }
+type Held = { lane: Lane; name: string; root: string; helper: string[]; extra: { script?: string; root?: string }; own: string[]; ownLimit: number; word?: string }
 
 const agents = new Map<string, string>()
 const types = new Map<string, string>()
 
-/** An error as a line of the record keeps it. */
-const messageOf = (err: unknown) => String((err as any)?.message ?? err).slice(0, 400)
+/** An error as a line of the record keeps it. JSON.parse quotes what it could not read; a hook out of time has a kind and no message. */
+const messageOf = (err: any) => (err?.name === 'SyntaxError' ? 'an answer that is no JSON' : String(err?.message ?? err?.kind ?? err).slice(0, 400))
 
 let recording = Promise.resolve()
 let isTold = false
@@ -119,11 +118,11 @@ async function listen($: Engine, lane: Lane, mine: any) {
       const p: any = await $.process.read({ token: mine })
       if (lane.token !== mine) return
       if ('exit' in p) {
-        const why = `the helper is gone (${p.exit.signal ?? `code ${p.exit.code}`})${lane.lastWords ? `: ${lane.lastWords}` : ''}`
+        const why = `the helper is gone (${p.exit.signal ?? `code ${p.exit.code}`})`
         if (lane.waiting.size === 0) record($, { hook: lane.name, why }) // whoever waits notes it with its question
         return drop(lane, new Error(why))
       }
-      if (p.stream !== 'stdout') { lane.lastWords = (lane.lastWords + p.text).trim().slice(-300); continue }
+      if (p.stream !== 'stdout') continue // a program of the hook can print the command there, so it goes into no record
       lane.buffer += p.text
       for (let i = lane.buffer.indexOf('\n'); i >= 0; i = lane.buffer.indexOf('\n')) {
         const a = JSON.parse(lane.buffer.slice(0, i))
@@ -145,12 +144,15 @@ async function helper($: Engine, { lane, helper: argv, root }: Held) {
   if (lane.token) return lane.token
   lane.opening ??= (async () => {
     const o = await $.process.open({ argv, env: await envOf($, root) })
-    Object.assign(lane, { token: o.token, opened: wanted, buffer: '', lastWords: '' })
+    Object.assign(lane, { token: o.token, opened: wanted, buffer: '' })
     void listen($, lane, lane.token)
     return lane.token
   })().finally(() => { lane.opening = undefined })
   return lane.opening
 }
+
+/** The question as a command hook reads it: half of a surrogate pair is U+FFFD there, in an argument and in its name. As a half it can crash a guard, and the call goes through. */
+const textOf = (body: object) => JSON.stringify(body).replace(/\\(?:\\|ud[89a-f]..)/g, (found) => (found === '\\\\' ? found : '\\ufffd'))
 
 async function ask($: Engine, held: Held, body: object, isOver: () => boolean, stop: AbortSignal): Promise<Said> {
   const { lane } = held
@@ -167,7 +169,7 @@ async function ask($: Engine, held: Held, body: object, isOver: () => boolean, s
     kill($, lane, meant('the helper was ended by an interrupt'))
   })
   answer.then(() => { lane.answers++ }, () => {}).finally(() => { if (lane.waiting.size === 0) { lane.quiet?.cancel(); lane.quiet = $.clock.after(IDLE, () => retire($, lane)) } })
-  await $.process.send({ token: mine, text: JSON.stringify({ id, body: JSON.stringify(body), session: (body as any).session_id, cwd: (body as any).cwd, ...held.extra }) + '\n' })
+  await $.process.send({ token: mine, text: JSON.stringify({ id, body: textOf(body), session: (body as any).session_id, cwd: (body as any).cwd, ...held.extra }) + '\n' })
     .catch((err) => { lane.waiting.get(id)?.no(err); lane.waiting.delete(id); throw err }) // over 4 MiB it does not go through
   return answer
 }
@@ -178,7 +180,7 @@ async function original($: Engine, { own, ownLimit, root }: Held, body: object, 
   // Of several calls interrupted at once the first ends the helper; the interrupt of the others is here only now.
   if (stop.aborted) return undefined
   $.ui.log(`hook-lane: ${String(why)}; asked the hook's own command`, { to: 'debug' })
-  const r = await $.process.run(own, { stdin: JSON.stringify(body), env, timeoutMs: ownLimit })
+  const r = await $.process.run(own, { stdin: textOf(body), env, timeoutMs: ownLimit })
   $.ui.log(`hook-lane: own command ${(body as any).hook_event_name} code ${r.exitCode}, out ${r.stdout.length}, err ${r.stderr.slice(0, 300)}`, { to: 'debug' })
   return { code: r.exitCode, stdout: r.stdout, stderr: r.stderr }
 }
@@ -204,7 +206,7 @@ async function decide($: Engine, held: Held, body: object, stop: AbortSignal): P
     if (held.word && JSON.stringify((body as any).tool_input).includes(held.word)) throw meant(`"${held.word}" asks for a process of its own`)
     const said = await Promise.race([ask($, held, body, () => isOver, stop), late, stopped])
     if (said?.failed) throw new Error(said.failed)
-    if (said?.code === 0 && said.stdout.trim().startsWith('{')) JSON.parse(said.stdout) // broken: asked again below
+    if (said?.stdout.trim().startsWith('{')) JSON.parse(said.stdout.trim()) // broken: asked again below
     return said
   } catch (err) {
     if (err === tooSlow && held.lane.token) kill($, held.lane, tooSlow)
@@ -232,29 +234,34 @@ export function matches(matcher: string | undefined, tool: string): boolean {
   return names.some((name) => new RegExp(matcher).test(name))
 }
 
+// `python <file>`, started without a shell, with a place this mod can tell: what else stands in ${} only the command hook knows.
+const SCRIPT = /^(\$\{CLAUDE_PLUGIN_ROOT\}|[A-Za-z]:)?[\\/][^$]*\.py$/
 type Found = { found: Guard[]; hooks: any[] }
 const NONE: Found = { found: [], hooks: [] }
-/** The hooks of a plugin that the held python may answer: `python <file>`, started without a shell, of a plugin with a hook-lane.json. */
+/** The hooks of a plugin that the held python may answer, if it has a hook-lane.json. */
 async function guardsOf($: Engine, e: any): Promise<Found> {
   const root = e.root.replaceAll('\\', '/')
-  const hooks = e.provides.hooks.filter((h: any) => h.type === 'command' && h.event === 'PreToolUse' && h.command === 'python' && h.args?.length === 1 && /\.py$/.test(h.args[0]))
+  const hooks = e.provides.hooks.filter((h: any) => h.type === 'command' && h.event === 'PreToolUse' && h.command === 'python' && h.args?.length === 1 && SCRIPT.test(h.args[0]))
   if (hooks.length === 0 || !(await $.fs.exists(root + '/hook-lane.json'))) return NONE
   const { own = {} } = JSON.parse(await $.fs.read(root + '/hook-lane.json'))
   const found = hooks.map((h: any) => {
     matches(h.matcher, '') // a pattern that is none throws here, and the plugin loads whole
     const script = h.args[0].replace('${CLAUDE_PLUGIN_ROOT}', root).replaceAll('\\', '/')
     const word = own[script.split('/').pop()]
-    return { plugin: e.name, root, script, ...(h.matcher ? { matcher: h.matcher } : {}), ...(word ? { own: String(word) } : {}) }
+    return { plugin: e.name, from: originOf(e), root, script, ...(h.matcher ? { matcher: h.matcher } : {}), ...(word ? { own: String(word) } : {}) }
   })
   return { found, hooks }
 }
 
-/** The guards this tool is asked about. */
+/** What tells a plugin from another of its name, and stays when it is updated. Folders given to a chat share theirs, so there the folder counts too. */
+const originOf = (e: any): string => (e.provenance.endsWith('@inline') ? `${e.provenance} ${e.root}` : e.provenance)
+
+/** The guards this tool is asked about, each once however many matchers it stands under. */
 async function guardsFor($: Engine, tool: string): Promise<Held[]> {
   guards ??= await read($, keptGuards)
   const found: Held[] = []
   for (const g of guards) {
-    if (!matches(g.matcher, tool) || !(await isLoaded($, g.plugin))) continue
+    if (found.some((h) => h.extra.script === g.script && h.root === g.root) || !matches(g.matcher, tool) || !(await isLoaded($, g.plugin))) continue
     found.push({ lane: pythonLane, name: g.script.split('/').pop()!, root: g.root, helper: ['python', `${$.plugin.root}/helper/pyhost.py`], extra: { script: g.script, root: g.root }, own: ['python', g.script], ownLimit: OWN_LIMIT, word: g.own })
   }
   return found
@@ -279,7 +286,7 @@ async function verdict($: Engine, held: Held, body: object, stop: AbortSignal): 
   const said = await decide($, held, body, stop)
   const mine = said?.failed && held.lane === pythonLane
     ? { deny: `Hook Lane could not run ${held.name}, so this call was not checked and does not go through. Try it again. (${said.failed.slice(0, 200)})` }
-    : read1(said, true)
+    : read1(said, true, `[${held.own.join(' ')}]: `)
   if (mine.deny !== undefined) mine.deny = refusal((body as any).tool_name, mine.deny)
   return mine
 }
@@ -287,26 +294,42 @@ async function verdict($: Engine, held: Held, body: object, stop: AbortSignal): 
 /** The engine's own words before a command hook's refusal (for the file tools it leaves them out unless some mod hooks this event). */
 const refusal = (tool: string, why: string) => `PreToolUse:${tool} hook error: ${why}`
 
-/** A command hook's exit code and JSON, as a hooks module says the same. */
-export function read1(said: Said | undefined, isPre: boolean): any {
+/** The JSON a hook printed, if it is any. trim() takes a byte order mark too, JSON.parse would not. */
+function jsonOf(stdout: string): any {
+  try { return stdout.trim().startsWith('{') ? JSON.parse(stdout.trim()) : {} } catch { return {} }
+}
+
+const FORM: Record<string, string | string[]> = {
+  continue: 'boolean', suppressOutput: 'boolean', stopReason: 'string', decision: ['approve', 'block'], reason: 'string', systemMessage: 'string', hookSpecificOutput: 'object',
+  hookEventName: ['PreToolUse'], permissionDecision: ['allow', 'deny', 'ask', 'defer'], permissionDecisionReason: 'string', updatedInput: 'object', additionalContext: 'string',
+}
+/** Claude Code drops an answer whole when one field is not as it should be or the event is not named. Here it may still refuse, but permit nothing. */
+const isSound = (o: any, h: any) => (!o.hookSpecificOutput || h.hookEventName) && [o, h].every((part) => Object.entries(part).every(([name, value]) => {
+  const form = FORM[name]
+  return Array.isArray(form) ? form.includes(value as string) : value !== null && typeof value === form
+}))
+
+/** A command hook's exit code and JSON, as a hooks module says the same. The JSON counts with any exit code, and before what code 2 says. */
+export function read1(said: Said | undefined, isPre: boolean, who = ''): any {
   if (!said) return {}
-  if (said.code === 2) return isPre ? { deny: said.stderr.trim() } : { block: said.stderr.trim() }
-  if (said.code !== 0 || !said.stdout.trim().startsWith('{')) return {}
-  const o = JSON.parse(said.stdout)
+  const o = jsonOf(said.stdout)
   const h = o.hookSpecificOutput ?? {}
-  const why = h.permissionDecisionReason ?? o.reason ?? ''
+  const why = String(h.permissionDecisionReason ?? o.reason ?? '')
   const out: any = {}
-  if (h.additionalContext) out.additionalContext = [h.additionalContext]
   if (isPre) {
-    if (h.permissionDecision === 'deny' || o.decision === 'block') out.deny = why
+    const permits = isSound(o, h)
+    if (h.permissionDecision === 'deny' || o.decision === 'block') out.deny = why || 'Blocked by hook'
+    else if (said.code === 2) out.deny = who + (said.stderr.trim() || 'No stderr output')
     else if (o.continue === false) out.deny = o.stopReason ?? '' // a mod cannot end the turn as a command hook can, but the call must not run
-    else if (h.permissionDecision === 'ask') out.ask = why
-    else if (h.permissionDecision === 'allow') out.allow = true
-    if (h.updatedInput) out.updatedInput = h.updatedInput
+    else if (h.permissionDecision === 'ask' || h.permissionDecision === 'defer') out.ask = why // a mod cannot put a call off
+    else if (permits && (h.permissionDecision === 'allow' || o.decision === 'approve')) out.allow = true
+    if (permits && h.updatedInput) out.updatedInput = h.updatedInput
   } else {
     if (o.decision === 'block') out.block = why
+    else if (said.code === 2) out.block = said.stderr.trim()
     if (h.updatedToolOutput !== undefined) out.updatedToolOutput = h.updatedToolOutput
   }
+  if (h.additionalContext) out.additionalContext = [h.additionalContext]
   return out
 }
 
@@ -333,13 +356,18 @@ function tell($: Engine) {
   untested = undefined
 }
 
+/** Goes on without this hook, or with what it had from next already: nothing runs twice. Without a catch the engine unloads the mod when the process
+ * all mods share hangs while the hook is under way, and the guards are off without a word. */
+const goOn = (_$: unknown, e: any, next: (e: any) => any) => next(e)
+
 export const register: Register = (on) => {
   on('plugin.register', async ($, e, next) => {
     if (e.name !== 'context-mode') {
       const { found, hooks } = await guardsOf($, e).catch((err): Found => { record($, { hook: e.name, why: `hook-lane.json: ${String(err).slice(0, 300)}` }); return NONE })
       const before = guards ?? (await read($, keptGuards))
-      if (found.length === 0 && !before.some((g) => g.plugin === e.name)) return next(e)
-      const now = [...before.filter((g) => g.plugin !== e.name), ...found]
+      const others = before.filter((g) => g.from !== originOf(e))
+      if (found.length === 0 && others.length === before.length) return next(e)
+      const now = [...others, ...found]
       await update($, keptGuards, () => now) // before anything is taken out, as below
       guards = now
       $.ui.log(`hook-lane: took ${JSON.stringify(found)}`, { to: 'debug' })
@@ -358,28 +386,28 @@ export const register: Register = (on) => {
     taken = now
     $.ui.log(`hook-lane: took ${JSON.stringify(taken)}`, { to: 'debug' })
     return next({ ...e, provides: { ...e.provides, hooks: e.provides.hooks.filter((h) => !isOurs(h)) } })
-  })
+  }).catch(goOn)
   on('session.start', async ($, e, next) => { // also runs when the engine restarts its worker
     taken ??= await read($, kept)
     guards ??= await read($, keptGuards)
     tell($)
     return next(e)
-  })
+  }).catch(goOn)
   on('classic.SessionStart', async ($, e: any, next) => { // /clear empties the chat's state
     const [now, held] = [taken, guards]
     if (now) await update($, kept, () => now)
     if (held?.length) await update($, keptGuards, () => held)
     return next(e)
-  })
+  }).catch(goOn)
   on('classic.SubagentStart', async ($, e: any, next) => {
     types.set(e.agent_id, e.agent_type)
     if (guards?.length) await update($, keptTypes, (all) => ({ ...all, [e.agent_id]: e.agent_type })) // a guard may judge by it, also after the worker restarted
     return next(e)
-  })
+  }).catch(goOn)
   on('tool.call', async (_$, e: any, next) => {
     if (e.agentId) agents.set(e.tool_use_id, e.agentId)
     try { return await next(e) } finally { agents.delete(e.tool_use_id) }
-  })
+  }).catch(goOn)
   on('classic.PreToolUse', async ($, e: any, next) => {
     const asked = [await contextMode($, 'PreToolUse', e.tool), ...(await guardsFor($, e.tool))].filter((held) => held !== undefined)
     if (asked.length === 0) return next(e)
@@ -396,11 +424,11 @@ export const register: Register = (on) => {
     if (!held) return next(e)
     const [rest, said] = await Promise.all([next(e), decide($, held, e, next.signal)])
     return join(rest, read1(said, false))
-  })
+  }).catch(goOn)
   on('classic.PostToolUseFailure', async ($, e: any, next) => {
     const held = await contextMode($, 'PostToolUseFailure', e.tool_name)
     if (!held) return next(e)
     const [rest, said] = await Promise.all([next(e), decide($, held, e, next.signal)])
     return join(rest, read1(said, false))
-  })
+  }).catch(goOn)
 }

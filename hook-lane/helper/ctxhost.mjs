@@ -49,7 +49,7 @@ for await (const line of lines()) {
   const w = new Worker(boot, { eval: true, workerData: { body, hook, path: process.argv[2] },
     env: session ? { ...process.env, CLAUDE_CODE_SESSION_ID: session } : process.env })  // the chat gets a new id after /clear
   w.on('message', (m) => { said = m })
-  w.on('error', (e) => { said = { failed: String(e) } })
+  w.on('error', (e) => { said = { failed: String(e?.code ?? e?.name ?? 'Error') } })
   await new Promise((done) => w.on('exit', done))
   process.chdir('/') // before the answer: with it the chat goes on, and may remove the folder
   process.stdout.write(JSON.stringify({ id, ...(said ?? { failed: 'no answer' }) }) + '\n')
