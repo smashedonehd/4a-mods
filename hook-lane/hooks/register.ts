@@ -329,7 +329,7 @@ export function read1(said: Said | undefined, isPre: boolean, who = ''): any {
     else if (said.code === 2) out.block = said.stderr.trim()
     if (h.updatedToolOutput !== undefined) out.updatedToolOutput = h.updatedToolOutput
   }
-  if (h.additionalContext) out.additionalContext = [h.additionalContext]
+  if (h.additionalContext && typeof h.additionalContext === 'string') out.additionalContext = [h.additionalContext]
   return out
 }
 

@@ -171,7 +171,7 @@ test('read1: what begins like JSON and is none are plain words', () => {
 
 // Claude Code drops an answer whose form it does not know, and asks the person as if the hook had said nothing.
 test('read1: an answer in a form Claude Code does not take permits nothing, and still refuses', () => {
-  for (const wrong of [{ hookEventName: undefined }, { hookEventName: 'PostToolUse' }, { permissionDecisionReason: null }, { permissionDecisionReason: 5 }]) {
+  for (const wrong of [{ hookEventName: undefined }, { hookEventName: 'PostToolUse' }, { permissionDecisionReason: null }, { permissionDecisionReason: 5 }, { additionalContext: 5 }]) {
     expect(read1(said(0, specific({ permissionDecision: 'allow', ...updated, ...wrong })), true), JSON.stringify(wrong)).toEqual({})
     expect(read1(said(0, specific({ permissionDecision: 'deny', ...wrong })), true).deny, JSON.stringify(wrong)).toEqual(expect.any(String))
   }
