@@ -9,6 +9,7 @@ const TESTED = ['2.2.17', '2.2.22', '2.2.24']
 const EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']
 const IDLE = 900_000 // a quiet helper ends after 15 minutes
 const MOST = 1000 // and after so many answers: its memory grows, 81 MB after 1,200, 216 MB after 7,200
+const LINES = 200 // the most a chat's record of failures keeps
 const LIMIT = 5000 // the timeout context-mode's own hooks.json gives these hooks; the registration does not carry it
 
 type Said = { code: number; stdout: string; stderr: string; failed?: string }
@@ -25,9 +26,26 @@ let seq = 0
 let answers = 0
 let quiet: any
 let lastAnswer = 0
+let lastWords = '' // what the helper wrote to stderr
 const waiting = new Map<number, { ok: (a: Said) => void; no: (e: Error) => void }>()
 const agents = new Map<string, string>()
 const types = new Map<string, string>()
+
+let recording = Promise.resolve()
+let isTold = false
+/** Notes a failure of a helper in the chat's own file: the call goes on with the hook's own command, so nobody would see it. Never the command or an output. */
+function record($: Engine, line: object) {
+  const at = new Date().toISOString()
+  recording = recording.then(async () => {
+    const [config, home] = [await $.env.get('CLAUDE_CONFIG_DIR'), (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))]
+    const file = `${String(config || `${home}/.claude`).replaceAll('\\', '/')}/mods-data/hook-lane/failures-${await $.session.id()}.jsonl`
+    const old = (await $.fs.exists(file)) ? (await $.fs.read(file)).split('\n').filter(Boolean) : []
+    await $.fs.write(file, [...old, JSON.stringify({ at, ...line })].slice(-LINES).join('\n') + '\n')
+    if (isTold) return
+    isTold = true
+    $.ui.toast(`Hook Lane: a helper failed, the hook's own command was asked instead. Noted in ${file}`)
+  }).catch((err) => { $.ui.log(`hook-lane: the failure could not be noted: ${String(err)}`, { to: 'debug' }) })
+}
 
 /** The folder of context-mode when the lane answers this hook for it, else undefined. */
 async function rootFor($: Engine, event: string, tool: string): Promise<string | undefined> {
@@ -38,6 +56,9 @@ async function rootFor($: Engine, event: string, tool: string): Promise<string |
   if (loaded && !loaded.some((p: any) => p.name === 'context-mode' && p.state !== 'disabled')) return undefined // switched off or removed since
   return root
 }
+
+/** An end the lane itself decided on: whoever waits asks the own command, and that is no failure to note. */
+const meant = (why: string) => Object.assign(new Error(why), { isMeant: true })
 
 function drop(why: Error) {
   token = undefined
@@ -57,7 +78,7 @@ function kill($: Engine, why: Error) {
 function retire($: Engine) {
   if (!token || waiting.size > 0) return
   const old = token
-  drop(new Error('retired'))
+  drop(meant('retired'))
   answers = 0
   void $.process.end({ token: old }).catch(() => {})
 }
@@ -72,8 +93,12 @@ async function listen($: Engine, mine: any) {
     for (;;) {
       const p: any = await $.process.read({ token: mine })
       if (token !== mine) return
-      if ('exit' in p) return drop(new Error('the helper is gone'))
-      if (p.stream !== 'stdout') continue
+      if ('exit' in p) {
+        const why = `the helper is gone (${p.exit.signal ?? `code ${p.exit.code}`})${lastWords ? `: ${lastWords}` : ''}`
+        if (waiting.size === 0) record($, { hook: 'context-mode', why }) // whoever waits notes it with its question
+        return drop(new Error(why))
+      }
+      if (p.stream !== 'stdout') { lastWords = (lastWords + p.text).trim().slice(-300); continue }
       buffer += p.text
       for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
         const a = JSON.parse(buffer.slice(0, i))
@@ -93,7 +118,7 @@ let opening: Promise<any> | undefined
 async function helper($: Engine, root: string) {
   if (token && tokenRoot !== root) { // context-mode was updated while the chat ran
     const old = token
-    drop(new Error('context-mode was updated'))
+    drop(meant('context-mode was updated'))
     void $.process.end({ token: old }).catch(() => {})
   }
   if (token) return token
@@ -102,6 +127,7 @@ async function helper($: Engine, root: string) {
     token = o.token
     tokenRoot = root
     buffer = ''
+    lastWords = ''
     void listen($, token)
     return token
   })().finally(() => { opening = undefined })
@@ -112,14 +138,14 @@ async function ask($: Engine, root: string, body: object, isOver: () => boolean,
   quiet?.cancel()
   if (answers >= MOST) retire($)
   const mine = await helper($, root)
-  if (isOver()) throw new Error('given up meanwhile') // the own command has the question: asked here too, an output would be stored twice
+  if (isOver()) throw meant('given up meanwhile') // the own command has the question: asked here too, an output would be stored twice
   const id = ++seq
   const answer = new Promise<Said>((ok, no) => waiting.set(id, { ok, no }))
   // On an interrupt the engine ends a hook's own process. The question is in `waiting` only as long as this very helper owes the answer.
   stop.addEventListener('abort', () => {
     if (!waiting.has(id)) return
     $.ui.log('hook-lane: interrupted, the helper is ended', { to: 'debug' })
-    kill($, new Error('the helper was ended by an interrupt'))
+    kill($, meant('the helper was ended by an interrupt'))
   })
   answer.then(() => { answers++ }, () => {}).finally(() => { if (waiting.size === 0) { quiet?.cancel(); quiet = $.clock.after(IDLE, () => retire($)) } })
   await $.process.send({ token: mine, text: JSON.stringify({ id, body: JSON.stringify(body), session: (body as any).session_id, cwd: (body as any).cwd }) + '\n' })
@@ -161,7 +187,16 @@ async function decide($: Engine, root: string, body: object, stop: AbortSignal):
     return said
   } catch (err) {
     if (err === tooSlow && token) kill($, tooSlow)
-    return original($, root, body, stop, err).catch((why) => { $.ui.log(`hook-lane: the plugin's own command failed too: ${String(why)}`, { to: 'debug' }); return undefined })
+    let own = 'answered'
+    try {
+      return await original($, root, body, stop, err)
+    } catch (why) {
+      own = `failed: ${String(why)}`
+      $.ui.log(`hook-lane: the plugin's own command failed too: ${String(why)}`, { to: 'debug' })
+      return undefined
+    } finally {
+      if (!stop.aborted && !(err as any)?.isMeant) record($, { hook: 'context-mode', event: (body as any).hook_event_name, tool: (body as any).tool_name, why: String((err as any)?.message ?? err).slice(0, 400), own })
+    }
   } finally {
     timer?.cancel()
     isOver = true

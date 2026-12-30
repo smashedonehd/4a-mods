@@ -101,8 +101,14 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   const w = {
     clock: mock.clock(on), opened: [] as string[][], ran: [] as string[][], given: [] as any[], killed: [] as string[], own: said(2, '', 'own command says no'), tools: 0,
     state: TAKEN as unknown, closed: 0, sent: 0, starting: undefined as Promise<void> | undefined, info: undefined as Promise<void> | undefined, beside: undefined as Promise<void> | undefined, env: undefined as Promise<void> | undefined,
+    files: {} as Record<string, string>, toasts: [] as string[], isFull: false, isGone: false,
     say(piece: object | Error) { pieces.push(piece); wake() },
   }
+  mock.env(on, { USERPROFILE: 'C:\\Users\\x' })
+  on('fs.exists', (_$, e) => ({ value: slashes(e.path) in w.files }))
+  on('fs.read', (_$, e) => ({ value: w.files[slashes(e.path)] }) as never)
+  on('fs.write', (_$, e) => { if (w.isFull) throw new Error('disk full'); w.files[slashes(e.path)] = e.text!; return { value: undefined } })
+  on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
   on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w.state : [{ name: 'context-mode', state: 'loaded' }], version: 1 } }) as never)
   on('state.set', (_$, e) => { w.state = e.value; return { value: { isSet: true, version: 2 } } as never })
   on('ui.log', () => ({ value: undefined }))
@@ -132,6 +138,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('process.close', () => { w.closed++; return { value: undefined } })
   on('process.signal', (_$, e) => { w.killed.push(e.signal); return { value: undefined } })
   on('process.run', (_$, e) => {
+    if (w.isGone) throw new Error('no such program')
     w.ran.push([...e.argv])
     w.given.push({ ...JSON.parse(e.init?.stdin ?? 'null'), env: e.init?.env })
     return { value: { exitCode: w.own.code, stdout: w.own.stdout, stderr: w.own.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -144,6 +151,7 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('classic.SubagentStart', () => ({}))
   return w
 }
+const slashes = (path: string) => path.replaceAll('\\', '/')
 const bash = ($: Engine, command = 'ls') => $.tool.call({ tool: 'Bash', command }) as Promise<{ isError?: true; text?: string }>
 
 test('the helper of this mod is asked, and its verdict counts', async ($, on) => {
@@ -278,6 +286,7 @@ test('an interrupt ends the helper: nobody answers that question, others waiting
   expect(w.killed).toEqual(['SIGKILL'])
   expect((await bash($, 'next')).text).toBe('ran')
   expect(w.opened.length).toBe(2)
+  expect(Object.keys(w.files), 'an interrupt is no failure').toEqual([])
 })
 
 test('an interrupt before the question went out asks nobody, one after the answer leaves the helper alone', { plugins: [hasty] }, async ($, on) => {
@@ -302,4 +311,56 @@ test('an interrupt before the question went out asks nobody, one after the answe
   await bash($, 'last')
   expect(asked).toEqual(['next', 'stopped beside', 'last'])
   expect([w.given, w.killed, w.opened.length]).toEqual([[], [], length])
+})
+
+const LOG = 'C:/Users/x/.claude/mods-data/hook-lane/failures-s1.jsonl'
+const logged = (w: { files: Record<string, string> }) => (w.files[LOG] ?? '').split('\n').filter(Boolean).map(l => JSON.parse(l))
+
+test('every failure of the helper leaves a line, without the command, and the person is told once', async ($, on) => {
+  let answer: object = { failed: 'Error: x' }
+  const w = world(on, () => answer)
+  await bash($, 'echo private')
+  await pause()
+  await bash($, 'echo private')
+  await pause()
+  expect(logged(w)).toEqual([1, 2].map(() => ({ at: expect.any(String), hook: 'context-mode', event: 'PreToolUse', tool: 'Bash', why: 'Error: x', own: 'answered' })))
+  expect(w.files[LOG]).not.toContain('private')
+  expect(w.toasts).toEqual([`Hook Lane: a helper failed, the hook's own command was asked instead. Noted in ${LOG}`])
+  answer = said(0, '')
+  await bash($)
+  await pause()
+  expect(logged(w).length, 'an answer leaves none').toBe(2)
+})
+
+test('the line says when the own command failed as well', async ($, on) => {
+  const w = world(on, new Error('spawn failed'))
+  w.isGone = true
+  expect((await bash($)).text).toBe('ran')
+  await pause()
+  expect(logged(w).map(l => [l.why, l.own])).toEqual([[expect.stringContaining('process.open'), expect.stringMatching(/^failed: .*process\.run/)]])
+})
+
+test('a helper that ends while nobody asks it leaves a line too, with its last words', async ($, on) => {
+  const w = world(on, () => said(0, ''))
+  await bash($)
+  w.say({ stream: 'stderr', text: 'out of memory' })
+  w.say({ exit: { code: 134, signal: null } })
+  await pause()
+  expect(logged(w)).toEqual([{ at: expect.any(String), hook: 'context-mode', why: 'the helper is gone (code 134): out of memory' }])
+})
+
+test('the record keeps what stands there and never more than 200 lines', async ($, on) => {
+  const w = world(on, () => ({ failed: 'Error: x' }))
+  w.files[LOG] = '{"old":1}\n'.repeat(200)
+  await Promise.all([bash($), bash($)])
+  await pause()
+  expect([logged(w).length, logged(w).filter(l => l.why).length]).toEqual([200, 2])
+})
+
+test('a record that cannot be written changes nothing for the call', async ($, on) => {
+  const w = world(on, () => ({ failed: 'Error: x' }))
+  w.isFull = true
+  expect((await bash($)).text).toContain('own command says no')
+  await pause()
+  expect(w.ran.length).toBe(1)
 })
