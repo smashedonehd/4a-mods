@@ -508,8 +508,8 @@ test('a record that cannot be written changes nothing for the call', async ($, o
   expect(w.ran.length).toBe(1)
 })
 
-/** An answer of the helper as the lane reads it. */
-const line = (id: number | undefined, answer: object = said(0, '')) => ({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
+/** An answer of the helper with nothing to say, as the lane reads it. */
+const line = (id: number | undefined) => ({ stream: 'stdout', text: JSON.stringify({ id, ...said(0, '') }) + '\n' })
 const guard = (name: string, over: object = {}) => ({ plugin: 'my-guards', from: 'my-guards@mine', root: '/g', script: `/g/${name}.py`, matcher: 'Bash', ...over })
 function guarded(on: On, helper: ((body: any) => object | void) | Error, ...guards: object[]) {
   const w = world(on, helper)
