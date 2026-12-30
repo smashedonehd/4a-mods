@@ -47,7 +47,7 @@ const TEMPLATE = `# Session Handoff: <one-line title of what this session was ab
 - NEW: User asked: <item the user requested that is not done>: <where it stands, what blocks it>
 - NEW: My own idea (confirm with the user before acting): <item you proposed or noticed, never requested>: <why it may matter>
 - NEW: Deferred by rule (the user does this): <item a rule, hook or permission kept you from doing>: <the rule>
-- NEW: Open (needs the user's answer): <question>: <context>
+- NEW: Open (needs the user's answer): <question>: <context>. Suggestion: <what this chat suggested and why, or "none">
 
 ## Pick up here
 <1-2 sentences: the single most likely next action for a fresh agent, taken from "User asked" or "Open", never from "My own idea">`

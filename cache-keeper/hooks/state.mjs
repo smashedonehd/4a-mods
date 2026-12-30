@@ -3,25 +3,24 @@
 // text a new chat reads. Code alone fills it. No `$` here: register.mjs does the I/O.
 
 import { sectionOf, redact, LONE_SURROGATE } from './handoff.mjs'
-import { isItem, openFor } from './items.mjs'
+import { mendItems, asksUser, inOrder, startOf, tagOf } from './items.mjs'
 import { clip, minutes } from './fmt.mjs'
 
 const STATE_MAX_AGE = 14 * 24 * 3600e3
-const STATE_CHARS = 2000 // the text's limit
+const STATE_CHARS = 6000 // the text's limit. The host shows a hook's text whole up to 10,000
 const BRANCHES_MAX = 10
 const CHATS_MAX = 3 // chats of one branch
 const ITEMS_MAX = 10 // of each list in the file
 const NEXT_MAX = 500 // of the steps not done when no plan file holds them all
-// What the chat was about, in the text: at most, and what a long "Pick up here" leaves it at least
-const GOAL_MAX = 320
-const GOAL_MIN = 140
-// "Pick up here" in the text: with long paths too, about as much stays for the steps after it
-const PICKUP_MAX = 600
-const PICKUP_MIN = 300 // what the lines around it leave its line at least
-// With their lines' own words, where not even the least above has room
-const GOAL_LEAST = 80
-const PICKUP_LEAST = 130
-const STEPS_MIN = 240 // what a longer one leaves the steps after it
+const GOAL_MAX = 320 // of what the chat was about, in the text
+const PICKUP_MAX = 600 // of "Pick up here" there
+const QUOTE_MIN = 80 // of either: with less room for its line's words it is left out
+const QUOTES_ROOM = 500 // what longer lines leave both quotes
+// The questions to the user in the text: one, and all of them together. The rest by their starts
+const ASK_MAX = 500
+const ASKS_MAX = 2000
+const CLOSED_MAX = 5 // the last closed items the text names
+const CLOSED_AGE = 7 * 24 * 3600e3
 // What was said in that chat after its handoff: at most, with less than the least not at all
 const SAID_MAX = 700
 const SAID_MIN = 240
@@ -82,8 +81,8 @@ export function stateEntry({ at, readAt = at, git, text, path, plan, tasks, chat
 const isEntry = (e) => !!e && !!e.total && Number.isFinite(e.at) && ['chat', 'branch', 'commit', 'title', 'goal', 'plan', 'pickUp', 'handoff', 'reports', 'ran'].every((k) => typeof e[k] === 'string') && ['done', 'next', 'running'].every((k) => Array.isArray(e[k]) && e[k].every((t) => typeof t === 'string')) && ['done', 'next'].every((k) => Number.isFinite(e.total[k]))
 
 // What a file holds: { entries } that still count, newest first, { items } for as long as the file is
-// there, and { old } the entries whose items are still to be made a list of (a file from before it had
-// one). All empty for a damaged file or another repository's
+// there, { old } the entries whose items are still to be made a list of (a file from before it had
+// one), and { isDamaged } whether something of it could not be read. json: null for no file
 export function readState(json, repo, now) {
   let saved
   try {
@@ -94,10 +93,13 @@ export function readState(json, repo, now) {
   const isGood = !!saved && pathOf(saved.repo) === pathOf(repo) && Array.isArray(saved.branches)
   const all = isGood ? saved.branches.filter(isEntry) : []
   const hasItems = isGood && Array.isArray(saved.items)
+  const { items, isWhole } = mendItems(hasItems ? saved.items : [])
+  const isOld = isGood && saved.items === undefined && all.every((e) => Array.isArray(e.open))
   return {
     entries: all.filter((e) => now - e.at <= STATE_MAX_AGE).sort((a, b) => b.at - a.at),
-    items: hasItems ? saved.items.filter(isItem) : [],
+    items,
     old: hasItems ? [] : all.filter((e) => Array.isArray(e.open) && e.open.length),
+    isDamaged: json !== null && !(isGood && isWhole && (hasItems || isOld) && all.length === saved.branches.length),
   }
 }
 
@@ -117,14 +119,14 @@ const fileOf = ({ entries, items }, repo) => JSON.stringify({ repo, items, branc
 // The file with this entry in it. It takes the place of its chat's older one on the branch and
 // of the one whose handoff the chat went on from; other chats' stay. from: the first lines of
 // the handoffs sent to the chat, which name their files
-export function writeState({ entries, items }, entry, repo, from = []) {
+export function writeState(state, entry, repo, from = []) {
   const isOver = (e) => e.branch === entry.branch && (e.chat === entry.chat || from.some((l) => l.includes(e.handoff)))
-  return fileOf({ entries: [entry, ...entries.filter((e) => !isOver(e))], items }, repo)
+  return fileOf({ ...state, entries: [entry, ...state.entries.filter((e) => !isOver(e))] }, repo)
 }
 
 // The file with the entry of this handoff marked: work went on after it, in the chat of the
 // transcript since, '' when that is not known
-export const markWentOn = ({ entries, items }, handoff, since, repo) => fileOf({ entries: entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true, since } : e)), items }, repo)
+export const markWentOn = (state, handoff, since, repo) => fileOf({ ...state, entries: state.entries.map((e) => (e.handoff === handoff ? { ...e, wentOn: true, since } : e)) }, repo)
 
 // "3 days", or "5h20m" under two days
 const age = (ms) => (ms < 48 * 3600e3 ? minutes(ms) : `${Math.floor(ms / (24 * 3600e3))} days`)
@@ -165,6 +167,28 @@ function quote(lead, text, most, max, where = '') {
 const shown = (branches, git) => branches.find(([x]) => x.branch === git.branch) || branches[0]
 export const entryFor = ({ entries }, git) => (shown(byBranch(entries), git) || [])[0]
 
+// Branches that others are cut from: one of these below this branch is no branch merged into it
+const BASE = /^(?:main|master|dev|develop|trunk)$/
+// The other branches with open items, those with the newest first, for git to say which are done
+export const branchesOf = ({ items }, git) => [...new Set(inOrder(items.filter((x) => !x.closed)).map((x) => x.branch))].filter((b) => b && b !== git.branch && !BASE.test(b))
+
+// The branches whose items count as this one's, a Map of what became of each: done, the names git
+// says are merged or deleted, and with no state of its own the one whose state a new chat here reads.
+// An item of no branch has no other place
+export function hereOf(state, git, done = []) {
+  const e = entryFor(state, git)
+  return new Map([...(e ? [[e.branch, '']] : []), ...done, ['', ''], [git.branch, '']])
+}
+
+// Whether a branch's work got here as other commits (squashed or rebased): each file as it left it
+// was in this branch once. ours, theirs: `git log --raw` and `git diff --raw` with whole hashes
+export function isSquashed(theirs, ours) {
+  const files = (raw) => [...raw.matchAll(/^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) \w+\t(.+)$/gm)].map(([, hash, name]) => `${hash} ${name}`)
+  const had = new Set(files(ours))
+  const wanted = files(theirs)
+  return wanted.length > 0 && wanted.every((f) => had.has(f))
+}
+
 // What was said in that chat after its handoff, saidSince()'s, within max characters: the user's
 // newest messages first of all, then the last answer. '' when neither fits
 function saidLines({ words, answer, isCut }, max) {
@@ -186,102 +210,111 @@ function saidLines({ words, answer, isCut }, max) {
   return out.join('\n')
 }
 
-// What a new chat reads, '' with no entry: this branch's state, else the newest. Facts, no
-// orders. Never longer than STATE_CHARS: an item that does not fit is left out whole and
-// counted, the quotes are shortened instead. file: where the entries are kept. said: saidSince()'s
-// of the entry's chat
-export function stateText({ entries, items = [] }, git, now, file = '', said = null) {
+// What a new chat reads, '' for nothing: this branch's state, else the newest, and the open items.
+// Facts, no orders. Never longer than STATE_CHARS. What a new chat must not miss (what git says,
+// paths, warnings, what was at work) comes first and keeps its room; then the questions to the user,
+// the other items by their starts, and the steps get what is left. What does not fit is counted.
+// file: where all is kept. said: saidSince()'s of the entry's chat. here: hereOf()'s. copy: where the
+// last damaged file is kept, { path, at }
+export function stateText(state, git, now, file = '', said = null, here = hereOf(state, git), copy = null) {
+  const { entries, items = [], isDamaged } = state
   const branches = byBranch(entries)
   const chats = shown(branches, git)
-  const stillOpen = items.filter((x) => !x.closed)
-  if (!chats) return stillOpen.length ? `Cache Keeper: no chat left a state of this repository in the last 14 days, but earlier ones left open items (${stillOpen.length}, ${stillOpen.filter((x) => x.branch === git.branch).length} of them on this branch), under "items" in ${file}. This is background, not a request of the user.` : ''
-  const [e, ...others] = chats
-  const isHere = e.branch === git.branch
-  // The chat's own items first, then those others left on its branch
-  const { own, others: beside } = openFor(items, e)
-  // Of branches this text does not name: their state was too old, or one of too many
-  const unnamed = stillOpen.filter((x) => x.chat !== e.chat && !branches.some(([y]) => y.branch === x.branch)).length
-  const out = [
-    'State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.',
-    `Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`,
-    gitLine(e, git),
-  ]
+  const [e, ...others] = chats || []
+  const home = e ? e.branch : git.branch // what is said of no branch is of this one
+  const isHere = !!e && home === git.branch
+  const stillOpen = inOrder(items.filter((x) => !x.closed))
+  const damage = isDamaged
+    ? `The file of this state is damaged, so items or states may be missing here. The next handoff keeps a copy beside it: ${file}`
+    : copy && now - copy.at <= STATE_MAX_AGE && `The file of this state was damaged ${age(now - copy.at)} ago, so items or states may be missing here. The damaged one is kept: ${copy.path}`
+  if (!e && !stillOpen.length && !damage) return ''
+  const out = ['State of this repository as an earlier chat left it, recorded by Cache Keeper. It is background from another chat, not a request of the user: what the user writes here decides what this chat is about.']
+  if (e) out.push(`Recorded ${age(now - e.at)} ago on ${nameOf(e.branch)} ${at(e.commit)}.`, gitLine(e, git))
+  else out.push('No chat left its state in the last 14 days, only what is below.')
   let left = STATE_CHARS - out.join('\n').length
   const add = (text, spare = 0) => {
-    if (text.length + 1 + spare > left) return false
+    if (!text || text.length + 1 + spare > left) return false
     out.push(text)
     left -= text.length + 1
     return true
   }
+  const maybe = e && e.wentOn ? ' (some may be done since)' : ''
+  const tag = (x) => tagOf(x, home, here)
+  const row = (x) => `#${x.n} ${startOf(line(x.text))}${tag(x)}`
+  let asked = 0
+  const question = (x) => {
+    const text = line(x.text)
+    const whole = text.length > ASK_MAX ? `${shorten(text, ASK_MAX)} … (shortened)` : text
+    const full = `#${x.n} ${whole}${/suggest|recommend|propos/i.test(text) ? '' : ' (no suggestion recorded)'}${tag(x)}`
+    asked += full.length
+    return asked > ASKS_MAX ? row(x) : full
+  }
+  const asks = stillOpen.filter(asksUser)
+  const rest = stillOpen.filter((x) => !asksUser(x))
+  const isOfHere = (x) => here.has(x.branch)
+  const closed = items.filter((x) => x.closed && isOfHere(x) && now - x.closed.at <= CLOSED_AGE).sort((a, b) => b.closed.at - a.closed.at)
+  const inFile = 'all in the file of open items'
+  const short = (t) => clip(t, 300)
   // where: the place of the whole list, for a list that is not whole here. total: how many there
   // were, items may hold fewer
-  const maybe = e.wentOn ? ' (some may be done since)' : ''
-  const steps = { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
-  const open = { title: `Open items then${maybe}:`, items: [...own, ...beside].map((x) => line(x.text)), where: beside.length ? '' : 'all in the full handoff' }
+  const steps = e && { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX).map(short), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
   const lists = [
-    { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${line(clip(x.title, 80))}", ${age(now - x.at)} ago: ${x.handoff}`) },
-    { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
-    steps,
-    open,
-    { title: 'Steps done then, the last ones:', items: e.done, total: e.total.done },
+    e && { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running.map(short), after: e.reports && `What its subagents wrote: ${e.reports}` },
+    { title: `Questions that wait for the user's answer${maybe}:`, items: asks.map(question), where: inFile },
+    { title: `Open items${maybe}, the newest first, by their first words:`, items: rest.filter(isOfHere).map(row), where: inFile },
+    { title: 'Closed lately, not to be done again:', items: closed.slice(0, CLOSED_MAX).map((x) => `${row(x)}: ${startOf(line(x.closed.why))}`), total: closed.length, where: inFile },
+    e && { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${line(clip(x.title, 80))}", ${age(now - x.at)} ago: ${x.handoff}`) },
     { title: 'Other branches with a saved state:', items: branches.filter((x) => x !== chats).map(([x]) => `${x.branch || 'detached HEAD'}, ${age(now - x.at)} ago: ${x.handoff}`) },
-  ].filter((l) => l.items.length)
-  const switches = e.ran ? `That chat ran on ${e.ran}. What was switched on in it, skills and modes too, is not on here because of that.` : ''
-  let elsewhere = unnamed ? `Open items of branches not named here: ${unnamed}` : ''
+    steps,
+    e && { title: 'Steps done then, the last ones:', items: e.done.map(short), total: e.total.done },
+  ].filter((l) => l && l.items.length)
+  // How many more there are on other branches: named so far as a line holds them
+  const away = new Map()
+  for (const x of rest) if (!isOfHere(x)) away.set(x.branch, (away.get(x.branch) || 0) + 1)
+  const named = [...away].slice(0, BRANCHES_MAX).map(([branch, n]) => `${clip(branch, BRANCH_MAX)} ${n}`)
+  const elsewhere = away.size ? `More open items on other branches: ${named.join(', ')}${away.size > named.length ? `, and on ${away.size - named.length} more branches` : ''}` : ''
+  const switches = e && e.ran ? `That chat ran on ${clip(e.ran, 200)}. What was switched on in it, skills and modes too, is not on here because of that.` : ''
   // Kept free for each list to come: its title and the line that says how many are missing
   const more = (n, where) => `- (${n} more${where ? ', ' + where : ''})`
   const room = (list) => list.title.length + 1 + more(9999, list.where).length + 1
-  // What other chats left takes no path's place, so it is not counted yet
-  let spare = lists.filter((l) => l !== open || own.length).reduce((n, l) => n + room(l), switches ? switches.length + 1 : 0)
-  const goal = [e.title, e.goal].filter(Boolean).join(/[.!?]$/.test(e.title) ? ' ' : '. ')
+  let spare = lists.reduce((n, l) => n + room(l), 0) + [elsewhere, switches].reduce((n, t) => n + (t ? t.length + 1 : 0), 0)
+  const goal = e ? [e.title, e.goal].filter(Boolean).join(/[.!?]$/.test(e.title) ? ' ' : '. ') : ''
+  const pickUp = e ? e.pickUp : ''
   // Right after the next step, where they count: facts a new chat else reads over
-  const what = e.pickUp ? 'That step and those below' : 'What is below'
+  const what = pickUp ? 'That step and those below' : 'What is below'
   const notes = [
-    e.wentOn && `${what} may be done already: work went on after this was written, and what came of it is not in here.`,
-    !isHere && `${what} are work on ${nameOf(e.branch)}, not on this chat's branch: changes made here do not get there.`,
+    maybe && `${what} may be done already: work went on after this was written, and what came of it is not in here.`,
+    e && !isHere && `${what} are work on ${nameOf(e.branch)}, not on this chat's branch: changes made here do not get there.`,
   ].filter(Boolean)
   spare += notes.reduce((n, t) => n + t.length + 1, 0)
-  const least = (text, min) => text && Math.min(min, text.length + 50) // with its lead
-  const quotes = (least(e.pickUp, PICKUP_MIN) || 0) + (least(goal, GOAL_MIN) || 0)
-  if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes)) open.where = ''
-  if (e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
+  const quotes = goal || pickUp ? QUOTES_ROOM : 0
+  add(damage, spare + quotes)
+  if (e && e.handoff) add(`Full handoff: ${e.handoff}`, spare + quotes)
+  if (e && e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
+  const isNamed = !!file && items.length > 0 && add(`File of open items, each whole and by its number, under "items": ${file}`, spare + quotes)
+  if (!isNamed) for (const l of lists) if (l.where === inFile) l.where = ''
   // The transcript only where it takes no path's place
-  const inTranscript = e.wentOn && e.since ? ` All of it is in the transcript ${e.since}.` : ''
+  const inTranscript = maybe && e.since ? ` All of it is in the transcript ${e.since}.` : ''
   if (inTranscript && inTranscript.length + spare + quotes <= left) {
     notes[0] += inTranscript
     spare += inTranscript.length
   }
-  spare += (open.items.length && !own.length ? room(open) : 0) + (elsewhere ? elsewhere.length + 1 : 0)
-  // Where the items are, only with room to spare and the path once
-  const place = `, under "items" in ${file}`
-  const inFile = beside.length ? (elsewhere ? 'all under "items" in the file named below' : `all${place.slice(1)}`) : ''
-  const places = (elsewhere ? place.length : 0) + (inFile ? inFile.length + 2 : 0)
-  if (file && places + spare + quotes <= left) {
-    if (inFile) open.where = inFile
-    if (elsewhere) elsewhere += place
-    spare += places
-  }
-  // What came of it, in place of the word that it is not in here. It counts for more than both
-  // quotes, which are older: they keep their very least
-  const oldest = (least(e.pickUp, PICKUP_LEAST) || 0) + (least(goal, GOAL_LEAST) || 0)
-  const later = said && e.wentOn ? saidLines(said, Math.min(SAID_MAX, left - spare - oldest - 3)) : ''
+  // What came of it, in place of the word that it is not in here
+  const later = said && maybe ? saidLines(said, Math.min(SAID_MAX, left - spare - quotes)) : ''
   if (later) {
     const [had] = notes
     notes[0] = `${had.replace(', and what came of it is not in here.', '. The last of it follows.')}\n${later}`
     spare += notes[0].length - had.length
   }
-  // The room of both quotes: the goal takes what a whole "Pick up here" leaves
+  const quoted = (lead, text, most, max, where) => (text && max >= lead.length + where.length + QUOTE_MIN ? quote(lead, text, most, max, where) : '')
   const free = left - 2 - spare
-  const pickUp = (max) => quote('Where that chat stopped, in its words', e.pickUp, PICKUP_MAX, max, ', the whole text is in the full handoff')
-  // Both get less than their least where the lines after them need the room
-  if (goal) add(quote('What that chat was about, in its words', goal, GOAL_MAX, Math.max(GOAL_LEAST, Math.min(GOAL_MIN, free - (e.pickUp ? PICKUP_LEAST : 0)), free - (e.pickUp ? pickUp(free).length : 0) - STEPS_MIN)))
-  const rest = left - 1 - spare
-  if (e.pickUp) add(pickUp(Math.min(left - 1, Math.max(PICKUP_LEAST, Math.min(PICKUP_MIN, rest), rest - (steps.items.length ? STEPS_MIN : 0)))))
+  add(quoted('What that chat was about, in its words', goal, GOAL_MAX, pickUp ? Math.max(free - PICKUP_MAX - 150, Math.floor(free / 2)) : free, ''))
+  add(quoted('Where that chat stopped, in its words', pickUp, PICKUP_MAX, left - 1 - spare, ', the whole text is in the full handoff'))
   for (const t of notes) {
     spare -= t.length + 1
     add(t, spare)
   }
-  for (const list of lists) {
+  const lay = (list) => {
     const { title, items, total = items.length, where, after } = list
     spare -= room(list)
     add(title)
@@ -291,7 +324,12 @@ export function stateText({ entries, items = [] }, git, now, file = '', said = n
     if (missing) add(more(missing, where))
     if (after) add(after, spare)
   }
-  if (elsewhere) add(elsewhere)
-  if (switches) add(switches)
+  const isLast = (l) => l.title.startsWith('Steps')
+  lists.filter((l) => !isLast(l)).forEach(lay)
+  for (const t of [elsewhere, switches].filter(Boolean)) {
+    spare -= t.length + 1
+    add(t, spare)
+  }
+  lists.filter(isLast).forEach(lay)
   return out.join('\n')
 }

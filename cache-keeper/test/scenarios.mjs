@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DAY = 24 * 3600e3
-const LIMIT = 2000 // the longest text a brand-new chat may be given
+const LIMIT = 6000 // the longest text a brand-new chat may be given
 const IS_WINDOWS = process.platform === 'win32'
 const slashed = (path) => path.replace(/\\/g, '/')
 
@@ -129,7 +129,7 @@ async function chat(world, cwd, o = {}) {
         const t = setTimeout(() => {
           if (!isGuard) busy--
           f()
-        }, ms / 20)
+        }, isGuard ? ms : ms / 20)
         t.unref()
         return { cancel: () => clearTimeout(t) }
       },
@@ -294,12 +294,13 @@ function sound(world, text, { branch = 'main', commit = world.head(), next = PIC
 // A list of the text: its rows, and how many it says it left out
 function listOf(text, title) {
   const rows = (text.split(`\n${title}\n`)[1] || '').split('\n')
-  const items = rows.slice(0, rows.findIndex((r) => !r.startsWith('- ')) >>> 0).map((r) => r.slice(2))
+  const items = rows.slice(0, rows.findIndex((r) => !r.startsWith('- ')) >>> 0).map((r) => r.slice(2).replace(/^#\d+ /, ''))
   const [, more = 0] = /^\((\d+) more(?:, [^()]*(?:\([^()]*\)[^()]*)*)?\)$/.exec(items.at(-1) || '') || []
   return { items: more ? items.slice(0, -1) : items, more: Number(more) }
 }
 const NEXT = 'Steps not done then:'
-const OPEN = 'Open items then:'
+const OPEN = 'Open items, the newest first, by their first words:'
+const ASKS = "Questions that wait for the user's answer:"
 const DONE = 'Steps done then, the last ones:'
 function counts(text, title, total) {
   const { items, more } = listOf(text, title)
@@ -562,8 +563,8 @@ add('start', 'old', 'a state of 13 days says its age, one of 15 is not used', as
   ok((await w.start()) === '', 'still used after 15 days')
 })
 for (const [id, title, spoil] of [
-  ['damaged', 'a damaged state file: told nothing, and the next handoff mends it', () => ['', 'null', '[]', '{"repo":1}', 'not json', '{"repo":"x","branches":[{"branch":"main"}]}', '\u0000\u0001']],
-  ['half', 'a state file written by half: told nothing, and the next handoff mends it', (json) => [0.1, 0.5, 0.9, 0.99].map((part) => json.slice(0, Math.floor(json.length * part)))],
+  ['damaged', 'a damaged state file: a new chat is told, and the next handoff keeps a copy and mends it', () => ['', 'null', '[]', '{"repo":1}', 'not json', '{"repo":"x","branches":[{"branch":"main"}]}', '\u0000\u0001']],
+  ['half', 'a state file written by half: the same', (json) => [0.1, 0.5, 0.9, 0.99].map((part) => json.slice(0, Math.floor(json.length * part)))],
 ])
   add('start', id, title, async (w) => {
     if (!(await chat(w, w.repo)).hearsStart()) none('nothing is given to a new chat')
@@ -571,9 +572,15 @@ for (const [id, title, spoil] of [
     const file = w.stateFile()
     for (const bad of spoil(readFileSync(file, 'utf8').trim())) {
       writeFileSync(file, bad)
-      ok((await w.start()) === '', 'told something of ' + JSON.stringify(bad.slice(0, 40)))
+      const told = await w.start()
+      if (!told) none('nothing is said of it')
+      has(told, 'is damaged')
+      w.shift += 60e3
       await w.saved()
-      sound(w, await w.start())
+      const after = await w.start()
+      sound(w, after)
+      const [, copy = ''] = /was damaged \S+ ago, .* is kept: (.+)$/m.exec(after) || []
+      ok(existsSync(copy) && readFileSync(copy, 'utf8') === bad, 'no copy of ' + JSON.stringify(bad.slice(0, 40)))
     }
   })
 add('start', 'locked', 'a state file that cannot be read while another branch is saved: nothing is lost', async (w) => {
@@ -769,7 +776,7 @@ add('continue', 'two-chats', 'two chats of one folder and branch: a third one is
   lacks(text, 'Measure the printing.')
 })
 // Two chats of two worktrees save at once. late: the second one's file lands only after the first
-// one has looked that its own entry stayed
+// one has looked that its own entry stayed, unless the first one waits for its turn
 for (const late of [false, true])
   add('start', late ? 'at-once-late' : 'at-once', `two branches saved at the same moment${late ? ', the second after the first one looked again' : ''}: both stay`, async (w) => {
     if (!(await chat(w, w.repo)).hearsStart()) none('nothing is given to a new chat')
@@ -783,6 +790,7 @@ for (const late of [false, true])
     let isFirstMove = true
     const one = await (await chat(w, w.repo, { onRun: async (argv, go) => {
       const r = await go()
+      if (r.exitCode && argv.includes('mkdir')) goOn()
       if (isMove(argv) && isFirstMove && !late) {
         isFirstMove = false
         goOn()
@@ -804,7 +812,8 @@ for (const late of [false, true])
     await second
     sound(w, await w.start())
     sound(w, await w.start({ cwd: tree }), { branch: 'other' })
-  }, late ? 'fail' : 'pass')
+    ok(w.files('state').length === 1, 'something is left beside the state')
+  })
 
 // A model that keeps every open item the prompt lists, and adds one of its own chat
 const keepsAll = (own) => (prompt) => handoff({ open: [...[...(prompt.split(/\(rule 12 says [^)]*\):\n/)[1] || '').matchAll(/^\d+\. (User asked: item .*)$/gm)].map((m) => m[1]), own] })
@@ -833,7 +842,7 @@ const fiveChats = async (w, isTold) => {
 add('start', 'five', 'five new chats in a row whose model keeps what it was told: every open item gets to the last one', async (w) => {
   const { told } = await fiveChats(w, true)
   sound(w, told)
-  ok(counts(told, OPEN, 5).join() === range(5, (i) => `User asked: item ${i}`).join(), 'not all five')
+  ok(counts(told, OPEN, 5).join() === range(5, (i) => `User asked: item ${6 - i}`).join(), 'not all five, the newest first')
 })
 add('start', 'five-forgets', 'five new chats in a row: the model that writes the next handoff is reminded of the open items', async (w) => {
   const { told, prompt } = await fiveChats(w, false)
@@ -874,8 +883,9 @@ add('continue', 'closed', 'an item closed with a reason: the handoff says so onc
   const [menu] = itemsIn(w)
   ok(menu.text === 'User asked: a menu' && menu.closed.why === 'shipped in menu.js', 'the reason is not in the list')
   const told = await w.start()
-  lacks(told, 'a menu')
-  has(told, 'User asked: a page')
+  lacks(told.split('\nClosed lately')[0], 'a menu')
+  has(told, '\nClosed lately, not to be done again:\n- #1 User asked: a menu: shipped in menu.js\n')
+  has(told, '#2 User asked: a page')
 })
 add('continue', 'closed-no-reason', 'an item closed without a reason stays open', async (w) => {
   const texts = await chain(w, [['NEW: User asked: a menu'], ['CLOSE 1']])
@@ -888,18 +898,21 @@ add('continue', 'closed-quoted', 'the model quotes the heading of the open items
   ok(itemsIn(w).every((x) => !x.closed), 'closed')
   for (const part of ['\n- User asked: a menu', '\n- User asked: a page']) has(next.split('\n## Deferred + open questions\n')[1], part.slice(1))
 })
-add('continue', 'closed-unseen', 'the model names a number it was not given: the item of another branch, and one past the newest twenty, stay as they are', async (w) => {
+add('continue', 'closed-unseen', 'the model names a number it was not given: the item of another branch stays as it is', async (w) => {
   await w.saved({ messages: WORK, reply: handoff({ open: range(21, (i) => `NEW: User asked: page ${i}`) }) })
   w.git('checkout', '-q', '-b', 'other')
+  w.git('commit', '-q', '--allow-empty', '-m', 'two')
   await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a footer'] }) })
   w.git('checkout', '-q', 'main')
-  const c = await (await chat(w, w.repo, { messages: WORK, reply: handoff({ open: ['CLOSE 1: done', 'EDIT 22: User asked: nothing of it', 'CLOSE 21: shipped'] }) })).up()
+  const c = await (await chat(w, w.repo, { messages: WORK, reply: handoff({ open: ['CLOSE 22: done', 'EDIT 22: User asked: nothing of it', 'CLOSE 21: shipped', 'CLOSE 1: shipped'] }) })).up()
   const text = await c.handOff()
-  lacks(c.prompts[0], 'page 1\n')
+  has(c.prompts[0], '\n1. User asked: page 1\n')
+  lacks(c.prompts[0], 'a footer')
   const items = itemsIn(w)
-  ok(items.filter((x) => x.closed).map((x) => x.n).join() === '21', 'closed: ' + items.filter((x) => x.closed).map((x) => x.n))
+  ok(items.filter((x) => x.closed).map((x) => x.n).join() === '1,21', 'closed: ' + items.filter((x) => x.closed).map((x) => x.n))
   ok(items[21].text === 'User asked: a footer', 'the item of the other branch is reworded')
-  has(openIn(text), 'Not closed, no such item: 1.')
+  has(openIn(text), 'Not closed, no such item: 22.')
+  has(openIn(text), 'Not reworded but added as a new item, no such item: 22.')
 })
 add('draft', 'items', 'the model step fails: the draft lists the open items', async (w) => {
   const [text] = await chain(w, [['NEW: User asked: a menu']])
@@ -911,20 +924,22 @@ add('start', 'items-old', 'a state of 15 days: how many items are open, and the 
   w.shift = 15 * DAY
   const told = await w.start()
   if (!told) none('nothing is said of them')
-  has(told, 'open items (1, 1 of them on this branch)')
+  has(told, 'No chat left its state in the last 14 days')
+  counts(told, OPEN, 1)
   has(told, slashed(w.stateFile()))
   const c = await w.saved()
   has(c.prompts[0], '1. User asked: a menu')
 })
 add('start', 'items-branch', 'a branch whose state is gone: its open items are still counted', async (w) => {
   w.git('checkout', '-q', '-b', 'other')
+  w.git('commit', '-q', '--allow-empty', '-m', 'two')
   await w.saved({ reply: handoff({ open: ['User asked: a menu'] }) })
   w.git('checkout', '-q', 'main')
   w.shift = 15 * DAY
   await w.saved()
   const told = await w.start()
   sound(w, told)
-  if (!told.includes('Open items of branches not named here: 1, ')) none('nothing is said of them')
+  if (!told.includes('\nMore open items on other branches: other 1')) none('nothing is said of them')
 })
 add('start', 'old-file', 'a state file from before the list: every item of its handoffs is read, and gets into the list', async (w) => {
   const items = range(14, (i) => `User asked: item ${i}`)
@@ -963,6 +978,122 @@ add('start', 'items-at-once', 'another chat saves while the model writes: the it
   answer(handoff({ open: ['User asked: a page'] }))
   await one.settle()
   ok(itemsIn(w).map((x) => `${x.n} ${x.text}`).join() === '1 User asked: a menu,2 User asked: a page', 'not both')
+})
+
+// A branch with a file of its own and one open item, and then what `end` makes of it, with main
+// checked out and a state of its own
+const branchWith = async (w, end = () => {}, open = ['NEW: User asked: a menu']) => {
+  w.git('checkout', '-q', '-b', 'feat/menu')
+  writeFileSync(join(w.repo, 'menu.js'), 'menu')
+  w.git('add', '.')
+  w.git('commit', '-q', '-m', 'menu')
+  await w.saved({ messages: WORK, reply: handoff({ open }) })
+  w.git('checkout', '-q', 'main')
+  end()
+  w.shift += 60e3
+  await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a page'] }) })
+  w.shift += 60e3
+}
+// A server with the branch on it
+const pushed = (w) => {
+  w.git('init', '-q', '--bare', join(w.dir, 'server'))
+  w.git('remote', 'add', 'origin', join(w.dir, 'server'))
+  w.git('push', '-q', '-u', 'origin', 'main', 'feat/menu')
+}
+const squash = (w) => {
+  w.git('merge', '-q', '--squash', 'feat/menu')
+  w.git('commit', '-q', '-m', 'menu (#1)')
+}
+for (const [id, title, end, note] of [
+  ['merged', 'merged by a merge, and still on the server', (w) => (pushed(w), w.git('merge', '-q', '--no-ff', '--no-edit', 'feat/menu')), 'merged'],
+  ['merged-forward', 'merged without a commit of its own', (w) => w.git('merge', '-q', '--ff-only', 'feat/menu'), 'merged'],
+  ['squashed', 'squashed, and still there', squash, 'its changes are here'],
+  ['squashed-then', 'squashed, and its file changed since', (w) => (squash(w), writeFileSync(join(w.repo, 'menu.js'), 'menu 2'), w.git('commit', '-qam', 'more')), 'its changes are here'],
+  ['deleted', 'deleted', (w) => w.git('branch', '-q', '-D', 'feat/menu'), 'deleted'],
+  ['deleted-far', 'deleted on the server', (w) => (pushed(w), w.git('push', '-q', 'origin', ':feat/menu'), w.git('fetch', '-q', '--prune')), 'deleted on the server'],
+])
+  add('start', `branch-${id}`, `a branch ${title}: a new chat reads its open item, and the next handoff can close it`, async (w) => {
+    await branchWith(w, () => end(w))
+    const told = await w.start()
+    sound(w, told)
+    ok(counts(told, OPEN, 2).join() === `User asked: a page,User asked: a menu (branch feat/menu, ${note})`, 'not both items')
+    const c = await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 1: shipped'] }) })
+    has(c.prompts[0], `\n1. [branch feat/menu, ${note}] User asked: a menu`)
+    ok(itemsIn(w)[0].closed?.why === 'shipped', 'not closed')
+  })
+add('start', 'branch-open', 'a branch still at work: its open items are counted, its question to the user is read whole', async (w) => {
+  await branchWith(w, undefined, ['NEW: User asked: a menu', "NEW: Open (needs the user's answer): left or right? Suggestion: left"])
+  const told = await w.start()
+  sound(w, told)
+  has(told, '\nMore open items on other branches: feat/menu 1\n')
+  ok(counts(told, ASKS, 1)[0] === "Open (needs the user's answer): left or right? Suggestion: left (branch feat/menu)", 'the question is not there')
+  const c = await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 1: no', 'CLOSE 2: the user said left'] }) })
+  lacks(c.prompts[0], 'User asked: a menu')
+  ok(itemsIn(w).map((x) => !!x.closed).join() === 'false,true,false', 'closed the wrong one')
+})
+add('start', 'branch-below', 'a branch cut from one that is on the server too: the items of that one are only counted', async (w) => {
+  await branchWith(w, () => pushed(w))
+  w.git('checkout', '-q', '-b', 'feat/more', 'feat/menu')
+  w.git('commit', '-q', '--allow-empty', '-m', 'more')
+  await w.saved({ messages: WORK, reply: handoff() })
+  const told = await w.start()
+  has(told, '\nMore open items on other branches: main 1, feat/menu 1\n')
+})
+add('start', 'branches-20', '20 branches with open items: a new chat waits for git no longer than it may', async (w) => {
+  for (const i of range(20, String)) {
+    w.git('checkout', '-q', '-b', 'b' + i, 'main')
+    writeFileSync(join(w.repo, 'a.txt'), i)
+    w.git('add', '.')
+    w.git('commit', '-q', '-m', i)
+    await w.saved({ messages: WORK, reply: handoff({ open: [`NEW: User asked: page ${i}`] }) })
+  }
+  w.git('checkout', '-q', 'main')
+  await w.saved({ messages: WORK })
+  const from = performance.now()
+  const told = await w.start()
+  const took = performance.now() - from
+  sound(w, told)
+  const [, named = ''] = /\nMore open items on other branches: (.*)/.exec(told) || []
+  ok(named.endsWith(' 1, and on 10 more branches'), 'not counted: ' + named)
+  ok(took < 5000, `the start took ${Math.round(took)} ms`)
+})
+add('start', 'items-30', '30 open items: each number a new chat reads can be closed by its handoff', async (w) => {
+  await w.saved({ messages: WORK, reply: handoff({ open: range(30, (i) => `NEW: User asked: page ${i}`) }) })
+  const told = await w.start()
+  ok(counts(told, OPEN, 30).length === 30, 'not all are read')
+  has(told, '\n- #3 User asked: page 3\n')
+  await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 3: shipped'] }) })
+  ok(itemsIn(w).filter((x) => x.closed).map((x) => x.n).join() === '3', 'not closed')
+})
+add('start', 'items-long', 'questions and items without end: none is dropped without a word, and the steps give way first', async (w) => {
+  const long = (t) => `${t} ${'word '.repeat(600)}`.trim()
+  await w.saved({ messages: [user('x'), todos(...numbered(40))], reply: handoff({ open: [...range(20, (i) => long(`NEW: Open (needs the user's answer): question ${i}?`)), ...range(30, (i) => long(`NEW: User asked: page ${i}`))] }) })
+  const text = await w.start()
+  sound(w, text)
+  const asks = counts(text, ASKS, 20)
+  ok(asks.length === 20 && asks[0].length > 400 && asks.at(-1).length < 130, 'the questions')
+  counts(text, OPEN, 30)
+  counts(text, NEXT, 40)
+})
+add('start', 'asks-reworded', 'a question to the user that an EDIT gave without its kind is still one', async (w) => {
+  const [text] = await chain(w, [["NEW: Open (needs the user's answer): left or right?"]])
+  await w.sent({ messages: [from(text), ...WORK], reply: handoff({ open: ['EDIT 1: left, right or both?'] }) })
+  has(await w.start(), `\n${ASKS.slice(0, -1)} (some may be done since):\n- #1 left, right or both? (no suggestion recorded)`)
+})
+add('start', 'item-damaged', 'one damaged item in the state file: it is mended or kept beside, the others stay', async (w) => {
+  await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a menu', 'NEW: User asked: a page', 'NEW: User asked: a footer'] }) })
+  const file = w.stateFile()
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  delete state.items[1].was
+  delete state.items[2].text
+  writeFileSync(file, JSON.stringify(state))
+  const told = await w.start()
+  if (!told.includes('is damaged')) none('nothing is said of it')
+  ok(counts(told, OPEN, 2).sort().join() === 'User asked: a menu,User asked: a page', 'the others are not there')
+  w.shift += 60e3
+  await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a header'] }) })
+  ok(new Set(itemsIn(w).map((x) => x.n)).size === 3, 'not three numbers')
+  has(await w.start(), 'was damaged')
 })
 
 // --- git, and what changed since
