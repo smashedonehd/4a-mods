@@ -16,12 +16,37 @@ HOOKS = {
     'refuse': "import sys\nprint('no, because', file=sys.stderr)\nsys.exit(2)\n",
     'word': "import sys\nsys.exit('said and left')\n",
     'none': "import sys\nsys.exit()\n",
-    'crash': "print('before')\nraise ValueError('made up')\n",
     'unprintable': "print('\\U0001f600')\n",
     'beside': "import helper_module\nhelper_module.count += 1\nprint(helper_module.count, helper_module.WORD)\n",
     'environment': "import os\nprint(os.environ.get('LEFT_BEHIND'))\nos.environ['LEFT_BEHIND'] = 'x'\n",
-    'child': "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'], capture_output=True, text=True).stdout)\n",
+    'child': "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'print(1)'], capture_output=True, text=True).stdout)\n",
     'main': "import sys\nclass A: pass\nprint(sys.modules['__main__'].A is A)\n",
+    'wrapped': "import io, sys\nsys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8')\nsys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint(sys.stdin.read())\n",
+    'detached': "import io, sys\nsys.stdin = io.TextIOWrapper(sys.stdin.detach(), encoding='utf-8')\nsys.stdout = io.TextIOWrapper(sys.stdout.detach(), encoding='utf-8')\nprint(sys.stdin.read())\n",
+    'number': "import os, sys\nif os.name == 'nt':\n    import msvcrt\n    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)\nprint(sys.stdin.fileno(), sys.stdout.fileno(), sys.stderr.fileno())\n",
+    'joined': "import threading\nt = threading.Thread(target=print, args=('no',))\nt.start()\nt.join()\n",
+    'logged': "import logging, sys\nlogging.basicConfig(format='%(message)s')\nlogging.warning('no, because')\nlog = logging.getLogger('guard')\nif not log.handlers:\n    log.addHandler(logging.StreamHandler())\nlog.error('of that')\nsys.exit(2)\n",
+}
+# What the helper cannot do as a process of its own does it. It has to say so, and the lane asks the hook's own command.
+NO_ANSWER = {
+    'crash': "print('before')\nraise ValueError('made up')\n",
+    'reads 0': "import os\nif b'tool' in os.read(0, 9999): print('no')\n",
+    'opens 0': "try:\n    if 'tool' in open(0).read(): print('no')\nexcept Exception:\n    pass\n",
+    'reads by number': "import os, sys\ntry:\n    if b'tool' in os.read(sys.stdin.fileno(), 9999): print('no')\nexcept Exception:\n    pass\n",
+    'writes 1': "import os\nos.write(1, b'no')\n",
+    'closes 1': "import os\nos.close(1)\n",
+    'replaces 1': "import os\nos.dup2(os.open(os.devnull, os.O_RDWR), 1)\n",
+    'child reads': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.stdin.read()'])\n",
+    'caught child reads': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.stdin.read()'], capture_output=True)\n",
+    'child writes': "import os\nos.system('echo no')\n",
+    'keeps words back': "import io, sys\nout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nout.write('no')\n",
+}
+# A thread that is left ends it: what it prints later would stand in the next hook's answer.
+LEFT = {
+    'thread': "import threading, time\nthreading.Thread(target=lambda: (time.sleep(0.3), print('no'))).start()\n",
+    'daemon': "import threading, time\nthreading.Thread(target=lambda: (time.sleep(0.3), print('no')), daemon=True).start()\n",
+    'pool': "import concurrent.futures, time\npool = concurrent.futures.ThreadPoolExecutor()\npool.submit(lambda: (time.sleep(0.3), print('no')))\n",
+    'thread of a crash': "import threading, time\nthreading.Thread(target=lambda: time.sleep(0.3)).start()\nraise ValueError\n",
 }
 
 
@@ -43,7 +68,11 @@ with tempfile.TemporaryDirectory() as tmp:
     open(os.path.join(chat, 'here.txt'), 'w').close()
     write('helper_module', "count = 0\nWORD = 'one'\n")
     paths = {name: write(name, text) for name, text in HOOKS.items()}
-    helper = subprocess.Popen([sys.executable, os.path.join(HERE, 'pyhost.py')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=chat, env={**ENV, 'CLAUDE_CODE_SESSION_ID': 'older'})
+
+    def start():
+        return subprocess.Popen([sys.executable, os.path.join(HERE, 'pyhost.py')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=chat, env={**ENV, 'CLAUDE_CODE_SESSION_ID': 'older'})
+
+    helper = start()
 
     def ask(script, body, cwd=chat):
         helper.stdin.write(json.dumps({'id': 7, 'script': script, 'body': body, 'session': 'chat-a', 'root': '/plug', 'cwd': cwd}).encode() + b'\n')
@@ -55,12 +84,29 @@ with tempfile.TemporaryDirectory() as tmp:
         body = json.dumps({'tool': 'Příliš žluťoučký kůň \u2028', 'n': [1, None]}, ensure_ascii=False)
         for again in range(2):  # the second time nothing of the first may be left
             for name, script in paths.items():
-                said, real = ask(script, body), own(script, body if name != 'child' else '', chat)
+                said, real = ask(script, body), own(script, body, chat)
                 assert said.pop('id') == 7
-                if real['code'] == 1:  # a crash ends the same, the lines of its traceback differ
-                    said['stderr'], real['stderr'] = (s['stderr'].strip().splitlines()[-1:] for s in (said, real))
+                if 'Traceback' in real['stderr']:  # a crash is its own command's to tell
+                    real = {'failed': real['stderr'].strip().splitlines()[-1].partition(':')[0]}
                 assert said == real, (name, said, real)
         print('ok   each hook says what its own process says, twice')
+
+        for name, text in NO_ANSWER.items():
+            said = ask(write(name, text), body)
+            assert said and list(said) == ['id', 'failed'] and 'made up' not in said['failed'], (name, said)
+            assert ask(paths['refuse'], body)['code'] == 2, ('and the next one is asked as ever', name)
+        for name, text in LEFT.items():
+            assert ask(write(name, text), body) is None and helper.wait(10) == 1, (name, 'ends the helper, which the lane sees')
+            helper = start()
+        print('ok   what it cannot answer as a process does, it does not answer')
+
+        kept = write('kept', "import os\nf = open('kept.txt', 'a')\nf.write('x')\ndef use(): return f\nprint(os.path.getsize('kept.txt'))\n")
+        assert [ask(kept, '')['stdout'].strip() for _ in range(2)] == ['0', '1'], 'a file left open is written out'
+        for place, word in (('one', 'first'), ('two', 'second'), ('two', 'third time')):  # a package without __init__.py, beside each hook
+            os.makedirs(os.path.join(hooks, place, 'lib', 'deep'), exist_ok=True)
+            write(place + '/lib/deep/rules', f"WORD = '{word}'\n")
+            assert ask(write(place + '/packed', 'from lib.deep import rules\nprint(rules.WORD)\n'), '')['stdout'].strip() == word, 'its own rules, as they are now'
+        print('ok   files left open, packages without __init__.py')
 
         write('helper_module', "count = 5\nWORD = 'changed'\n")
         changed = write('text', "print('changed')\n")
