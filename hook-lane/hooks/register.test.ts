@@ -508,6 +508,8 @@ test('a record that cannot be written changes nothing for the call', async ($, o
   expect(w.ran.length).toBe(1)
 })
 
+/** An answer of the helper as the lane reads it. */
+const line = (id: number | undefined, answer: object = said(0, '')) => ({ stream: 'stdout', text: JSON.stringify({ id, ...answer }) + '\n' })
 const guard = (name: string, over: object = {}) => ({ plugin: 'my-guards', from: 'my-guards@mine', root: '/g', script: `/g/${name}.py`, matcher: 'Bash', ...over })
 function guarded(on: On, helper: ((body: any) => object | void) | Error, ...guards: object[]) {
   const w = world(on, helper)
@@ -657,11 +659,11 @@ test("a question that waits its turn is not late: the helper's silence counts fr
   while (w.sent < 2) await pause()
   const wait = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms)) // the limit is counted on Date.now
   await wait(3_000)
-  w.say({ stream: 'stdout', text: JSON.stringify({ id: ids.one, ...said(0, '') }) + '\n' })
+  w.say(line(ids.one))
   await wait(2_200)
   await w.clock.advance(5_000)
   await pause()
-  w.say({ stream: 'stdout', text: JSON.stringify({ id: ids.two, ...said(0, '') }) + '\n' })
+  w.say(line(ids.two))
   expect((await Promise.all(calls)).map(r => r.text)).toEqual(['ran', 'ran'])
   expect([w.ran, w.killed]).toEqual([[], []])
 })
@@ -679,7 +681,7 @@ test('what a helper that was ended still says reaches nobody', { plugins: [hasty
   w.say({ stream: 'stdout', text: '{"id":' }, old)
   w.say({ exit: { code: null, signal: 'SIGKILL' } }, old)
   await pause()
-  w.say({ stream: 'stdout', text: JSON.stringify({ id: last, ...said(0, '') }) + '\n' }, now)
+  w.say(line(last), now)
   expect((await second).text).toBe('ran')
   await pause()
   expect([w.opened.length, w.ran, w.files]).toEqual([2, [], {}])
@@ -695,7 +697,7 @@ test('context-mode updated in the middle of a chat gets a new helper', async () 
     process: {
       hookEnv: async () => ({}), open: async ({ argv }: { argv: string[] }) => ({ token: opened.push(argv[2]!) }), end: async ({ token }: { token: number }) => { ended.push(token) },
       read: ({ token }: { token: number }) => new Promise(ok => { answers[token] = ok }),
-      send: async ({ token, text }: { token: number; text: string }) => { answers[token]!({ stream: 'stdout', text: JSON.stringify({ id: JSON.parse(text).id, ...said(0, '') }) + '\n' }) },
+      send: async ({ token, text }: { token: number; text: string }) => { answers[token]!(line(JSON.parse(text).id)) },
     },
   }
   for (const root of ['/old', '/old', '/new', '/new']) {
@@ -714,7 +716,7 @@ test('after 1,000 answers or 15 quiet minutes the helper ends, never while someb
   await bash($)
   await bash($)
   expect([w.opened.length, w.ended], 'over the number, but one waits').toEqual([1, 0])
-  w.say({ stream: 'stdout', text: JSON.stringify({ id: slow, ...said(0, '') }) + '\n' })
+  w.say(line(slow))
   await waiting
   await bash($)
   await bash($)

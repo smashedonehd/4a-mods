@@ -206,7 +206,7 @@ async function decide($: Engine, held: Held, body: object, stop: AbortSignal): P
     if (held.word && JSON.stringify((body as any).tool_input).includes(held.word)) throw meant(`"${held.word}" asks for a process of its own`)
     const said = await Promise.race([ask($, held, body, () => isOver, stop), late, stopped])
     if (said?.failed) throw new Error(said.failed)
-    if (said?.stdout.trim().startsWith('{')) JSON.parse(said.stdout.trim()) // broken: asked again below
+    if (said) parsed(said.stdout) // broken: asked again below
     return said
   } catch (err) {
     if (err === tooSlow && held.lane.token) kill($, held.lane, tooSlow)
@@ -294,9 +294,10 @@ async function verdict($: Engine, held: Held, body: object, stop: AbortSignal): 
 /** The engine's own words before a command hook's refusal (for the file tools it leaves them out unless some mod hooks this event). */
 const refusal = (tool: string, why: string) => `PreToolUse:${tool} hook error: ${why}`
 
-/** The JSON a hook printed, if it is any. trim() takes a byte order mark too, JSON.parse would not. */
+/** The JSON a hook printed, {} for plain words; throws on what only begins like JSON. trim() takes a byte order mark too, JSON.parse would not. */
+const parsed = (stdout: string): any => (stdout.trim().startsWith('{') ? JSON.parse(stdout.trim()) : {})
 function jsonOf(stdout: string): any {
-  try { return stdout.trim().startsWith('{') ? JSON.parse(stdout.trim()) : {} } catch { return {} }
+  try { return parsed(stdout) } catch { return {} }
 }
 
 const FORM: Record<string, string | string[]> = {
