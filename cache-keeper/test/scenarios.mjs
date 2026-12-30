@@ -685,6 +685,11 @@ add('start', 'late-words', 'the user decided something after the handoff, and no
   has(text, 'Leave the three credit notes', 'what the user decided')
   has(text, 'Three do not match', 'the last answer')
   has(text, PICK_UP, 'the next step')
+  // An entry of an older version does not say when the messages were read
+  const state = readFileSync(w.stateFile(), 'utf8')
+  ok(state.includes('"readAt"'), 'the entry does not say when the messages were read')
+  writeFileSync(w.stateFile(), state.replace(/"readAt": ?\d+,/g, ''))
+  has(await w.start(), 'Leave the three credit notes', 'what the user decided, with an entry of an older version')
 })
 // The rows as Claude Code 2.1.358 writes them, shortened
 const transcriptOf = (w) => {
@@ -694,12 +699,13 @@ const transcriptOf = (w) => {
   return file
 }
 const typedRow = (w, content) => JSON.stringify({ isSidechain: false, promptId: 'p1', type: 'user', message: { role: 'user', content }, timestamp: new Date(Date.now() + w.shift).toISOString() }) + '\n'
+// 1.5 MB, as a tool's result
+const PICTURE = [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(1.5 * 1024 * 1024) } }] }]
 add('start', 'late-words-far', 'more was said after the handoff than is read of the transcript: a new chat is told that words may be missing, and still gets the state when the transcript is gone', async (w) => {
   await lateResult(w)
   const file = transcriptOf(w)
   w.shift += 1000
-  const picture = [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(1.5 * 1024 * 1024) } }] }]
-  appendFileSync(file, [typedRow(w, 'Do not merge, the numbers are wrong.'), ...[1, 2, 3].map(() => typedRow(w, picture)), typedRow(w, 'Now the export.')].join(''))
+  appendFileSync(file, [typedRow(w, 'Do not merge, the numbers are wrong.'), ...[1, 2, 3].map(() => typedRow(w, PICTURE)), typedRow(w, 'Now the export.')].join(''))
   const text = await w.start()
   sound(w, text)
   has(text, 'the last 1, earlier ones may be missing: "Now the export."', 'a word that some may be missing')
@@ -707,6 +713,16 @@ add('start', 'late-words-far', 'more was said after the handoff than is read of 
   const without = await w.start()
   sound(w, without)
   has(without, 'work went on after this')
+})
+add('start', 'late-words-none', 'what the user wrote after the handoff lies before the part that is read of the transcript: a new chat is told that it may be missing', async (w) => {
+  await lateResult(w)
+  const file = transcriptOf(w)
+  w.shift += 1000
+  const answered = JSON.stringify({ isSidechain: false, message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'The pictures are the same.' }] }, type: 'assistant', timestamp: new Date(Date.now() + w.shift).toISOString() }) + '\n'
+  appendFileSync(file, [typedRow(w, 'Do not merge, compare the pictures first.'), ...[1, 2, 3].map(() => typedRow(w, PICTURE)), answered].join(''))
+  const text = await w.start()
+  sound(w, text)
+  has(text, 'What the user wrote there since may be missing here. Its last answer there: "The pictures are the same."', 'a word that the messages may be missing')
 })
 add('start', 'late-words-meanwhile', 'the user wrote while /handoff keep was at work, so the handoff does not cover it: a new chat reads it', async (w) => {
   const c = await w.saved({

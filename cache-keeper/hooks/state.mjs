@@ -181,7 +181,8 @@ function saidLines({ words, answer, isCut }, max) {
   }
   if (newest.length) out.push(quote(lead(newest.length), newest.join(' / '), max, left))
   left = max - out.join('').length - 1
-  if (answer) out.push(quote('Its last answer there', line(answer), max, left))
+  const missing = isCut && !newest.length ? 'What the user wrote there since may be missing here. ' : ''
+  if (answer) out.push(quote(`${missing}Its last answer there`, line(answer), max, left))
   return out.join('\n')
 }
 

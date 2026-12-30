@@ -447,7 +447,7 @@ function ownText(raw, hasPicture = false) {
 // A paste as Claude Code marks it in a message. Its own tags in one get a backslash.
 const PASTED = /(?<!\n)\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">$/gm
 // Wherever it stands: also behind a skill's name or a question, or before "(with a picture)"
-const ANY_PASTED = /\s*<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">/g
+const ANY_PASTED = /(?<!\s)\s*<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">/g
 const PASTED_MAX = 120 // of a paste, where only its start is quoted
 const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
 // The first line of a handoff as it is sent, not of a text about one

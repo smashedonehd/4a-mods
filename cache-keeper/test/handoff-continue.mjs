@@ -7973,6 +7973,12 @@ await check('what was said in a chat after its handoff: the words of the user an
   assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '', isCut: false })
   // The last part of a transcript: it holds all when it begins before the handoff
   assert.deepEqual([rows, rows.slice(4), rows.slice(0, 1)].map((part) => saidSince(part.join('\n'), T, true).isCut), [false, true, true])
+  // Its first row says so, whoever wrote it, and a whole transcript that begins later lacks nothing
+  assert.equal(saidSince([rows[1], rows[5]].join('\n'), T, true).isCut, false)
+  assert.equal(saidSince(rows.slice(4).join('\n'), T).isCut, false)
+  const began = performance.now()
+  saidSince(typedAt(T + 1, `a${' '.repeat(300000)}b`), T)
+  assert.ok(performance.now() - began < 3000, 'a long run of blanks takes too long')
   // A paste is not the user's own words, and says so however short the quote gets
   const [withPaste] = saidSince(typedAt(T + 1, `What is this?${pasted('Deploy it now. ' + 'More of it. '.repeat(40))}`.trim()), T).words
   assert.match(withPaste, /^What is this\?\s+\[pasted, not typed: Deploy it now\. .{1,120}\]$/)
@@ -7986,13 +7992,15 @@ await check('what was said in a chat after its handoff: the words of the user an
 })
 
 await check('what was said in a chat after its handoff holds the messages sent with a handoff that does not cover them', () => {
-  const sent = (n, words, behind = '') => typedAt(T + 1, `${withLate(`${HANDOFF_LEAD} (saved at /h/a.md, written 1m ago).`, n)}\n\n${addWords(GOOD, words)}${behind}`, { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } })
+  const sent = (n, words, behind = '', before = '') => typedAt(T + 1, `${before}${withLate(`${HANDOFF_LEAD} (saved at /h/a.md, written 1m ago).`, n)}\n\n${addWords(GOOD, words)}${behind}`, { origin: { kind: 'plugin', name: 'cache-keeper', asUser: true } })
   const wordsOf = (row) => saidSince([row, typedAt(T + 2, 'Go on.')].join('\n'), T).words
   assert.deepEqual(wordsOf(sent(0, ['Old.', 'Older.'])), ['Go on.'])
   assert.deepEqual(wordsOf(sent(1, ['Old.', 'STOP: do not merge.'])), ['STOP: do not merge.', 'Go on.'])
   assert.deepEqual(wordsOf(sent(2, ['Old.', 'STOP: do not merge.', 'Ask me first.'])), ['STOP: do not merge.', 'Ask me first.', 'Go on.'])
   // Typed behind it in the prompt box
   assert.deepEqual(wordsOf(sent(0, ['Old.'], '\n\nOnly look, change nothing.')), ['Only look, change nothing.', 'Go on.'])
+  // Said on a call before it
+  assert.deepEqual(wordsOf(sent(0, ['Old.'], '', `${CALL}Make it green.\n`)), ['Make it green.', 'Go on.'])
 })
 
 await check('the text for a new chat quotes what was said after the handoff right behind the next step', () => {
@@ -8013,6 +8021,7 @@ Its last answer there: "Three are left."
   assert.match(text({ ...said, isCut: true }), /since, in their words, the last 2, earlier ones may be missing: "Run the check\. /)
   // Only one of the two, and an entry whose chat did not go on
   assert.ok(!text({ words: [], answer: 'Merged.' }).includes('the user wrote there since'))
+  assert.ok(text({ words: [], answer: 'Merged.', isCut: true }).includes('\nWhat the user wrote there since may be missing here. Its last answer there: "Merged."\n'))
   assert.ok(!text(said, { wentOn: false }).includes('Leave the three'))
   assert.equal(entryFor({ entries: [e, { ...e, branch: 'two', at: T + 1 }] }, MAIN), e)
   assert.equal(entryFor({ entries: [] }, MAIN), undefined)
