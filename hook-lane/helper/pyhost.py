@@ -3,6 +3,7 @@
 # output, arguments, environment and working folder.
 # In: one JSON line { id, script, body, session, root, cwd } on stdin. Out: one line { id, code, stdout, stderr }, or { id, failed } wherever the hook
 # may have gone another way than in a process of its own. The hook can be a guard: the lane then asks its own command.
+import atexit
 import io
 import json
 import os
@@ -105,10 +106,13 @@ def run(script, body, extra, cwd):
         finally:
             if threading.active_count() > 1:
                 os._exit(1)  # what the thread still prints is part of the answer, and here it would stand in the next one
+        # As at the end of a process: what the hook registered may print the verdict, and what it left open is written out.
+        atexit._run_exitfuncs()
         sys.stdout.flush()
-        main.__dict__.clear()  # as at the end of a process: what the hook left open is written out
+        main.__dict__.clear()
         return {'code': code, 'stdout': out.getvalue().decode('utf-8', 'replace'), 'stderr': err.getvalue().decode('utf-8', 'replace')}
     finally:
+        atexit._clear()  # after a crash
         os.chdir('/')  # Windows does not delete a folder some process stands in, and a chat's folder can be a worktree
         sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__ = STREAMS
         sys.modules['__main__'] = HOST

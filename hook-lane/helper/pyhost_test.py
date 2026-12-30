@@ -24,12 +24,13 @@ HOOKS = {
     'wrapped': "import io, sys\nsys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8')\nsys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint(sys.stdin.read())\n",
     'detached': "import io, sys\nsys.stdin = io.TextIOWrapper(sys.stdin.detach(), encoding='utf-8')\nsys.stdout = io.TextIOWrapper(sys.stdout.detach(), encoding='utf-8')\nprint(sys.stdin.read())\n",
     'number': "import os, sys\nif os.name == 'nt':\n    import msvcrt\n    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)\nprint(sys.stdin.fileno(), sys.stdout.fileno(), sys.stderr.fileno())\n",
+    'at exit': "import atexit, sys\natexit.register(print, 'no')\nsys.exit(3)\n",
     'joined': "import threading\nt = threading.Thread(target=print, args=('no',))\nt.start()\nt.join()\n",
     'logged': "import logging, sys\nlogging.basicConfig(format='%(message)s')\nlogging.warning('no, because')\nlog = logging.getLogger('guard')\nif not log.handlers:\n    log.addHandler(logging.StreamHandler())\nlog.error('of that')\nsys.exit(2)\n",
 }
 # What the helper cannot do as a process of its own does it. It has to say so, and the lane asks the hook's own command.
 NO_ANSWER = {
-    'crash': "print('before')\nraise ValueError('made up')\n",
+    'crash': "import atexit\natexit.register(print, 'left behind')\nprint('before')\nraise ValueError('made up')\n",
     'reads 0': "import os\nif b'tool' in os.read(0, 9999): print('no')\n",
     'opens 0': "try:\n    if 'tool' in open(0).read(): print('no')\nexcept Exception:\n    pass\n",
     'reads by number': "import os, sys\ntry:\n    if b'tool' in os.read(sys.stdin.fileno(), 9999): print('no')\nexcept Exception:\n    pass\n",
@@ -94,7 +95,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for name, text in NO_ANSWER.items():
             said = ask(write(name, text), body)
             assert said and list(said) == ['id', 'failed'] and 'made up' not in said['failed'], (name, said)
-            assert ask(paths['refuse'], body)['code'] == 2, ('and the next one is asked as ever', name)
+            assert ask(paths['refuse'], body) == {'id': 7, **own(paths['refuse'], body, chat)}, ('and the next one is asked as ever', name)
         for name, text in LEFT.items():
             assert ask(write(name, text), body) is None and helper.wait(10) == 1, (name, 'ends the helper, which the lane sees')
             helper = start()
