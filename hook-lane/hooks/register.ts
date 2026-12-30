@@ -52,6 +52,7 @@ function record($: Engine, line: object) {
   const at = new Date().toISOString()
   recording = recording.then(async () => {
     const [config, home] = [await $.env.get('CLAUDE_CONFIG_DIR'), (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))]
+    if (!config && !home) throw new Error('no home folder')
     const file = `${String(config || `${home}/.claude`).replaceAll('\\', '/')}/mods-data/hook-lane/failures-${await $.session.id()}.jsonl`
     const old = (await $.fs.exists(file)) ? (await $.fs.read(file)).split('\n').filter(Boolean) : []
     await $.fs.write(file, [...old, JSON.stringify({ at, ...line })].slice(-LINES).join('\n') + '\n')
@@ -69,7 +70,7 @@ async function isLoaded($: Engine, name: string) {
 /** context-mode's hook when the lane answers this event for it, else undefined. */
 async function contextMode($: Engine, event: string, tool: string): Promise<Held | undefined> {
   taken ??= await read($, kept)
-  if (!taken?.rules.some((r) => r.event === event && (!r.matcher || r.matcher === '*' || new RegExp(r.matcher).test(tool)))) return undefined
+  if (!taken?.rules.some((r) => r.event === event && matches(r.matcher, tool))) return undefined
   const { root } = taken
   if (!(await isLoaded($, 'context-mode'))) return undefined
   const hook = root + '/hook.mjs'
@@ -226,7 +227,9 @@ async function decide($: Engine, held: Held, body: object, stop: AbortSignal): P
 /** Whether Claude Code runs a hook with this matcher for this tool: a plain list by name, anything else as a pattern found anywhere. */
 export function matches(matcher: string | undefined, tool: string): boolean {
   if (!matcher || matcher === '*') return true
-  return /^[\w|, -]+$/.test(matcher) ? matcher.split(/[|,]/).some((name) => name.trim() === tool) : new RegExp(matcher).test(tool)
+  const names = tool === 'Agent' ? [tool, 'Task'] : [tool] // its older name still counts
+  if (/^[\w|, -]+$/.test(matcher)) return matcher.split(/[|,]/).some((name) => names.includes(name.trim()))
+  return names.some((name) => new RegExp(matcher).test(name))
 }
 
 type Found = { found: Guard[]; hooks: any[] }
@@ -259,7 +262,8 @@ async function guardsFor($: Engine, tool: string): Promise<Held[]> {
 
 /** What a PreToolUse command hook reads on its input. */
 async function bodyOf($: Engine, e: any) {
-  const { tool, tool_use_id, ...tool_input } = e
+  const { tool, tool_use_id, $shadowed, ...rest } = e
+  const tool_input = { ...rest, ...$shadowed } // the engine puts an argument there whose name one of its own fields has taken
   const agent = agents.get(tool_use_id)
   const info = await $.session.info()
   const agent_type = agent ? types.get(agent) ?? (await read($, keptTypes))[agent] : info.agentType

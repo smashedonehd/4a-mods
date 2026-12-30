@@ -70,8 +70,8 @@ test('a plugin that does not ask, or asks in a file nobody can read, or has a ma
 })
 
 test('matches: a list by name, anything else as a pattern found anywhere', () => {
-  for (const [matcher, tool] of [[undefined, 'Bash'], ['*', 'Bash'], ['Bash', 'Bash'], ['Bash|Edit', 'Edit'], ['Bash, Edit', 'Edit'], ['Bash|.*navigate.*', 'mcp__browser__navigate'], ['mcp__.*_event', 'mcp__calendar__create_event_x'], ['Edit|.*x.*', 'NotebookEdit']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(true)
-  for (const [matcher, tool] of [['Bash', 'BashOutput'], ['Bash|Edit', 'NotebookEdit'], ['^(Grep|Bash)$', 'BashOutput']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(false)
+  for (const [matcher, tool] of [[undefined, 'Bash'], ['*', 'Bash'], ['Bash', 'Bash'], ['Bash|Edit', 'Edit'], ['Bash, Edit', 'Edit'], ['Bash|.*navigate.*', 'mcp__browser__navigate'], ['mcp__.*_event', 'mcp__calendar__create_event_x'], ['Edit|.*x.*', 'NotebookEdit'], ['Task', 'Agent'], ['^Task$', 'Agent']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(true)
+  for (const [matcher, tool] of [['Bash', 'BashOutput'], ['Bash|Edit', 'NotebookEdit'], ['^(Grep|Bash)$', 'BashOutput'], ['Task', 'TaskStop']] as const) expect(matches(matcher, tool), `${matcher} ${tool}`).toBe(false)
 })
 
 const contextMode = { name: 'context-mode', register(on: On) { on('session.end', (_$, e, next) => next(e)) } }
@@ -417,6 +417,14 @@ test('each guard of the tool is asked in the held python, and one refusal is eno
   const { id, script, root, session, folder, ...body } = asked[0]
   expect(body, 'what a command hook reads').toEqual({ session_id: 's1', transcript_path: '/t.jsonl', cwd: '/w', agent_type: 'keeper', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm x' }, tool_use_id: expect.any(String) })
   expect([w.opened.map(argv => [argv[0], argv[1]?.split('/').pop(), argv.length]), w.ran]).toEqual([[['python', 'pyhost.py', 2]], []])
+})
+
+// Seen with a real MCP tool: the event names the tool in `tool`, so an argument of that name comes in `$shadowed`.
+test('an argument named like a field of the event reaches the guard under its own name', async ($, on) => {
+  let input: unknown
+  guarded(on, body => { input = body.tool_input; return said(0, '') }, guard('a', { matcher: 'mcp__.*' }))
+  await $.tool.call({ tool: 'mcp__big__rows', q: 'x', $shadowed: { tool: 'hammer' } } as never)
+  expect(input).toEqual({ q: 'x', tool: 'hammer' })
 })
 
 test('context-mode and a guard are asked side by side, each in its own helper', async ($, on) => {

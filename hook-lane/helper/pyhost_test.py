@@ -7,7 +7,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENV = {**os.environ, 'CLAUDE_CODE_SESSION_ID': 'chat-a', 'CLAUDE_PLUGIN_ROOT': '/plug'}
+# Under UTF-8, and under a code page as Windows has it, where a hook that prints any other letter crashes.
+ENV = {**os.environ, 'PYTHONIOENCODING': sys.argv[1] if len(sys.argv) > 1 else 'utf-8', 'CLAUDE_CODE_SESSION_ID': 'chat-a', 'CLAUDE_PLUGIN_ROOT': '/plug'}
 HOOKS = {
     'text': "import json, sys\nd = json.load(sys.stdin)\nprint(json.dumps({'got': d}))\n",
     'bytes': "import sys\nd = sys.stdin.buffer.read().decode('utf-8')\nsys.stdout.write(d)\n",
@@ -56,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for name, script in paths.items():
                 said, real = ask(script, body), own(script, body if name != 'child' else '', chat)
                 assert said.pop('id') == 7
-                if name in ('crash', 'unprintable'):  # the same end, the lines of the traceback differ
+                if real['code'] == 1:  # a crash ends the same, the lines of its traceback differ
                     said['stderr'], real['stderr'] = (s['stderr'].strip().splitlines()[-1:] for s in (said, real))
                 assert said == real, (name, said, real)
         print('ok   each hook says what its own process says, twice')
@@ -78,4 +79,6 @@ with tempfile.TemporaryDirectory() as tmp:
     helper = subprocess.Popen([sys.executable, os.path.join(HERE, 'pyhost.py')], stdin=subprocess.PIPE)
     helper.stdin.close()
     assert helper.wait(10) == 0, 'it ends with its input'
-print('pyhost: all checks passed')
+print('pyhost: all checks passed with', ENV['PYTHONIOENCODING'])
+if len(sys.argv) == 1:
+    sys.exit(subprocess.run([sys.executable, __file__, 'cp1250']).returncode)
