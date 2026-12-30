@@ -10,10 +10,10 @@
 // ping before expiry costs a fraction of a rewrite.
 
 import { rewriteCost, requestCost, totalInput, cachedShare, priceFor } from './pricing.mjs'
-import { tokens, minutes, clock, clip, basename, pad } from './fmt.mjs'
+import { tokens, minutes, clock, clip, basename, pad, fileStamp } from './fmt.mjs'
 import { makeMasker } from './privacy.mjs'
-import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, openItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
-import { changeItems, openFor, othersFacts, othersLine, changesIn, openSection, withSection, itemsOfEntries } from './items.mjs'
+import { rankFiles, gatherFacts, openTasks, prCommand, prState, runningAgents, redact, cutClean, draftText, forkPrompt, completePrompt, cleanReply, missingSections, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, HANDOFF_LEAD, FIRST_REPLY, newTranscript, readInto, rowsBefore, saysGap, handoffIn, broughtItems, itemsOf, sectionOf, OPEN_TITLE, ownWords, isSkillName, messageRows, addWords, wordsSection, pruneNames, latestName, LATEST_HOURS, LATEST_MAX_AGE, OFFER_CHOICES, OFFER_DEFAULT, offerTokens } from './handoff.mjs'
+import { changeItems, closedNotes, openFor, shownOf, oneSection, othersFacts, othersLine, changesIn, openSection, withSection, itemsOfEntries } from './items.mjs'
 import { pathKey, isThin, stateEntry, readState, writeState, markWentOn, stateText } from './state.mjs'
 
 const MIN = 60000
@@ -461,12 +461,6 @@ async function takeTyped($) {
 async function settleHold($) {
   H.refreshed = 0
   await releaseIfFree($)
-}
-
-function fileStamp(ms) {
-  const d = new Date(ms)
-  const two = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
 }
 
 
@@ -1002,9 +996,10 @@ async function runPipeline($, after = 'ask') {
     // The items as they stand, those of the handoffs this chat was sent included
     const listed = (await soon($, listP, null)) || NO_LIST
     const who = { chat: chat.id, branch: listed.branch, at: now }
-    const own = openItems(rows)
+    const own = broughtItems(rows)
     const known = changeItems(listed.items, { own }, who)
     const { own: mine, others } = openFor(known, who)
+    const shown = shownOf({ own: mine, others })
     const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: mine, othersFacts: othersFacts(others), othersLine: othersLine(others, listed.file), files, facts }
     const name = await handoffName($, chat)
     const reply = await runStep($, p, WRITE_STEP, async () => {
@@ -1024,13 +1019,14 @@ async function runPipeline($, after = 'ask') {
     // Given up before the save: from here on a reload starts no second one
     if (!isLeft() && !(await keepDue($, ''))) return
     const saved = await runStep($, p, 5, async () => {
-      const red = redact(cleanReply(reply.text))
+      const red = redact(oneSection(cleanReply(reply.text)))
       const missing = missingSections(red.text)
       // On the list of this moment: another chat may have changed it while the model wrote
-      const changes = { own, ...changesIn(red.text, known) }
+      const changes = { own, ...changesIn(red.text, shown) }
       const fresh = (await soon($, listedItems($), null)) || listed
       const mineNow = { ...who, branch: fresh.branch }
       const open = openFor(changeItems(fresh.items, changes, mineNow), mineNow)
+      changes.notes.push(...closedNotes(fresh.items, own, mineNow))
       const text = `${withSection(red.text, openSection(open, changes, fresh.file))}\n\n${redact(wordsSection(g.words, g.hasGap)).text}`.trim()
       if (missing.length) {
         // Kept as the draft to open: not a handoff to continue with

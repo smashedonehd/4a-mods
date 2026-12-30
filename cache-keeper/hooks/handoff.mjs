@@ -675,10 +675,14 @@ function isLater(handoff, earlier) {
 // The open items of the handoff a chat started from, each with its continuation
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
 // (a rewind) brings its items once, an older one the user pasted beside it none.
-export function openItems(rows) {
+// saved: the minute of the newest handoff that has it, '' when that names no file
+export function broughtItems(rows) {
   const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
-  return [...new Set(handoffs.filter((h) => !handoffs.some((other) => isLater(other, h))).flatMap((h) => itemsOf(sectionOf(h, OPEN_TITLE))))]
+  const items = new Map()
+  for (const h of handoffs.filter((x) => !handoffs.some((other) => isLater(other, x)))) for (const text of itemsOf(sectionOf(h, OPEN_TITLE))) if (!(items.get(text) > savedAt(h))) items.set(text, savedAt(h))
+  return [...items].map(([text, saved]) => ({ text, saved }))
 }
+export const openItems = (rows) => broughtItems(rows).map((x) => x.text)
 
 export const OPEN_TITLE = 'Deferred + open questions'
 

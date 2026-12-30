@@ -18,6 +18,9 @@ const GOAL_MIN = 140
 // "Pick up here" in the text: with long paths too, about as much stays for the steps after it
 const PICKUP_MAX = 600
 const PICKUP_MIN = 300 // what the lines around it leave its line at least
+// With their lines' own words, where not even the least above has room
+const GOAL_LEAST = 80
+const PICKUP_LEAST = 130
 const STEPS_MIN = 240 // what a longer one leaves the steps after it
 const BRANCH_MAX = 60 // a branch's name in the lines before that
 
@@ -183,7 +186,7 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
   // were, items may hold fewer
   const maybe = e.wentOn ? ' (some may be done since)' : ''
   const steps = { title: `Steps not done then${maybe}:`, items: e.next.slice(0, ITEMS_MAX), total: e.total.next, where: e.plan ? 'all in the plan file' : file && `all under "next" in ${file}` }
-  const open = { title: `Open items then${maybe}:`, items: [...own, ...beside].map((x) => line(x.text)), where: beside.length && file ? `all under "items" in ${file}` : 'all in the full handoff' }
+  const open = { title: `Open items then${maybe}:`, items: [...own, ...beside].map((x) => line(x.text)), where: beside.length ? '' : 'all in the full handoff' }
   const lists = [
     { title: `Other chats that left a state of ${isHere ? 'this' : 'that'} branch:`, items: others.map((x) => `"${line(clip(x.title, 80))}", ${age(now - x.at)} ago: ${x.handoff}`) },
     { title: 'At work in that chat then. None of it reports to this chat, and it stops when that chat is closed, so it may have ended unfinished:', items: e.running, after: e.reports && `What its subagents wrote: ${e.reports}` },
@@ -193,11 +196,12 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
     { title: 'Other branches with a saved state:', items: branches.filter((x) => x !== chats).map(([x]) => `${x.branch || 'detached HEAD'}, ${age(now - x.at)} ago: ${x.handoff}`) },
   ].filter((l) => l.items.length)
   const switches = e.ran ? `That chat ran on ${e.ran}. What was switched on in it, skills and modes too, is not on here because of that.` : ''
-  const elsewhere = unnamed && file ? `Open items of branches not named here: ${unnamed}, under "items" in ${file}` : ''
+  let elsewhere = unnamed ? `Open items of branches not named here: ${unnamed}` : ''
   // Kept free for each list to come: its title and the line that says how many are missing
   const more = (n, where) => `- (${n} more${where ? ', ' + where : ''})`
   const room = (list) => list.title.length + 1 + more(9999, list.where).length + 1
-  let spare = lists.reduce((n, l) => n + room(l), [elsewhere, switches].filter(Boolean).reduce((n, t) => n + t.length + 1, 0))
+  // What other chats left takes no path's place, so it is not counted yet
+  let spare = lists.filter((l) => l !== open || own.length).reduce((n, l) => n + room(l), switches ? switches.length + 1 : 0)
   const goal = [e.title, e.goal].filter(Boolean).join(/[.!?]$/.test(e.title) ? ' ' : '. ')
   // Right after the next step, where they count: facts a new chat else reads over
   const what = e.pickUp ? 'That step and those below' : 'What is below'
@@ -208,7 +212,7 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
   spare += notes.reduce((n, t) => n + t.length + 1, 0)
   const least = (text, min) => text && Math.min(min, text.length + 50) // with its lead
   const quotes = (least(e.pickUp, PICKUP_MIN) || 0) + (least(goal, GOAL_MIN) || 0)
-  if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes) && !beside.length) open.where = ''
+  if (e.handoff && !add(`Full handoff: ${e.handoff}`, spare + quotes)) open.where = ''
   if (e.plan && !add(`Plan file: ${e.plan}`, spare + quotes)) steps.where = ''
   // The transcript only where it takes no path's place
   const inTranscript = e.wentOn && e.since ? ` It is in the transcript ${e.since}.` : ''
@@ -216,11 +220,23 @@ export function stateText({ entries, items = [] }, git, now, file = '') {
     notes[0] += inTranscript
     spare += inTranscript.length
   }
+  spare += (open.items.length && !own.length ? room(open) : 0) + (elsewhere ? elsewhere.length + 1 : 0)
+  // Where the items are, only with room to spare and the path once
+  const place = `, under "items" in ${file}`
+  const inFile = beside.length ? (elsewhere ? 'all under "items" in the file named below' : `all${place.slice(1)}`) : ''
+  const places = (elsewhere ? place.length : 0) + (inFile ? inFile.length + 2 : 0)
+  if (file && places + spare + quotes <= left) {
+    if (inFile) open.where = inFile
+    if (elsewhere) elsewhere += place
+    spare += places
+  }
   // The room of both quotes: the goal takes what a whole "Pick up here" leaves
   const free = left - 2 - spare
   const pickUp = (max) => quote('Where that chat stopped, in its words', e.pickUp, PICKUP_MAX, max, ', the whole text is in the full handoff')
-  if (goal) add(quote('What that chat was about, in its words', goal, GOAL_MAX, Math.max(GOAL_MIN, free - (e.pickUp ? pickUp(free).length : 0) - STEPS_MIN)))
-  if (e.pickUp) add(pickUp(Math.min(left - 1, Math.max(PICKUP_MIN, left - 1 - spare - (steps.items.length ? STEPS_MIN : 0)))))
+  // Both get less than their least where the lines after them need the room
+  if (goal) add(quote('What that chat was about, in its words', goal, GOAL_MAX, Math.max(GOAL_LEAST, Math.min(GOAL_MIN, free - (e.pickUp ? PICKUP_LEAST : 0)), free - (e.pickUp ? pickUp(free).length : 0) - STEPS_MIN)))
+  const rest = left - 1 - spare
+  if (e.pickUp) add(pickUp(Math.min(left - 1, Math.max(PICKUP_LEAST, Math.min(PICKUP_MIN, rest), rest - (steps.items.length ? STEPS_MIN : 0)))))
   for (const t of notes) {
     spare -= t.length + 1
     add(t, spare)

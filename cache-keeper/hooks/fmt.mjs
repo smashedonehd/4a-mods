@@ -65,3 +65,10 @@ export function basename(path) {
   const parts = String(path || '').split(/[\\/]+/).filter(Boolean)
   return parts[parts.length - 1] || String(path || '')
 }
+
+// A time as the names of saved handoffs give it, to the minute
+export function fileStamp(ms) {
+  const d = new Date(ms)
+  const two = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
+}

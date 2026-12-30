@@ -8,7 +8,7 @@ import {
   missingSections, HANDOFF_LEAD, saysGap, wordCount, skillsOrTools, transcriptPath, parseTranscript, goalInTranscript, transcriptText, userRows, messageRows, ownWords, openItems, wordsIn, addWords, wordsSection, pruneNames, offerTokens, HEADINGS, PRUNE_DAYS,
 } from '../hooks/handoff.mjs'
 import { firstReply, planFacts, withLate, withReports } from '../hooks/register.mjs'
-import { changeItems, changesIn, itemsOfEntries, openFor, openSection, withSection } from '../hooks/items.mjs'
+import { changeItems, changesIn, closedNotes, itemsOfEntries, oneSection, openFor, openSection, withSection } from '../hooks/items.mjs'
 import { pathKey, isThin, stateEntry, readState, writeState, stateText as textOf } from '../hooks/state.mjs'
 import { priceFor, requestCost, rewriteCost } from '../hooks/pricing.mjs'
 
@@ -7801,6 +7801,7 @@ await check('a secret across the place where a question the user answered is cut
 // ======================= the list of open items =======================
 
 const WHO = { chat: 'c1', branch: 'main', at: 1 }
+const brought = (...texts) => texts.map((text) => ({ text, saved: '' }))
 const openTexts = (items, who = WHO) => openFor(items, who).own.map((x) => x.text)
 const deferred = (...rows) => `# Session Handoff: x\n\n## Deferred + open questions\n${rows.join('\n')}\n\n## Pick up here\nx`
 
@@ -7821,8 +7822,8 @@ await check('the list changes only as the model says: what it leaves out stays, 
 await check('the forms a model gives a change: several numbers, a hash, a dash, a list of its own; a close named in an item is none', () => {
   const known = changeItems([], { add: ['a', 'b', 'c', 'd'] }, WHO)
   const { close, edit, add, notes } = changesIn(deferred('1. CLOSE 1, #2 and 3 \u2013 merged', '* EDIT #4 (d): the whole d', '- NEW: Close the pull request: it waits', '- Close 2 issues'), known)
-  assert.deepEqual(close, ['a', 'b', 'c'].map((text) => ({ text, why: 'merged' })))
-  assert.deepEqual(edit, [{ text: 'd', to: 'the whole d' }])
+  assert.deepEqual(close, ['a', 'b', 'c'].map((text, i) => ({ n: i + 1, text, why: 'merged' })))
+  assert.deepEqual(edit, [{ n: 4, text: 'd', to: 'the whole d' }])
   assert.deepEqual([add, notes], [['Close the pull request: it waits', 'Close 2 issues'], []])
   for (const none of ['none', '- none', '- NEW: none', '- NEW: User asked: none']) assert.deepEqual(changesIn(deferred(none), known), { close: [], edit: [], add: [], notes: [] }, none)
 })
@@ -7830,22 +7831,22 @@ await check('the forms a model gives a change: several numbers, a hash, a dash, 
 await check('an item another chat closed does not come back with an old handoff, one it reworded is known by its old words', () => {
   let items = changeItems([], { add: ['a menu', 'a page'] }, WHO)
   const two = { ...WHO, chat: 'c2' }
-  items = changeItems(items, { own: ['a menu', 'a page'], close: [{ text: 'a menu', why: 'done' }], edit: [{ text: 'a page', to: 'a page with a map' }] }, two)
-  assert.deepEqual(openTexts(changeItems(items, { own: ['a menu', 'a page'] }, { ...WHO, chat: 'c3' }), { ...WHO, chat: 'c3' }), ['a page with a map'])
+  items = changeItems(items, { own: brought('a menu', 'a page'), close: [{ n: 1, text: 'a menu', why: 'done' }], edit: [{ n: 2, text: 'a page', to: 'a page with a map' }] }, two)
+  assert.deepEqual(openTexts(changeItems(items, { own: brought('a menu', 'a page') }, { ...WHO, chat: 'c3' }), { ...WHO, chat: 'c3' }), ['a page with a map'])
   // Reworded here, closed there meanwhile: here it is still open
-  const both = changeItems(items, { edit: [{ text: 'a menu', to: 'a menu, but blue' }] }, two)
+  const both = changeItems(items, { edit: [{ n: 1, text: 'a menu', to: 'a menu, but blue' }] }, two)
   assert.ok(openTexts(both, two).includes('a menu, but blue') && both[0].closed)
 })
 
 await check('the same words of a chat on another branch are an item of their own', () => {
   const items = changeItems(changeItems([], { add: ['update the README'] }, WHO), { add: ['update the README'] }, { chat: 'c2', branch: 'two', at: 2 })
   assert.equal(items.length, 2)
-  const after = changeItems(items, { close: [{ text: 'update the README', why: 'done' }] }, { chat: 'c2', branch: 'two', at: 3 })
+  const after = changeItems(items, { close: [{ n: 2, text: 'update the README', why: 'done' }] }, { chat: 'c2', branch: 'two', at: 3 })
   assert.deepEqual(after.map((x) => !!x.closed), [false, true])
 })
 
 await check('no secret gets into the list, in a new item, an edit, a reason or an item of an older handoff', () => {
-  const known = changeItems([], { own: [`old ${FAKE.gh}`], add: ['a', 'b'] }, WHO)
+  const known = changeItems([], { own: brought(`old ${FAKE.gh}`), add: ['a', 'b'] }, WHO)
   const items = changeItems(known, changesIn(deferred(`- NEW: new ${FAKE.gh}`, `- EDIT 2: a ${FAKE.gh}`, `- CLOSE 3: with ${FAKE.gh}`), known), WHO)
   assert.equal(items.length, 4)
   assert.ok(!JSON.stringify(items).includes(FAKE.gh.slice(0, 8)), JSON.stringify(items))
@@ -7860,6 +7861,54 @@ await check('the prompt lists the newest twenty items of other chats and says ho
   assert.ok(s.prompts[0].includes('\n6. User asked: page 6\n') && !s.prompts[0].includes('\n5. User asked: page 5\n'))
   const saved = [...files].find(([k]) => k.includes('it100002') && k.endsWith('.md') && !k.endsWith('.draft.md'))[1]
   assert.ok(saved.includes(`\n25 more left open on this branch by other chats: under "items" in ${stateAt(repo)}\n`), saved)
+})
+
+await check('a new item never vanishes in another one: not in a closed one of the same words, nor in one that once had them', () => {
+  const closed = changeItems(changeItems([], { add: ['a menu'] }, WHO), { close: [{ n: 1, text: 'a menu', why: 'done' }] }, { ...WHO, at: new Date(2026, 0, 2, 10, 0).getTime() })
+  const two = { ...WHO, chat: 'c2' }
+  // The write that had the later one was lost: only its handoff has it
+  const later = [{ text: 'a menu', saved: '2026-01-02-1001' }]
+  assert.deepEqual([openTexts(changeItems(closed, { own: later }, two), two), closedNotes(closed, later, two)], [['a menu'], []])
+  // A handoff from before the close, or one that does not say when it was saved: closed, and the text says so
+  for (const saved of ['2026-01-02-0959', '2026-01-02-1000', '']) assert.deepEqual([openTexts(changeItems(closed, { own: [{ text: 'a menu', saved }] }, two), two), closedNotes(closed, [{ text: 'a menu', saved }], two)], [[], ['Closed before: "a menu" (done)']], saved)
+  const reworded = changeItems(changeItems([], { add: ['a menu'] }, WHO), { edit: [{ n: 1, text: 'a menu', to: 'a blue menu' }] }, WHO)
+  assert.deepEqual(openTexts(changeItems(reworded, { add: ['a menu'] }, WHO)), ['a blue menu', 'a menu'])
+  // Done once, asked for again in the same chat
+  const again = changesIn(deferred('- NEW: a menu', '- CLOSE 1: shipped'), changeItems([], { add: ['a menu'] }, WHO))
+  assert.deepEqual(changeItems(changeItems([], { add: ['a menu'] }, WHO), again, WHO).map((x) => !!x.closed), [true, false])
+})
+
+await check('a close or an edit of an item another chat closed meanwhile touches no other one of the same words', () => {
+  let items = changeItems([], { add: ['a menu'] }, WHO)
+  items = changeItems(items, { add: ['a menu'] }, { chat: 'c2', branch: 'two', at: 2 })
+  items = changeItems(items, { close: [{ n: 1, text: 'a menu', why: 'done' }] }, WHO)
+  assert.deepEqual(changeItems(items, { close: [{ n: 1, text: 'a menu', why: 'again' }] }, WHO), items)
+})
+
+await check('a heading of the section that the model quotes elsewhere is not taken for it, by this chat or the next', () => {
+  const quoted = (at) => HEADINGS.map((h) => (h.startsWith('## Deferred') ? `${h}\n- NEW: a page` : `${h}\nx`) + (h.startsWith(at) ? '\n## Deferred + open questions\n- CLOSE 1: quoted' : '')).join('\n\n')
+  const known = changeItems([], { add: ['a menu'] }, WHO)
+  for (const at of ['## Decisions', '## Pick up here']) {
+    const reply = oneSection(quoted(at))
+    const { close, add } = changesIn(reply, known)
+    assert.deepEqual([close, add], [[], ['a page']], at)
+    assert.deepEqual(openItems([{ text: `${HANDOFF_LEAD}\n${withSection(reply, '- a menu\n- a page')}` }]), ['a menu', 'a page'], at)
+    assert.deepEqual(missingSections(reply), [])
+  }
+})
+
+await check('what other chats left open takes the place of no warning in the text for a new chat', () => {
+  const long = (n, size) => Array.from({ length: n }, (_, i) => `${i} `.padEnd(size, 'step '))
+  const quotes = 'Look at the rounding of each line. '.repeat(30)
+  for (let path = 5; path <= 260; path += 5)
+    for (const size of [40, 90, 140]) {
+      const p = (name) => `/${name}/`.padEnd(path, name)
+      const e = pickEntry(quotes, { goal: quotes, title: 'Tax', plan: p('p'), handoff: p('h'), next: long(10, size), done: long(8, size), total: { next: 12, done: 11 }, running: ['subagent a1: Check'], reports: p('r'), wentOn: true, since: p('t'), ran: 'some-model, effort high, permission mode default' })
+      const items = [...long(9, size).map((text) => ['c1', 'main', text]), ...long(9, size).map((text) => ['c9', 'main', 'other ' + text]), ['c8', 'gone', 'x']].map(([chat, branch, text], i) => ({ n: i + 1, text, was: [], chat, branch, at: T, closed: null }))
+      const text = textOf({ entries: [e, pickEntry('Other.', { chat: 'c2', at: T - 1 })], items }, { branch: 'feat/another', commit: SHA.b }, T, p('s'))
+      assert.ok(text.length <= 2000)
+      for (const part of ['\nThat step and those below may be done already: ', '\nThat step and those below are work on ', '\nThat chat ran on ', '\nOpen items then', '\nOpen items of branches not named here: 1']) assert.ok(text.includes(part), `${path}, ${size}: ${part}\n${text}`)
+    }
 })
 
 console.log(`cache-keeper handoff: ${passed} checks passed`)
