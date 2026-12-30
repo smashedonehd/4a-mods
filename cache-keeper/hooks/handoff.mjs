@@ -42,10 +42,12 @@ const TEMPLATE = `# Session Handoff: <one-line title of what this session was ab
 - \`<command>\`: <expected outcome>
 
 ## Deferred + open questions
-- User asked: <item the user requested that is not done>: <where it stands, what blocks it>
-- My own idea (confirm with the user before acting): <item you proposed or noticed, never requested>: <why it may matter>
-- Deferred by rule (the user does this): <item a rule, hook or permission kept you from doing>: <the rule>
-- Open (needs the user's answer): <question>: <context>
+- CLOSE <number>: <why it is done or void>
+- EDIT <number>: <the whole item as it must read now, with who wants it>
+- NEW: User asked: <item the user requested that is not done>: <where it stands, what blocks it>
+- NEW: My own idea (confirm with the user before acting): <item you proposed or noticed, never requested>: <why it may matter>
+- NEW: Deferred by rule (the user does this): <item a rule, hook or permission kept you from doing>: <the rule>
+- NEW: Open (needs the user's answer): <question>: <context>
 
 ## Pick up here
 <1-2 sentences: the single most likely next action for a fresh agent, taken from "User asked" or "Open", never from "My own idea">`
@@ -62,7 +64,7 @@ const RULES = `Rules:
 9. "Pick up here" comes from "User asked" or "Open", never from "My own idea".
 10. Terse and concrete, no emojis, no retrospective. Under 1,500 words.
 11. Cache Keeper adds the user's own messages after your reply, word for word, under "## The user's own words": do not write that section. Write what the messages alone cannot show: what a short answer ("yes", "2") decided, which wish was changed or withdrawn, what is done. If this chat started from a handoff, keep each decision and constraint of it that still holds.
-12. The facts may list the open items of an earlier handoff. Every one of them, and every part of an item that lists several, goes to one of two places: it stays in "Deferred + open questions", reworded or updated as needed, or "Decisions locked + what shipped" names it once as closed, with the reason in a few words. A closed one is not in "Deferred + open questions" too: the next handoff would read it as open. "User asked" and "Deferred by rule" close only when done or withdrawn by the user; "Open (needs the user's answer)" only when answered or when it no longer matters; "My own idea" also when the user was told of it and passed over it. The word limit is no reason to leave one out.
+12. "Deferred + open questions" takes changes only. Cache Keeper keeps the list of open items itself and writes the section from it: the facts give the items with their numbers, and every one you do not name stays open word for word. So do not repeat them. Write one line for each change: "CLOSE <number>: <reason>" for one that is done or void, "EDIT <number>: <text>" with the whole item as it must read now, "NEW: <text>" for everything else that is open and not on the list; "none" when nothing changed. An item that lists several parts, of which some are done, is an EDIT that keeps the others, not a CLOSE. "User asked" and "Deferred by rule" close only when done or withdrawn by the user; "Open (needs the user's answer)" only when answered or when it no longer matters; "My own idea" also when the user was told of it and passed over it. An item another chat left is yours to change only when this chat worked on it. When unsure, leave it open.
 13. A pull request the facts show as MERGED or CLOSED is not open work, whatever the chat said of it last.`
 
 // ---- paths ----------------------------------------------------------------
@@ -649,13 +651,13 @@ export function handoffIn(text, isStored = false) {
 
 // "Open (needs the user's answer): none.", "User asked: none open.", not "Open: none of
 // them fits" nor "none open; the merge waits": what says more may be an item
-const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
+export const NO_ITEM = /^\**(?:(?:User asked|My own idea|Deferred by rule|Open)\b[^:\n]*:)?[\s*]*(?:none|nothing)(?: (?:open|left|new|else|pending|outstanding|undone|unfinished|blocking|so far|yet|currently|right now|at the moment))*[\s*.]*$/i
 
 // Whether a row is a handoff that says messages are missing
 export const saysGap = (row) => SAYS_GAP.test(handoffIn(row.text).handoff)
 
 // A section of a handoff, from its first line on, '' for none
-export const sectionOf = (bare, title) => (new RegExp(`^## ${title}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
+export const sectionOf = (bare, title) => (new RegExp(`^## ${title.replace('+', '\\+')}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(bare) || [])[1] || ''
 
 // The minute a handoff was saved, from its file's name in the first line, '' for none
 const savedAt = (handoff) => (/^[^\n]*\/(\d{4}-\d\d-\d\d-\d{4})-/.exec(handoff) || [])[1] || ''
@@ -673,15 +675,21 @@ function isLater(handoff, earlier) {
 // The open items of the handoff a chat started from, each with its continuation
 // lines, from userRows(): the file on disk may be gone or pruned. One sent again
 // (a rewind) brings its items once, an older one the user pasted beside it none.
-export function openItems(rows) {
+// saved: the minute of the newest handoff that has it, '' when that names no file
+export function broughtItems(rows) {
   const handoffs = rows.map((r) => handoffIn(r.text).handoff).filter(Boolean)
-  return [...new Set(handoffs.filter((h) => !handoffs.some((other) => isLater(other, h))).flatMap(itemsOf))]
+  const items = new Map()
+  for (const h of handoffs.filter((x) => !handoffs.some((other) => isLater(other, x)))) for (const text of itemsOf(sectionOf(h, OPEN_TITLE))) if (!(items.get(text) > savedAt(h))) items.set(text, savedAt(h))
+  return [...items].map(([text, saved]) => ({ text, saved }))
 }
+export const openItems = (rows) => broughtItems(rows).map((x) => x.text)
 
-// The open items one handoff lists, each with its continuation lines
-export function itemsOf(handoff) {
+export const OPEN_TITLE = 'Deferred + open questions'
+
+// The open items one handoff lists, or one such section alone, each with its continuation lines
+export function itemsOf(section) {
   const items = []
-  for (const line of sectionOf(handoff, 'Deferred \\+ open questions').split('\n')) {
+  for (const line of section.split('\n')) {
     if (/^(?:[-*+]|\d+[.)]) /.test(line)) items.push(line.replace(/^\S+ /, ''))
     else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += '\n' + line
   }
@@ -705,6 +713,9 @@ function areItemsFromStart(rows = []) {
   const start = firstRow(rows)
   return rows.every((r) => !handoffIn(r.text).handoff || r.text === start.text)
 }
+
+// Where the chat's own items come from
+const itemsFrom = (rows = []) => (!rows.some((r) => handoffIn(r.text).handoff) ? "this chat's earlier handoff" : areItemsFromStart(rows) ? 'the handoff this chat started from' : 'a handoff sent or pasted into this chat')
 
 // Where a chat started, from userRows() and the messages: { handoff } the section
 // of the handoff it started from, { brief } its first prompt when another session or
@@ -820,7 +831,8 @@ function factsBlock(g) {
     list(g.facts.prs),
     'Links:',
     list(g.facts.links),
-    ...(g.openItems && g.openItems.length ? [`Open items of ${areItemsFromStart(g.rows) ? 'the handoff this chat started from' : 'a handoff sent or pasted into this chat'} (rule 12 says where each goes):`, ...g.openItems.map((t, i) => `${i + 1}. ${t}`)] : []),
+    ...(g.openItems && g.openItems.length ? [`Open items of ${itemsFrom(g.rows)} (rule 12 says how to change them):`, ...g.openItems.map((x) => `${x.n}. ${x.text}`)] : []),
+    ...(g.othersFacts || []),
   ].join('\n')
 }
 
@@ -897,7 +909,8 @@ function draftOpen(g, hasWords) {
     plan && plan.rows.length && [`Open in the active plan now (${plan.path}):`, ...plan.rows.map((r, i) => r + (done.includes(steps[i]) ? " (done in this chat's task list)" : ''))],
     fresh.length && ["Open in this chat's task list now:", ...fresh.map((t) => '- ' + t), ...(more ? [`- and ${more} more`] : [])],
     tasks.last && !isPlanned(asWritten.last) && ["The task list's last step, begun and never marked done by a call. The app checks it off when a turn ends, unless on a question, so it may be done:", '- ' + tasks.last],
-    g.openItems && g.openItems.length && [`${areItemsFromStart(g.rows) ? 'Open when this chat started, says the handoff before it' : 'Open in a handoff sent or pasted into this chat'}. Not checked since, some may be done:`, ...g.openItems.map((t) => '- ' + t)],
+    g.openItems && g.openItems.length && [`Open items of ${itemsFrom(g.rows)}. Not checked since, some may be done:`, ...g.openItems.map((x) => '- ' + x.text)],
+    g.othersLine && [g.othersLine],
   ].filter(Boolean)
   return [...parts.map((p) => p.join('\n')), `What ${parts.length ? 'else ' : ''}is open could not be determined without the model step${hasWords ? `: read "The user's own words" at the end` : ''}.`].join('\n\n')
 }
