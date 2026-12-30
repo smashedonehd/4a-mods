@@ -169,15 +169,15 @@ function saidLines({ words, answer }, max) {
   if (max < SAID_MIN) return ''
   const out = []
   const newest = []
-  const lead = 'What the user wrote there since, in their words'
+  const lead = (n) => `What the user wrote there since, in their words${n < words.length ? `, the last ${n} of ${words.length}` : ''}`
   // An answer has a third of the room
   let left = answer ? Math.ceil((max * 2) / 3) : max
   for (const word of words.map(line).reverse()) {
     const text = [word, ...newest].join(' / ')
-    if (newest.length && lead.length + text.length + 4 > left) break
+    if (newest.length && lead(newest.length + 1).length + text.length + 4 > left) break
     newest.unshift(word)
   }
-  if (newest.length) out.push(quote(lead, newest.join(' / '), max, left))
+  if (newest.length) out.push(quote(lead(newest.length), newest.join(' / '), max, left))
   left = max - out.join('').length - 1
   if (answer) out.push(quote('Its last answer there', line(answer), max, left))
   return out.join('\n')

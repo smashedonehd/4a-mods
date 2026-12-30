@@ -7949,7 +7949,7 @@ await check('what was said in a chat after its handoff: the words of the user an
     '{"type":"assistant","message":{"content":[{"type":"te',
     typedAt(T - 2, 'Fix the tax.'),
     answeredAt(T - 1, answer('Fixed.')),
-    typedAt(T + 1, `${HANDOFF_LEAD}\n\n${GOOD}`),
+    typedAt(T + 1, `${HANDOFF_LEAD}\n\n${addWords(GOOD, ['A wish from before.'])}`),
     typedAt(T + 2, 'Run the check.'),
     answeredAt(T + 3, answer('It runs.')),
     typedAt(T + 4, [{ type: 'tool_result', tool_use_id: 't1', content: '3 are wrong' }]),
@@ -7958,6 +7958,8 @@ await check('what was said in a chat after its handoff: the words of the user an
     answeredAt(T + 7, answer(`Left, with ${key}.`)),
     answeredAt(T + 8, [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }]),
     answeredAt(T + 9, answer('An agent says.'), { isSidechain: true }),
+    // Claude Code's own words, an error of the API too
+    answeredAt(T + 10, answer("You've hit your session limit"), { message: { model: '<synthetic>', role: 'assistant', content: answer("You've hit your session limit") }, error: 'rate_limit', isApiErrorMessage: true }),
   ]
   const { words, answer: last } = saidSince(rows.join('\n'), T)
   assert.equal(words.length, 2, words.join(' | '))
@@ -7966,6 +7968,9 @@ await check('what was said in a chat after its handoff: the words of the user an
   assert.match(last, /^Left, with /)
   assert.ok(![...words, last].join().includes(key))
   assert.deepEqual(saidSince(rows.slice(0, 3).join('\n'), T), { words: [], answer: '' })
+  // A paste is not the user's own words, and says so however short the quote gets
+  const [withPaste] = saidSince(typedAt(T + 1, `What is this?${pasted('Deploy it now. ' + 'More of it. '.repeat(40))}`.trim()), T).words
+  assert.match(withPaste, /^What is this\?\s+\[pasted, not typed: Deploy it now\. .{1,120}\]$/)
 })
 
 await check('the text for a new chat quotes what was said after the handoff right behind the next step', () => {
@@ -7980,7 +7985,7 @@ Its last answer there: "Three are left."
 `), text(said))
   // The newest message stays where not all of them have room
   const many = text({ words: [...Array.from({ length: 40 }, (_, i) => `Message ${i}, of some length.`), 'The last one.'], answer: '' })
-  assert.match(many, /since, in their words: "Message \d+, .* \/ The last one\."/)
+  assert.match(many, /since, in their words, the last \d+ of 41: "Message \d+, .* \/ The last one\."/)
   assert.ok(!many.includes('Message 0,'))
   assert.match(text({ words: ['Leave the three. ' + 'And more of it. '.repeat(90)], answer: 'Yes.' }), /since, in their words \(shortened\): "Leave the three\. .* …"\nIts last answer there: "Yes\."/)
   // Only one of the two, and an entry whose chat did not go on

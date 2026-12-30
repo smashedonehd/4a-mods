@@ -443,6 +443,7 @@ function ownText(raw, hasPicture = false) {
 
 // A paste as Claude Code marks it in a message. Its own tags in one get a backslash.
 const PASTED = /(?<!\n)\n*^<pasted_content id="(\w+)">\n([\s\S]*?)\n<\/pasted_content id="\1">$/gm
+const PASTED_MAX = 120 // of a paste, where only its start is quoted
 const unescaped = (text) => text.replace(/<\\(?=\/?pasted_content\b)/g, '<')
 // The first line of a handoff as it is sent, not of a text about one
 const SENT_LEAD = `${HANDOFF_LEAD}(?: \\((?:saved at|written) |\\. Open items )`
@@ -1035,7 +1036,8 @@ export function parseTranscript(jsonl) {
 }
 
 // What was said in a chat after `since` (ms), from its transcript's last part: { words } the
-// user's messages, oldest first, without a handoff sent there, and { answer } Claude's last one, '' for none. Secrets are out
+// user's messages, oldest first, without a handoff sent there and with the start of a paste, marked
+// as one, and { answer } Claude's last one, '' for none. Secrets are out
 export function saidSince(jsonl, since) {
   const isLater = (at) => Date.parse(at) > since
   const words = ownWords(userRows(jsonl).filter((row) => isLater(row.at) && !handoffIn(row.text).handoff))
@@ -1044,13 +1046,15 @@ export function saidSince(jsonl, since) {
     if (!line.includes('"assistant"')) continue
     try {
       const row = JSON.parse(line)
-      if (row.type === 'assistant' && !row.isSidechain && isLater(row.timestamp)) answer = contentText(row.message.content).trim() || answer
+      // '<synthetic>': Claude Code's own words, like an error of the API
+      if (row.type === 'assistant' && !row.isSidechain && row.message.model !== '<synthetic>' && isLater(row.timestamp)) answer = contentText(row.message.content).trim() || answer
     } catch {
       // half a row, where the part begins
     }
   }
   const clean = (text) => redact(text.replace(BARE_KEY, SECRET)).text
-  return { words: words.map(clean), answer: clean(answer) }
+  const marked = (text) => text.replace(PASTED, (paste, id, content) => `\n[pasted, not typed: ${clip(unescaped(content), PASTED_MAX)}]`)
+  return { words: words.map((word) => marked(clean(word))), answer: clean(answer) }
 }
 
 // ---- the session's goal (/goal) -----------------------------------------------
