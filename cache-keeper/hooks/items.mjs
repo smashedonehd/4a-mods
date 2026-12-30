@@ -112,11 +112,11 @@ export function changeItems(items, { own = [], close = [], edit = [], add = [] }
 }
 
 // The open items for a chat: its own, the others that count as its branch's (here: hereOf()'s,
-// by default its branch alone), and the questions to the user from all other branches
+// by default its branch alone), the questions to the user from all other branches, and the rest of those
 export function openFor(items, { chat, branch, here = { names: new Map([[branch, '']]), chats: [] } }) {
   const open = items.filter((x) => !x.closed)
   const rest = inOrder(open.filter((x) => x.chat !== chat))
-  return { own: open.filter((x) => x.chat === chat), others: rest.filter((x) => isHere(x, here)), asked: rest.filter((x) => !isHere(x, here) && asksUser(x)) }
+  return { own: open.filter((x) => x.chat === chat), others: rest.filter((x) => isHere(x, here)), asked: rest.filter((x) => !isHere(x, here) && asksUser(x)), elsewhere: rest.filter((x) => !isHere(x, here) && !asksUser(x)) }
 }
 
 // What the handoff says of items an earlier one brought and the list has closed
@@ -172,17 +172,27 @@ export function changesIn(reply, shown) {
 }
 
 // The section's body: the chat's open items whole, what it closed and why, and how many more
-// the branch has. file: where the list is kept, '' for nowhere
-export function openSection({ own, others }, { close = [], notes = [] } = {}, file = '') {
+// there are. file: where the list is kept, '' for nowhere
+export function openSection(open, { close = [], notes = [] } = {}, file = '') {
+  const { own } = open
+  const more = othersLine(open, file)
   return [
     ...notes,
     ...(close.length ? [`Closed in this chat: ${close.map((c) => `"${clip(c.text.replace(/\s+/g, ' '), 100)}" (${c.why})`).join('; ')}`] : []),
-    ...(own.length ? own.map((x) => '- ' + x.text) : notes.length ? [] : ['- none']),
-    othersLine(others, file),
+    ...(own.length ? own.map((x) => '- ' + x.text) : notes.length || more ? [] : ['- none']),
+    more,
   ].filter(Boolean).join('\n')
 }
 
-export const othersLine = (others, file) => (others.length ? `${others.length} more left open on this branch by other chats, with those of branches merged into it or deleted: under "items" in ${file}` : '')
+// How many items other chats left open, each counted once
+export function othersLine({ others, asked = [], elsewhere = [] }, file) {
+  const parts = [
+    [others, 'on this branch, or on one merged into it or deleted'],
+    [asked, `${asked.length === 1 ? 'question' : 'questions'} to the user from other branches`],
+    [elsewhere, 'on other branches'],
+  ].filter(([items]) => items.length)
+  return parts.length ? `${others.length + asked.length + elsewhere.length} more left open by other chats, under "items" in ${file}: ${parts.map(([items, what]) => `${items.length} ${what}`).join(', ')}` : ''
+}
 
 // A reply with one such section: the first after "Verification", where the template has it. A
 // heading the model quoted elsewhere is set in, so that nobody reads it as the section

@@ -7869,7 +7869,7 @@ await check('the prompt lists the items of other chats, the newest first, the fi
   assert.match(s.prompts[0], /\n106\. [^\n]*end\n105\. User asked: page 105 [^\n]* \u2026\n/)
   assert.ok(s.prompts[0].includes('\n26. ') && !s.prompts[0].includes('\n25. '))
   const saved = [...files].find(([k]) => k.includes('it100002') && k.endsWith('.md') && !k.endsWith('.draft.md'))[1]
-  assert.ok(saved.includes(`\n125 more left open on this branch by other chats, with those of branches merged into it or deleted: under "items" in ${stateAt(repo)}\n`), saved)
+  assert.ok(saved.includes(`\n125 more left open by other chats, under "items" in ${stateAt(repo)}: 125 on this branch, or on one merged into it or deleted\n`), saved)
 })
 
 await check('a new item never vanishes in another one: not in a closed one of the same words, nor in one that once had them', () => {

@@ -917,7 +917,7 @@ add('continue', 'closed-unseen', 'the model names a number it was not given: the
 add('draft', 'items', 'the model step fails: the draft lists the open items', async (w) => {
   const [text] = await chain(w, [['NEW: User asked: a menu']])
   has(openIn(await draftOf(w, { messages: [from(text), user('Go on.')] })), '\n- User asked: a menu')
-  has(openIn(await draftOf(w, {})), '1 more left open on this branch by other chats', 'how many another chat left')
+  has(openIn(await draftOf(w, {})), '1 more left open by other chats', 'how many another chat left')
 })
 add('start', 'items-old', 'a state of 15 days: how many items are open, and the next handoff is given them', async (w) => {
   await w.saved({ reply: handoff({ open: ['User asked: a menu'] }) })
@@ -1039,6 +1039,15 @@ add('start', 'branch-open', 'a branch still at work: its open items are counted,
   const c = await w.saved({ messages: WORK, reply: handoff({ open: ['CLOSE 1: no', 'CLOSE 2: the user said left'] }) })
   lacks(c.prompts[0], 'User asked: a menu')
   ok(itemsIn(w).map((x) => !!x.closed).join() === 'false,true,false', 'closed the wrong one')
+})
+add('continue', 'branch-asks', 'a chat closes one of the items of other chats: its handoff and its draft count all that are left, also the question of a branch still at work', async (w) => {
+  await branchWith(w, undefined, ["NEW: Open (needs the user's answer): print a QR code on the invoice? Suggestion: yes", 'NEW: User asked: a menu'])
+  const file = `under "items" in ${slashed(w.stateFile())}`
+  has(openIn(await draftOf(w, {})), `3 more left open by other chats, ${file}: 1 on this branch, or on one merged into it or deleted, 1 question to the user from other branches, 1 on other branches`)
+  w.shift += 60e3
+  const text = await (await (await chat(w, w.repo, { messages: WORK, reply: handoff({ open: ['CLOSE 3: run and committed'] }) })).up()).handOff()
+  has(openIn(text), `\n2 more left open by other chats, ${file}: 1 question to the user from other branches, 1 on other branches`)
+  lacks(openIn(text), '- none')
 })
 add('start', 'branch-moved', 'a chat that began on main and went on to a branch: its items of main are read there too, also after the next chat', async (w) => {
   const c = await w.saved({ messages: WORK, reply: handoff({ open: ['NEW: User asked: a menu', 'NEW: User asked: a page'] }) })

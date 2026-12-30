@@ -1000,9 +1000,8 @@ async function runPipeline($, after = 'ask') {
     const own = broughtItems(rows)
     const known = changeItems(listed.items, { own }, who)
     const open = openFor(known, who)
-    const { own: mine, others } = open
     const shown = shownOf(open)
-    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: mine, othersFacts: othersFacts(open, who, listed.file), othersLine: othersLine(others, listed.file), files, facts }
+    const g = { cwd: S.cwd, messages: messages.length, rawMessages: messages, rows, hasGap, words: words.map((w) => w.text), openItems: open.own, othersFacts: othersFacts(open, who, listed.file), othersLine: othersLine(open, listed.file), files, facts }
     const name = await handoffName($, chat)
     const reply = await runStep($, p, WRITE_STEP, async () => {
       // Saved first: a failed or interrupted model step still leaves this
