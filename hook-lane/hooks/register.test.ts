@@ -122,6 +122,9 @@ test("join: notes add up, and the other side's rewrite wins", () => {
 })
 
 const TAKEN = { shape: 'taken-1', value: { root: ROOT, rules: [{ event: 'PreToolUse', matcher: '^(Bash|Read)$' }, { event: 'PostToolUse' }, { event: 'PostToolUseFailure' }] } }
+// Which field of the world holds each key of the chat's state.
+const SLOT = { taken: 'state', guards: 'guards', types: 'types' } as const
+
 // The engine beneath, with context-mode's hooks already taken out: `helper` answers a question put to the held process,
 // or says with `w.say` what the reader gets instead: pieces of an answer, the end of the process, an error.
 function world(on: On, helper: ((body: any) => object | void) | Error) {
@@ -138,8 +141,8 @@ function world(on: On, helper: ((body: any) => object | void) | Error) {
   on('fs.read', (_$, e) => ({ value: w.files[slashes(e.path)] }) as never)
   on('fs.write', (_$, e) => { if (w.isFull) throw new Error('disk full'); w.files[slashes(e.path)] = e.text!; return { value: undefined } })
   on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
-  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w[({ taken: 'state', guards: 'guards', types: 'types' } as const)[e.key as 'taken']] : w.plugins, version: 1 } }) as never)
-  on('state.set', (_$, e) => { w[({ taken: 'state', guards: 'guards', types: 'types' } as const)[e.key as 'taken']] = e.value; return { value: { isSet: true, version: 2 } } as never })
+  on('state.get', (_$, e) => ({ value: { value: e.plugin === 'hook-lane' ? w[SLOT[e.key as 'taken']] : w.plugins, version: 1 } }) as never)
+  on('state.set', (_$, e) => { w[SLOT[e.key as 'taken']] = e.value; return { value: { isSet: true, version: 2 } } as never })
   on('ui.log', () => ({ value: undefined }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/w' }))
