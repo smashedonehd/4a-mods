@@ -70,7 +70,7 @@ const DISK = ['D:/proj/src/parse.mjs', 'D:/proj/test dir/t.mjs']
 // ($.process), timers and ticks (collect $.clock.after and $.clock.every), options
 // (userConfig), configDeny, home, usage ($.session.usage's answer), status (what the host says
 // the session is doing: busy, waiting or idle), noSettings (the saved settings cannot be read),
-// onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
+// env (the environment, as the mod and its hooks see it), onDraw (called at each $.ui.invalidate), pace ($.clock.after waits its time, that many times faster),
 // isEmptied (a /resume and a /branch have emptied $.state as SessionStart is raised, as seen live; else it is the old chat's there),
 // isWorking (whether a turn runs, as the host tells the band it has drawn at each $.ui.invalidate; unset it draws none)
 async function boot(cwd, id, opts = {}) {
@@ -137,7 +137,7 @@ async function boot(cwd, id, opts = {}) {
         ]
       },
     },
-    env: { get: async (k) => (opts.onEnv && (await opts.onEnv(fire)), k === 'USERPROFILE' ? home : '') },
+    env: { get: async (k) => (opts.onEnv && (await opts.onEnv(fire)), k === 'USERPROFILE' ? home : (opts.env || {})[k] || '') },
     session: {
       id: async () => id,
       cwd: async () => cwd,
@@ -199,7 +199,10 @@ async function boot(cwd, id, opts = {}) {
       sentIn.push(id)
       if (opts.onSubmit) return opts.onSubmit(p)
     }, fill: async (f) => (fills.push(f), { isFilled: !!opts.box }), read: async () => ({ text: opts.box === true ? '' : opts.box || '', cursor: 0 }) },
-    process: proc ? { run: async (argv, init) => (ran.push(argv), proc(argv, init)) } : { run: async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }) },
+    process: {
+      run: proc ? async (argv, init) => (ran.push(argv), proc(argv, init)) : async (argv) => (ran.push(argv), { exitCode: 1, stdout: '', stderr: 'not a git repository' }),
+      hookEnv: async () => opts.env || {},
+    },
     ui: {
       toast: (t) => void log.push('toast:' + t),
       invalidate: () => {
@@ -6556,6 +6559,229 @@ for (const [mode, record, looks, reason = 'permission for Bash'] of [
     await settle()
   }
   assert.equal(store.get('hb:sh000015-0').waitingFor, '', 'no reason is left for a later prompt that gives none')
+}))
+
+// ======================= what is told of the other chats =======================
+
+// The Stop hook's input as `claude -p` raised it, shortened: with nothing left, with a shell in the background, which
+// wakes the chat as it ends (the same turn's work goes on), and with a cron job
+const STOP = { hook_event_name: 'Stop', permission_mode: 'default', stop_hook_active: false, last_assistant_message: 'Done.', background_tasks: [], session_crons: [] }
+const SHELL = { id: 'butig89tv', type: 'shell', status: 'running', description: 'Wait 5 seconds', command: 'sleep 5' }
+const AGENT = { id: 'a1cd91a274738ee47', type: 'subagent', status: 'running', description: 'Count files' }
+const CRON = { id: 'eabd383f', schedule: '*/5 * * * *', recurring: true, prompt: 'check', next_fire_at: 1798729454083 }
+// Two chats: told() gives what the second was told of the first since the last look, after `s` more seconds and a tick of each
+const ATTENDED = { CLAUDE_CODE_SESSION_ATTENDED: '1' }
+const twoChats = async (id, theirOpts = {}) => {
+  const [theirs, mine] = [[], []]
+  const b = await boot('/w/shop', id + '-0', { ticks: theirs, env: ATTENDED, ...theirOpts })
+  const s = await boot('/w/mine', id + '-1', { ticks: mine })
+  let turn = 0
+  return {
+    b,
+    s,
+    // A turn of the first chat from its start to its end, asked by the person or woken by a task, and what the host says of the chat after it
+    turn: async ({ text = 'go on', origin = { kind: 'composer' }, stop = {}, reason = 'answer', after = { status: 'idle' }, during = () => {}, afterStop = () => {} } = {}) => {
+      const turnId = 't' + ++turn
+      T += 1000
+      await b.fire('session.state', BUSY)
+      await b.fire('prompt.submit', { text, origin })
+      await b.fire('turn.start', { turnId })
+      await b.step(turnId)
+      await during(turnId)
+      T += 1000
+      // stop: null, a turn that raises none
+      if (stop && reason !== 'aborted') await b.fire('classic.Stop', { ...STOP, ...stop })
+      await afterStop()
+      await b.fire('turn.complete', { turnId, reason })
+      await b.fire('session.state', after)
+      await settle()
+    },
+    told: async (secs = 6) => {
+      T += secs * 1000
+      await theirs[0]()
+      await mine[0]()
+      await settle()
+      return s.log.splice(0).filter((l) => l.startsWith('toast:')).map((l) => l.slice(6))
+    },
+  }
+}
+const DONE = ['"shop · go on" is done']
+const WOKEN = { origin: { kind: 'task-notification' } }
+
+await check('another chat is told as done once, five seconds after its main turn ended', () => alone(async () => {
+  const c = await twoChats('dn000001')
+  assert.deepEqual(await c.told(), [], 'nothing ran there')
+  await c.turn()
+  assert.deepEqual(await c.told(2), [], 'it may go on at once')
+  assert.deepEqual(await c.told(), DONE)
+  assert.deepEqual(await c.told(), [], 'once')
+  await c.turn()
+  assert.deepEqual(await c.told(), DONE, 'the next turn is told anew')
+  await c.b.clearChat('dn000001-2')
+  assert.deepEqual(await c.told(), [], 'a /clear is no end of a turn')
+  await c.turn({ reason: 'error' })
+  assert.deepEqual(await c.told(), ['"shop · go on" stopped: error'], 'it stands still, and not because it is done')
+}))
+
+await check('no step in between is told as done: an agent, a shell in the background, a cron job, a stopped turn, a handoff, a worker', () => alone(async () => {
+  const c = await twoChats('dn000002')
+  // An agent of the chat ends while the main loop works on
+  await c.turn({ after: BUSY, during: () => c.b.fire('turn.complete', { turnId: 'a', agentId: 'a1', reason: 'answer' }) })
+  assert.deepEqual(await c.told(), [], 'the main loop is through, an agent in the background is not')
+  await c.b.fire('session.state', { status: 'idle' })
+  assert.deepEqual(await c.told(), DONE, 'now it is')
+  T += 1000
+  await c.b.fire('turn.complete', { turnId: 'a2', agentId: AGENT.id, reason: 'answer' })
+  assert.deepEqual(await c.told(), [], 'an agent that ends later is no news')
+  await c.turn()
+  await c.b.fire('classic.Stop', { ...STOP, agent_id: AGENT.id, background_tasks: [AGENT] })
+  assert.deepEqual(await c.told(), DONE, "an agent's own Stop says nothing of the chat")
+  await c.turn({ afterStop: () => c.b.step('a3', 1000, AGENT.id) })
+  assert.deepEqual(await c.told(), DONE, 'nor does its next request')
+  await c.turn({ stop: { background_tasks: [SHELL] } })
+  assert.deepEqual(await c.told(), [], 'the shell wakes it')
+  await c.turn(WOKEN)
+  assert.deepEqual(await c.told(), DONE, 'it woke and ended')
+  for (const [one, two] of [[SHELL, { ...SHELL, id: 'b2' }], [AGENT, { ...AGENT, id: 'a2' }]]) {
+    await c.turn({ stop: { background_tasks: [one, two] } })
+    assert.deepEqual(await c.told(), [])
+    await c.turn({ ...WOKEN, stop: { background_tasks: [two] } })
+    assert.deepEqual(await c.told(), [], `the first ${one.type} woke it, the second still runs`)
+    await c.turn(WOKEN)
+    assert.deepEqual(await c.told(), DONE, 'both are through')
+  }
+  await c.turn({ stop: { background_tasks: [SHELL, AGENT] } })
+  assert.deepEqual(await c.told(), [])
+  await c.turn({ stop: { background_tasks: [SHELL, AGENT] } })
+  assert.deepEqual(await c.told(), [], 'an agent is never a server')
+  await c.turn({ stop: { background_tasks: [SHELL] } })
+  assert.deepEqual(await c.told(), DONE, 'a shell from before this was asked is a server, not this work')
+  await c.turn({ stop: { background_tasks: [{ ...SHELL, id: 'b3' }] } })
+  await c.told()
+  await c.b.fire('turn.start', { turnId: 'e' })
+  T += 1000
+  await c.b.fire('turn.complete', { turnId: 'e', reason: 'error' })
+  assert.deepEqual(await c.told(), ['"shop · go on" stopped: error'], 'a turn with no Stop goes by itself, not by the last one')
+  await c.turn({ stop: { session_crons: [CRON] } })
+  assert.deepEqual(await c.told(), [], 'the job wakes it')
+  await c.turn({ reason: 'aborted' })
+  assert.deepEqual(await c.told(), [], 'the person stopped it')
+  await c.turn({ stop: null })
+  assert.deepEqual(await c.told(), [], 'the person said No to a permission: the turn ends as an answer, with no Stop')
+  const back = async (turnId) => {
+    await c.b.fire('classic.Stop', STOP)
+    await c.b.step(turnId)
+    await c.b.fire('classic.Stop', { ...STOP, agent_id: AGENT.id })
+  }
+  await c.turn({ stop: null, during: back })
+  assert.deepEqual(await c.told(), [], 'the same after a hook sent Claude back into the turn, and beside an agent that ends')
+  const g = gated()
+  const h = await twoChats('dn000003', { fork: g.fork })
+  await h.turn({ during: () => h.b.fire('command.run', { command: 'handoff', args: '' }, (x) => x.filter && x.filter.command && [].concat(x.filter.command).includes('handoff')) })
+  assert.deepEqual(await h.told(), [], 'the handoff is being written')
+  // /handoff keep clears nothing: the chat is done once it is in
+  const g2 = gated()
+  const k = await twoChats('dn000005', { fork: g2.fork })
+  await k.turn()
+  await k.b.fire('command.run', { command: 'handoff', args: 'keep' }, (x) => x.filter && x.filter.command && [].concat(x.filter.command).includes('handoff'))
+  await settle()
+  assert.deepEqual(await k.told(), [], '/handoff keep is being written')
+  await g2.open()
+  assert.deepEqual(await k.told(), DONE, 'it is in')
+  store.set('settings', { ...OFF, autoClear: true })
+  const timers = []
+  const d = await twoChats('dn000006', { timers })
+  await d.turn()
+  await startFromCard(d.b, timers)
+  assert.ok(texts(await d.b.render()).includes('Clearing in'))
+  assert.deepEqual(await d.told(), [], 'the clear counts down')
+  store.set('settings', { ...OFF })
+  // A tick at each look at the repository, also at the one between the saved handoff and the clear
+  const seen = []
+  let x = null
+  const proc = async () => {
+    if (x && !cleared(x.b.log)) seen.push(await x.told())
+    return { exitCode: 1, stdout: '', stderr: 'not a git repository' }
+  }
+  x = await twoChats('dn000007', { proc })
+  await x.turn()
+  await x.b.run('handoff')
+  await settle()
+  assert.ok(cleared(x.b.log) && seen.length > 1)
+  assert.deepEqual(seen.flat(), [], 'nothing until the clear')
+  const w = await twoChats('dn000004', { env: {} })
+  await w.turn()
+  assert.deepEqual(await w.told(), [], 'a `claude -p` worker')
+}))
+
+await check('each prompt of another chat is told once, also in a chat seen for the first time, none from before this start', () => alone(async () => {
+  const c = await twoChats('wt000001')
+  const ask = () => (T += 1000, c.b.fire('session.state', { status: 'waiting', waitingFor: 'permission prompt' }))
+  await ask()
+  assert.deepEqual(await c.told(), ['"shop" is waiting on you'], 'at the first look at that chat')
+  assert.deepEqual(await c.told(), [], 'once')
+  await c.b.fire('session.state', BUSY)
+  await ask()
+  assert.deepEqual(await c.told(), ['"shop" is waiting on you'], 'a second prompt between two looks')
+  const ticks = []
+  const late = await boot('/w/late', 'wt000001-3', { ticks })
+  await ticks[0]()
+  assert.deepEqual(late.log.filter((l) => l.includes('waiting on you')), [], 'this one was open before')
+}))
+
+await check("a cooling cache is told in its own chat alone", () => alone(async () => {
+  const c = await twoChats('cl000001')
+  await c.b.step('t0', 200000)
+  await c.b.fire('turn.complete', { turnId: 't0', reason: 'answer' })
+  assert.deepEqual((await c.told(56 * 60)).filter((l) => l.includes('goes cold')), [])
+  assert.equal(c.b.log.filter((l) => l.includes('This session: 200k-token cache goes cold')).length, 1)
+}))
+
+// The Desktop app's record of a chat, shortened
+const HOST = 'local_00000000-0000-4000-8000-000000000001'
+const APP = { CLAUDE_CODE_HOST_SESSION_ID: HOST, LOCALAPPDATA: '/local', APPDATA: '/roaming' }
+const named = (dir, title) => {
+  T += 1000
+  files.set(`${dir}/claude-code-sessions/acc/org/${HOST}.json`, JSON.stringify({ sessionId: HOST, cliSessionId: 'x', title, titleSource: 'auto' }))
+  mtimes.set(`${dir}/claude-code-sessions/acc/org/${HOST}.json`, T)
+}
+await check('another chat is told by the name the Desktop app shows for it, as it is by then; a worker does not take the name of its chat, and no secret is told', () => alone(async () => {
+  const c = await twoChats('nm000001', { env: { ...APP, ...ATTENDED } })
+  await c.turn()
+  assert.deepEqual(await c.told(), DONE, 'not named yet')
+  named('/roaming/Claude', 'Old copy')
+  named('/local/Claude-Data/profile', 'Fix the till')
+  await c.turn()
+  assert.deepEqual(await c.told(), ['"shop · Fix the till" is done'], 'of two copies the one written last')
+  named('/local/Claude-Data/profile', 'Fix the till, part 2')
+  await c.b.fire('session.state', { status: 'waiting', waitingFor: 'permission prompt' })
+  assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is waiting on you'])
+  files.set(`/local/Claude-Data/profile/claude-code-sessions/acc/org/${HOST}.json`, '{"sessionId":"local_0')
+  await c.turn()
+  assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is done'], 'half written: the last one stays')
+  named('/local/Claude-Data/profile', { no: 'text' })
+  await c.turn()
+  assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is done'])
+  named('/local/Claude-Data/profile', 'Try sk-ant-api03-' + 'Ab1'.repeat(20))
+  await c.turn()
+  const [said] = await c.told()
+  assert.ok(said.startsWith('"shop · Try ') && !said.includes('Ab1'), said)
+  // As the terminal raises it, shortened: a chat with no name has no such field
+  const r = await twoChats('nm000004')
+  const says = (e) => r.b.fire('classic.UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', permission_mode: 'default', prompt: 'go on', ...e })
+  await r.turn({ during: () => says() })
+  assert.deepEqual(await r.told(), DONE)
+  await r.turn({ during: () => says({ session_title: 'New name' }) })
+  assert.deepEqual(await r.told(), ['"shop · New name" is done'], 'after /rename')
+  const f = await twoChats('nm000003')
+  await f.turn({ text: 'Try sk-ant-api03-' + 'Ab1'.repeat(20) })
+  const [first] = await f.told()
+  assert.ok(first.startsWith('"shop · Try ') && !first.includes('Ab1'), first)
+  const w = await twoChats('nm000002', { env: APP })
+  named('/local/Claude-Data/profile', 'Fix the till')
+  await w.turn()
+  await w.b.fire('session.state', { status: 'waiting', waitingFor: 'permission prompt' })
+  assert.deepEqual(await w.told(), ['"shop · go on" is waiting on you'])
 }))
 
 await check('a dialog the person opened is no wait for them, and session.state goes on to the other mods as it came', () => alone(async () => {
