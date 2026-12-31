@@ -16,7 +16,7 @@ import tempfile
 import threading
 import types
 import weakref
-from importlib.machinery import ExtensionFileLoader
+from importlib.machinery import ExtensionFileLoader, all_suffixes
 
 questions, answers = os.fdopen(os.dup(0), 'rb'), os.fdopen(os.dup(1), 'wb')
 # A hook that goes around sys.stdin and sys.stdout, or a program it starts, meets these at 0 and 1: one byte to read, and nothing written yet.
@@ -51,7 +51,8 @@ class Stream(io.BytesIO):
 
     def end(self):
         """The answer is taken. A process also writes out what a wrapper still keeps, or prints what a __del__ says, in an order only a process knows."""
-        self.write, self.close = lambda data: doubts.append('words after its end'), lambda: None  # one wrapper that goes may not close it to the words of the next
+        self.write = self.writelines = lambda data: doubts.append('words after its end')
+        self.close = lambda: None  # one wrapper that goes may not close it to the words of the next
 
 
 def create_module(self, spec, create=ExtensionFileLoader.create_module):
@@ -111,8 +112,18 @@ def forget():
         root.manager.loggerDict.clear()
 
 
+def is_held():
+    """Only a module that stays can hold one of these by now. The next hook would write its verdict into that stream, or find that handler in place."""
+    log = sys.modules.get('logging')
+    return bool(streams) or log is not None and any(
+        handler is not None and handler is not log.lastResort and type(handler) is not log.NullHandler for handler in [ref() for ref in log._handlerList])
+
+
 def run(script, body, extra, cwd):
     program = code_of(script)
+    beside = {name.partition('.')[0] for name in os.listdir(os.path.dirname(script)) if '.' not in name or name.endswith(tuple(all_suffixes()))}
+    if not beside.isdisjoint(sys.modules):  # a process of its own would import what stands beside it
+        return {'failed': 'a module beside it has the name of one that is loaded'}
     out, err = Stream(1), Stream(2)
     before = dict(os.environ)
     main = types.ModuleType('__main__')
@@ -131,6 +142,8 @@ def run(script, body, extra, cwd):
         sys.path[:] = [os.path.dirname(script), *PATH]
         sys.modules['__main__'] = main
         code = 0
+        if 'logging' in sys.modules:  # it puts itself on the list of what runs at the end only when it is loaded
+            atexit.register(sys.modules['logging'].shutdown)
         try:
             exec(program, main.__dict__)
         except SystemExit as end:
@@ -144,11 +157,6 @@ def run(script, body, extra, cwd):
                 os._exit(1)  # what the thread still prints is part of the answer, and here it would stand in the next one
         # As at the end of a process: what the hook registered may print the verdict, and what it left open is written out.
         atexit._run_exitfuncs()
-        # Python registers these two once only, so from the second hook on nobody else calls them.
-        weakref.finalize._exitfunc()
-        weakref.finalize._shutdown = False
-        if 'logging' in sys.modules:
-            sys.modules['logging'].shutdown()
         sys.stdout.flush()
         sys.stderr.flush()
         said = {'code': code, 'stdout': out.getvalue().decode('utf-8', 'replace'), 'stderr': err.getvalue().decode('utf-8', 'replace')}
@@ -164,6 +172,8 @@ def run(script, body, extra, cwd):
         main.__dict__.clear()
         forget()
         gc.collect()
+        weakref.finalize._registry.clear()  # after a crash, or for something that stays: not in the words of the next hook
+        weakref.finalize._shutdown = weakref.finalize._registered_with_atexit = False  # as at the start of a process
         os.chdir('/')  # Windows does not delete a folder some process stands in, and a chat's folder can be a worktree
         sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__ = STREAMS
         sys.modules['__main__'] = HOST
@@ -178,8 +188,8 @@ def doubt(said):
         return 'descriptor 0 or 1 used'
     if doubts:
         return doubts[0]
-    if streams:
-        return 'a stream is still held'
+    if is_held():
+        return 'a stream or a log handler is still held'
     if said['code'] == 2 and not said['stderr'].strip() and '{' not in said['stdout']:
         return 'refused without a word'  # a program it started may have said why
 
@@ -199,5 +209,5 @@ for line in questions:
         said = {'failed': why}
     answers.write(json.dumps({'id': q['id'], **said}).encode('ascii') + b'\n')
     answers.flush()
-    if streams:
-        break  # only a module that stays can hold one by now, and the next hook would write its verdict into it
+    if is_held():
+        break

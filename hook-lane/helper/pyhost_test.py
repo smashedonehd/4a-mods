@@ -28,6 +28,8 @@ HOOKS = {
     'number': "import os, sys\nif os.name == 'nt':\n    import msvcrt\n    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)\nprint(sys.stdin.fileno(), sys.stdout.fileno(), sys.stderr.fileno())\n",
     'at exit': "import atexit, sys\natexit.register(print, 'no')\nsys.exit(3)\n",
     'finalized': "import weakref\nclass A: pass\na = A()\nweakref.finalize(a, print, 'no')\n",
+    'finalized before the rest': "import atexit, weakref\nclass A: pass\na, seen = A(), []\natexit.register(lambda: print('no', seen))\nweakref.finalize(a, seen.append, 'because')\n",
+    'handler with a last word': "import logging\nclass Last(logging.Handler):\n    def close(self): print('no')\nlogging.getLogger().addHandler(Last())\n",
     'logged at exit': "import logging.handlers, sys\nlogging.getLogger().addHandler(logging.handlers.MemoryHandler(9, target=logging.StreamHandler(sys.stdout)))\nlogging.warning('no')\n",
     'alarm': "import signal\nif hasattr(signal, 'alarm'): signal.setitimer(signal.ITIMER_REAL, 0.1)\nprint('no')\n",
     'after the alarm': "import time\ntime.sleep(0.2)\nprint('no')\n",
@@ -56,10 +58,12 @@ NO_ANSWER = {
     'module keeps words back': "import helper_module, io, sys\nhelper_module.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nhelper_module.out.write('no')\n",
     'module keeps words back, another wrapper goes first': "import helper_module, io, sys\nhelper_module.out, out = [io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8') for _ in range(2)]\nhelper_module.out.write('no')\n",
     'cycle keeps words back': "import io, sys\nclass Out: pass\no = Out()\no.me, o.out = o, io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\no.out.write('no')\n",
-    'sys.stdout keeps words back': "import io, sys\nclass Out:\n    def __init__(self, out): self.write, self.me = out.write, self\n    def flush(self): pass\nsys.stdout = Out(io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8'))\nprint('no')\n",
+    'stdout keeps words back': "import io, sys\nclass Out:\n    def __init__(self, out): self.write, self.me = out.write, self\n    def flush(self): pass\nsys.stdout = Out(io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8'))\nprint('no')\n",
     'says it as it goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\n",
     'says it as a cycle goes': "import sys\nclass Out:\n    def __del__(self): sys.stdout.write('no')\no = Out()\no.me = o\n",
-    'sys.stdout says it as it goes': "import sys\nclass Out:\n    def __init__(self): self.me = self\n    def flush(self): pass\n    def __del__(self):\n        import sys\n        print('no')\nsys.stdout = Out()\n",
+    'stdout says it as it goes': "import sys\nclass Out:\n    def __init__(self): self.me = self\n    def flush(self): pass\n    def __del__(self):\n        import sys\n        print('no')\nsys.stdout = Out()\n",
+    'says it in lines as it goes': "class Out:\n    def __del__(self):\n        import sys\n        sys.stdout.buffer.writelines([b'no'])\no = Out()\n",
+    'crash that leaves a finalizer': "import threading, weakref\nweakref.finalize(threading.main_thread(), print, 'left behind')\nraise ValueError\n",
     'crash that keeps itself': "def main():\n    try:\n        raise ValueError\n    except ValueError as e:\n        kept = e\n        raise\nmain()\n",
     'child says why': "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import sys; sys.exit(\"because\")'])\nsys.exit(2)\n",
 }
@@ -124,6 +128,9 @@ with tempfile.TemporaryDirectory() as tmp:
             helper = start()
         parked = write('parked', "import io, sys\nif not hasattr(sys, 'out'): sys.out = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\nprint('no', file=sys.out, flush=True)\n")
         assert list(ask(parked, '')) == ['id', 'failed'] and helper.wait(10) == 0, 'the next time the words would go to the stream of the first, so there is none'
+        helper = start()
+        parked = write('parked log', "import concurrent.futures._base as library, logging.handlers, sys\nif not library.LOGGER.handlers: library.LOGGER.addHandler(logging.handlers.MemoryHandler(9, target=logging.StreamHandler(sys.stdout)))\nlibrary.LOGGER.warning('no')\n")
+        assert list(ask(parked, '')) == ['id', 'failed'] and helper.wait(10) == 0, "nor to a handler that one of Python's own modules keeps"
         early = write('../lib/sitecustomize', '')
         helper = start()
         assert list(ask(paths['none'], '')) == ['id', 'failed'], "a module of somebody's own that Python loads at its start is not read anew"
@@ -143,6 +150,22 @@ with tempfile.TemporaryDirectory() as tmp:
             write(place + '/lib/deep/rules', f"WORD = '{word}'\n")
             assert ask(write(place + '/packed', 'from lib.deep import rules\nprint(rules.WORD)\n'), '')['stdout'].strip() == word, 'its own rules, as they are now'
         print('ok   files left open, packages without __init__.py')
+
+        ask(paths['finalized'], '')  # only the first finalizer of a process puts itself on the list of what runs at its end
+        ask(write('finalizer that ends', "import sys, weakref\nclass A: pass\na = A()\nweakref.finalize(a, sys.exit)\n"), '')
+        assert ask(paths['finalized'], '')['stdout'].split() == ['no'], 'the next finalizer has its word all the same'
+        asked = write('asked', "import os, weakref\nclass A: pass\na = A()\nprint(os.path.exists('asked.txt'))\nopen('asked.txt', 'w').close()\nweakref.finalize(a, os.remove, 'asked.txt').atexit = False\n")
+        assert [ask(asked, '')['stdout'].strip() for _ in range(2)] == ['False', 'True'], 'a finalizer that Python leaves out at the end is left out'
+        os.mkdir(os.path.join(hooks, 'named'))
+        open(os.path.join(hooks, 'named', 'json.txt'), 'w').close()  # nothing Python would import
+        write('named/logging', "def warning(word): print(word)\n")
+        named, body_of = write('named/guard', "import logging\nlogging.warning('no')\n"), lambda said: said.get('stdout', 'failed').strip()
+        ask(paths['logged'], '')
+        assert body_of(ask(named, '')) == 'failed', "Python's own logging is loaded by now, and a process would take the one beside the hook"
+        helper.kill(), helper.wait()
+        helper = start()
+        assert [body_of(ask(named, '')) for _ in range(2)] == ['no', 'no'], 'while it is not, the hook gets its own'
+        print('ok   finalizers, a module with the name of one of Python')
 
         for module, hook in (('helper_module', 'beside'), ('../lib/path_module', 'on the path')):
             write(module, "count = 5\nWORD = 'changed'\n")
