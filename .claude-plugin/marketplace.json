@@ -53,7 +53,7 @@
     {
       "name": "hook-lane",
       "source": "./hook-lane",
-      "description": "Answers context-mode's three tool hooks from one held node process per chat instead of starting three programs for each. Falls back to context-mode's own command when the helper fails, and steps aside, with a notice, on a context-mode version it was not tested with"
+      "description": "Answers context-mode's three tool hooks, and the Python guards of a plugin that asks for it, from one held process each per chat instead of starting three programs for each. Falls back to the hook's own command when a helper fails, and steps aside, with a notice, on a context-mode version it was not tested with"
     }
   ]
 }

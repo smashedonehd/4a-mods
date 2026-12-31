@@ -52,9 +52,7 @@ try {
   assert.deepEqual(await next(), { id: 9, code: 2, stdout: '', stderr: 'no, because' })
 
   put(10, { crash: true })
-  const crashed = await next()
-  assert.equal(crashed.id, 10)
-  assert.match(crashed.failed, /made up/)
+  assert.deepEqual(await next(), { id: 10, failed: 'Error' }, 'the name alone: a message can quote what the hook was given, and this goes into a record')
 
   const asked = performance.now()
   put(11, { say: 'a\u2028b' }) // and the helper lives on after the crash
