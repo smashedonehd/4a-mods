@@ -6567,6 +6567,7 @@ for (const [mode, record, looks, reason = 'permission for Bash'] of [
 // wakes the chat as it ends (the same turn's work goes on), and with a cron job
 const STOP = { hook_event_name: 'Stop', permission_mode: 'default', stop_hook_active: false, last_assistant_message: 'Done.', background_tasks: [], session_crons: [] }
 const SHELL = { id: 'butig89tv', type: 'shell', status: 'running', description: 'Wait 5 seconds', command: 'sleep 5' }
+const AGENT = { id: 'a1cd91a274738ee47', type: 'subagent', status: 'running', description: 'Count files' }
 const CRON = { id: 'eabd383f', schedule: '*/5 * * * *', recurring: true, prompt: 'check', next_fire_at: 1798729454083 }
 // Two chats: told() gives what the second was told of the first since the last look, after `s` more seconds and a tick of each
 const ATTENDED = { CLAUDE_CODE_SESSION_ATTENDED: '1' }
@@ -6578,11 +6579,12 @@ const twoChats = async (id, theirOpts = {}) => {
   return {
     b,
     s,
-    // A turn of the first chat from its start to its end, and what the host says of the chat after it
-    turn: async ({ stop = {}, reason = 'answer', after = { status: 'idle' }, during = () => {} } = {}) => {
+    // A turn of the first chat from its start to its end, asked by the person or woken by a task, and what the host says of the chat after it
+    turn: async ({ origin = { kind: 'composer' }, stop = {}, reason = 'answer', after = { status: 'idle' }, during = () => {} } = {}) => {
       const turnId = 't' + ++turn
       T += 1000
       await b.fire('session.state', BUSY)
+      await b.fire('prompt.submit', { text: 'go on', origin })
       await b.fire('turn.start', { turnId })
       await during()
       T += 1000
@@ -6601,7 +6603,8 @@ const twoChats = async (id, theirOpts = {}) => {
     },
   }
 }
-const DONE = ['"shop" is done']
+const DONE = ['"shop · go on" is done']
+const WOKEN = { origin: { kind: 'task-notification' } }
 
 await check('another chat is told as done once, five seconds after its main turn ended', () => alone(async () => {
   const c = await twoChats('dn000001')
@@ -6615,7 +6618,7 @@ await check('another chat is told as done once, five seconds after its main turn
   await c.b.clearChat('dn000001-2')
   assert.deepEqual(await c.told(), [], 'a /clear is no end of a turn')
   await c.turn({ reason: 'error' })
-  assert.deepEqual(await c.told(), ['"shop" stopped: error'], 'it stands still, and not because it is done')
+  assert.deepEqual(await c.told(), ['"shop · go on" stopped: error'], 'it stands still, and not because it is done')
 }))
 
 await check('no step in between is told as done: an agent, a shell in the background, a cron job, a stopped turn, a handoff, a worker', () => alone(async () => {
@@ -6625,14 +6628,36 @@ await check('no step in between is told as done: an agent, a shell in the backgr
   assert.deepEqual(await c.told(), [], 'the main loop is through, an agent in the background is not')
   await c.b.fire('session.state', { status: 'idle' })
   assert.deepEqual(await c.told(), DONE, 'now it is')
+  T += 1000
+  await c.b.fire('turn.complete', { turnId: 'a2', agentId: AGENT.id, reason: 'answer' })
+  assert.deepEqual(await c.told(), [], 'an agent that ends later is no news')
+  await c.turn()
+  await c.b.fire('classic.Stop', { ...STOP, agent_id: AGENT.id, background_tasks: [AGENT] })
+  assert.deepEqual(await c.told(), DONE, "an agent's own Stop says nothing of the chat")
   await c.turn({ stop: { background_tasks: [SHELL] } })
   assert.deepEqual(await c.told(), [], 'the shell wakes it')
-  await c.turn()
+  await c.turn(WOKEN)
   assert.deepEqual(await c.told(), DONE, 'it woke and ended')
+  for (const [one, two] of [[SHELL, { ...SHELL, id: 'b2' }], [AGENT, { ...AGENT, id: 'a2' }]]) {
+    await c.turn({ stop: { background_tasks: [one, two] } })
+    assert.deepEqual(await c.told(), [])
+    await c.turn({ ...WOKEN, stop: { background_tasks: [two] } })
+    assert.deepEqual(await c.told(), [], `the first ${one.type} woke it, the second still runs`)
+    await c.turn(WOKEN)
+    assert.deepEqual(await c.told(), DONE, 'both are through')
+  }
+  await c.turn({ stop: { background_tasks: [SHELL, AGENT] } })
+  assert.deepEqual(await c.told(), [])
+  await c.turn({ stop: { background_tasks: [SHELL, AGENT] } })
+  assert.deepEqual(await c.told(), [], 'an agent is never a server')
   await c.turn({ stop: { background_tasks: [SHELL] } })
+  assert.deepEqual(await c.told(), DONE, 'a shell from before this was asked is a server, not this work')
+  await c.turn({ stop: { background_tasks: [{ ...SHELL, id: 'b3' }] } })
   await c.told()
-  await c.turn({ stop: { background_tasks: [SHELL] } })
-  assert.deepEqual(await c.told(), DONE, 'a shell from before the turn is a server, not this work')
+  await c.b.fire('turn.start', { turnId: 'e' })
+  T += 1000
+  await c.b.fire('turn.complete', { turnId: 'e', reason: 'error' })
+  assert.deepEqual(await c.told(), ['"shop · go on" stopped: error'], 'a turn with no Stop goes by itself, not by the last one')
   await c.turn({ stop: { session_crons: [CRON] } })
   assert.deepEqual(await c.told(), [], 'the job wakes it')
   await c.turn({ reason: 'aborted' })
@@ -6641,6 +6666,23 @@ await check('no step in between is told as done: an agent, a shell in the backgr
   const h = await twoChats('dn000003', { fork: g.fork })
   await h.turn({ during: () => h.b.fire('command.run', { command: 'handoff', args: '' }, (x) => x.filter && x.filter.command && [].concat(x.filter.command).includes('handoff')) })
   assert.deepEqual(await h.told(), [], 'the handoff is being written')
+  // /handoff keep clears nothing: the chat is done once it is in
+  const g2 = gated()
+  const k = await twoChats('dn000005', { fork: g2.fork })
+  await k.turn()
+  await k.b.fire('command.run', { command: 'handoff', args: 'keep' }, (x) => x.filter && x.filter.command && [].concat(x.filter.command).includes('handoff'))
+  await settle()
+  assert.deepEqual(await k.told(), [], '/handoff keep is being written')
+  await g2.open()
+  assert.deepEqual(await k.told(), DONE, 'it is in')
+  store.set('settings', { ...OFF, autoClear: true })
+  const timers = []
+  const d = await twoChats('dn000006', { timers })
+  await d.turn()
+  await startFromCard(d.b, timers)
+  assert.ok(texts(await d.b.render()).includes('Clearing in'))
+  assert.deepEqual(await d.told(), [], 'the clear counts down')
+  store.set('settings', { ...OFF })
   const w = await twoChats('dn000004', { env: {} })
   await w.turn()
   assert.deepEqual(await w.told(), [], 'a `claude -p` worker')
@@ -6677,7 +6719,7 @@ const named = (dir, title) => {
   files.set(`${dir}/claude-code-sessions/acc/org/${HOST}.json`, JSON.stringify({ sessionId: HOST, cliSessionId: 'x', title, titleSource: 'auto' }))
   mtimes.set(`${dir}/claude-code-sessions/acc/org/${HOST}.json`, T)
 }
-await check('another chat is told by the name the Desktop app shows for it, as it is by then; a worker does not take the name of its chat', () => alone(async () => {
+await check('another chat is told by the name the Desktop app shows for it, as it is by then; a worker does not take the name of its chat, and no secret is told', () => alone(async () => {
   const c = await twoChats('nm000001', { env: { ...APP, ...ATTENDED } })
   await c.turn()
   assert.deepEqual(await c.told(), DONE, 'not named yet')
@@ -6691,11 +6733,15 @@ await check('another chat is told by the name the Desktop app shows for it, as i
   files.set(`/local/Claude-Data/profile/claude-code-sessions/acc/org/${HOST}.json`, '{"sessionId":"local_0')
   await c.turn()
   assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is done'], 'half written: the last one stays')
+  named('/local/Claude-Data/profile', 'Try sk-ant-api03-' + 'Ab1'.repeat(20))
+  await c.turn()
+  const [said] = await c.told()
+  assert.ok(said.startsWith('"shop · Try ') && !said.includes('Ab1'), said)
   const w = await twoChats('nm000002', { env: APP })
   named('/local/Claude-Data/profile', 'Fix the till')
   await w.turn()
   await w.b.fire('session.state', { status: 'waiting', waitingFor: 'permission prompt' })
-  assert.deepEqual(await w.told(), ['"shop" is waiting on you'])
+  assert.deepEqual(await w.told(), ['"shop · go on" is waiting on you'])
 }))
 
 await check('a dialog the person opened is no wait for them, and session.state goes on to the other mods as it came', () => alone(async () => {

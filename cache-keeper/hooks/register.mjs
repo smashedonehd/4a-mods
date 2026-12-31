@@ -52,7 +52,7 @@ const S = {
   idleAt: 0, // since when nothing runs here, by the host's word; 0: something does, or it has not said
   ended: '', // how the main loop's last turn ended (its reason); '' while one runs
   tasks: [], // the background tasks that ran at the last Stop
-  oldTasks: [], // of those, the ones from before the running turn
+  oldTasks: [], // of those, the ones from before the last thing asked here
   goesOn: false, // the last turn left something that wakes this chat
   lastTurnEnd: 0,
   keepWarm: false,
@@ -2401,7 +2401,7 @@ function myHeartbeat() {
   if (S.askedAt && now - S.askedAt > 5000) state = 'waiting'
   else if (S.working) state = 'working'
   // Not between a handoff and the clear it is written for: the work goes on in the fresh chat
-  const isDone = attended && S.idleAt && now - S.idleAt > 5000 && S.ended && S.ended !== 'aborted' && !S.goesOn && !handoffInFlight() && !holdsPrompts() && !autoClearArmed()
+  const isDone = attended && S.idleAt && now - S.idleAt > 5000 && S.ended && S.ended !== 'aborted' && !S.goesOn && !handoffInFlight() && !autoClearArmed()
   return {
     id: S.id,
     label: S.label,
@@ -2633,7 +2633,7 @@ async function readTitle($) {
     if (!attended) return // a worker inherits the id of the app's chat that started it
     record ||= await findRecord($)
     const { title } = record ? JSON.parse(await $.fs.read(record)) : {}
-    if (title) S.label = `${basename(S.cwd)} · ${clip(title, 60)}`
+    if (title && typeof title === 'string') S.label = `${basename(S.cwd)} · ${clip(redact(title).text, 60)}`
   } catch {
     // no such record, or the app is writing it: the label stays
   }
@@ -2880,6 +2880,8 @@ export function register(on, options) {
   // The first prompt names the session on the board
   on('prompt.submit', async ($, e, next) => {
     const fromUser = e.origin && (e.origin.kind === 'composer' || e.origin.kind === 'bridge')
+    // A turn that a task of this work wakes is no new work: what still runs beside it is not over
+    if (e.origin && e.origin.kind !== 'task-notification') S.oldTasks = S.tasks
     // Typed, not picked: the band's menu shuts so its digits stay out of the way
     if (cacheMenu && fromUser) setCacheMenu($, false)
     // Clear and continue is on its way: a prompt that would start a turn here
@@ -2907,7 +2909,7 @@ export function register(on, options) {
       $.ui.invalidate('ui.render')
     }
     if (S.label === basename(S.cwd) && fromUser && e.text) {
-      S.label = basename(S.cwd) + ' · ' + clip(e.text, 40)
+      S.label = basename(S.cwd) + ' · ' + clip(redact(e.text).text, 40)
     }
     // A new message in the chat that made the handoff makes it out of date: the
     // dated file stays, the latest copy is marked used. Another chat's handoff
@@ -2967,7 +2969,6 @@ export function register(on, options) {
     S.working = true
     S.ended = ''
     S.goesOn = false
-    S.oldTasks = S.tasks
     S.turnId = e.turnId || ''
     // Any turn while this chat's handoff is written, ready or about to clear it (a held message
     // let go by Keep chat or Open file, one that could not be held, a report):
@@ -3058,11 +3059,13 @@ export function register(on, options) {
     return r
   })
 
-  // What a turn leaves running wakes the chat again: it is not done. Not so what ran before the turn, as a dev server does
+  // What the work leaves running wakes the chat again: it is not done. Not so a shell from before that work, as a dev
+  // server is. One started in it cannot be told from a long build, so the chat is not told as done until it is asked again
   on('classic.Stop', async ($, e, next) => {
     if (!e.agent_id) {
-      S.tasks = (e.background_tasks || []).map((t) => t.id)
-      S.goesOn = S.tasks.some((id) => !S.oldTasks.includes(id)) || !!(e.session_crons || []).length
+      const tasks = e.background_tasks || []
+      S.tasks = tasks.map((t) => t.id)
+      S.goesOn = tasks.some((t) => /agent|teammate|workflow/.test(t.type) || !S.oldTasks.includes(t.id)) || !!(e.session_crons || []).length
     }
     return next(e)
   })
