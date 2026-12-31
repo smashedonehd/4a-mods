@@ -2631,10 +2631,9 @@ let record = ''
 async function readTitle($) {
   try {
     if (!attended) return // a worker inherits the id of the app's chat that started it
-    const { id } = S
     record ||= await findRecord($)
     const { title } = record ? JSON.parse(await $.fs.read(record)) : {}
-    if (title && id === S.id) S.label = `${basename(S.cwd)} · ${clip(title, 60)}`
+    if (title) S.label = `${basename(S.cwd)} · ${clip(title, 60)}`
   } catch {
     // no such record, or the app is writing it: the label stays
   }
