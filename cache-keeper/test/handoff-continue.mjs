@@ -6580,11 +6580,11 @@ const twoChats = async (id, theirOpts = {}) => {
     b,
     s,
     // A turn of the first chat from its start to its end, asked by the person or woken by a task, and what the host says of the chat after it
-    turn: async ({ origin = { kind: 'composer' }, stop = {}, reason = 'answer', after = { status: 'idle' }, during = () => {} } = {}) => {
+    turn: async ({ text = 'go on', origin = { kind: 'composer' }, stop = {}, reason = 'answer', after = { status: 'idle' }, during = () => {} } = {}) => {
       const turnId = 't' + ++turn
       T += 1000
       await b.fire('session.state', BUSY)
-      await b.fire('prompt.submit', { text: 'go on', origin })
+      await b.fire('prompt.submit', { text, origin })
       await b.fire('turn.start', { turnId })
       await during()
       T += 1000
@@ -6683,6 +6683,19 @@ await check('no step in between is told as done: an agent, a shell in the backgr
   assert.ok(texts(await d.b.render()).includes('Clearing in'))
   assert.deepEqual(await d.told(), [], 'the clear counts down')
   store.set('settings', { ...OFF })
+  // A tick at each look at the repository, also at the one between the saved handoff and the clear
+  const seen = []
+  let x = null
+  const proc = async () => {
+    if (x && !cleared(x.b.log)) seen.push(await x.told())
+    return { exitCode: 1, stdout: '', stderr: 'not a git repository' }
+  }
+  x = await twoChats('dn000007', { proc })
+  await x.turn()
+  await x.b.run('handoff')
+  await settle()
+  assert.ok(cleared(x.b.log) && seen.length > 1)
+  assert.deepEqual(seen.flat(), [], 'nothing until the clear')
   const w = await twoChats('dn000004', { env: {} })
   await w.turn()
   assert.deepEqual(await w.told(), [], 'a `claude -p` worker')
@@ -6733,10 +6746,17 @@ await check('another chat is told by the name the Desktop app shows for it, as i
   files.set(`/local/Claude-Data/profile/claude-code-sessions/acc/org/${HOST}.json`, '{"sessionId":"local_0')
   await c.turn()
   assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is done'], 'half written: the last one stays')
+  named('/local/Claude-Data/profile', { no: 'text' })
+  await c.turn()
+  assert.deepEqual(await c.told(), ['"shop · Fix the till, part 2" is done'])
   named('/local/Claude-Data/profile', 'Try sk-ant-api03-' + 'Ab1'.repeat(20))
   await c.turn()
   const [said] = await c.told()
   assert.ok(said.startsWith('"shop · Try ') && !said.includes('Ab1'), said)
+  const f = await twoChats('nm000003')
+  await f.turn({ text: 'Try sk-ant-api03-' + 'Ab1'.repeat(20) })
+  const [first] = await f.told()
+  assert.ok(first.startsWith('"shop · Try ') && !first.includes('Ab1'), first)
   const w = await twoChats('nm000002', { env: APP })
   named('/local/Claude-Data/profile', 'Fix the till')
   await w.turn()

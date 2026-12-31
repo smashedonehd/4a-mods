@@ -2401,7 +2401,7 @@ function myHeartbeat() {
   if (S.askedAt && now - S.askedAt > 5000) state = 'waiting'
   else if (S.working) state = 'working'
   // Not between a handoff and the clear it is written for: the work goes on in the fresh chat
-  const isDone = attended && S.idleAt && now - S.idleAt > 5000 && S.ended && S.ended !== 'aborted' && !S.goesOn && !handoffInFlight() && !autoClearArmed()
+  const isDone = attended && S.idleAt && now - S.idleAt > 5000 && S.ended && S.ended !== 'aborted' && !S.goesOn && !handoffInFlight() && !holdsPrompts() && !autoClearArmed()
   return {
     id: S.id,
     label: S.label,
