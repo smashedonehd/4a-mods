@@ -53,7 +53,7 @@ const S = {
   ended: '', // how the main loop's last turn ended (its reason); '' while one runs
   tasks: [], // the background tasks that ran at the last Stop
   oldTasks: [], // of those, the ones from before the last thing asked here
-  isStopped: false, // the turn came to its Stop
+  isStopped: false, // the turn came to its Stop, and no hook sent Claude back into it
   goesOn: false, // the last turn left something that wakes this chat
   lastTurnEnd: 0,
   keepWarm: false,
@@ -2969,7 +2969,6 @@ export function register(on, options) {
     now = await $.clock.now()
     S.working = true
     S.ended = ''
-    S.isStopped = false
     S.goesOn = false
     S.turnId = e.turnId || ''
     // Any turn while this chat's handoff is written, ready or about to clear it (a held message
@@ -2989,6 +2988,7 @@ export function register(on, options) {
       S.working = true
       await wentOn($)
     }
+    if (!e.agentId) S.isStopped = false
     if (!e.agentId) S.turnId = e.turnId // a module that loaded in this turn heard no start: "stop now" names it
     const result = yield* next(e)
     if (e.agentId || !result) return result
