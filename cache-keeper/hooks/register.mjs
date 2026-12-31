@@ -49,6 +49,11 @@ const S = {
   askedAt: 0, // since when a prompt waits for the person, by the host's word (session.state); 0: none does
   waitingFor: '', // what that prompt asks
   tool: '',
+  idleAt: 0, // since when nothing runs here, by the host's word; 0: something does, or it has not said
+  ended: '', // how the main loop's last turn ended (its reason); '' while one runs
+  tasks: [], // the background tasks that ran at the last Stop
+  oldTasks: [], // of those, the ones from before the running turn
+  goesOn: false, // the last turn left something that wakes this chat
   lastTurnEnd: 0,
   keepWarm: false,
   keepWarmUntil: 0,
@@ -76,7 +81,9 @@ let lastHeartbeat = 0
 let rec = { on: false, strict: false }
 let mask = (s) => s
 let fleet = [] // heartbeats of every session, this one included
-const alerted = new Map() // sessionId -> state or warning key already announced
+const announced = new Map() // sessionId -> when the prompt or the end told last came
+let attended = false // a person attends this chat: not a `claude -p` worker, which another chat started and hears of itself
+let cooled = 0 // the last activity whose cooling cache was told
 let paneOpen = false
 let isUp = false // this session's start has read the settings and the keep warm before a reload
 let warmSet = false // keep warm was set or stopped here: a start that read the old one just before keeps this. Each start has a module of its own
@@ -2393,6 +2400,8 @@ function myHeartbeat() {
   // By the host's word alone: auto mode settles an `ask` by itself, a call allowed runs on, and an agent's calls end while a question is open
   if (S.askedAt && now - S.askedAt > 5000) state = 'waiting'
   else if (S.working) state = 'working'
+  // Not between a handoff and the clear it is written for: the work goes on in the fresh chat
+  const isDone = attended && S.idleAt && now - S.idleAt > 5000 && S.ended && S.ended !== 'aborted' && !S.goesOn && !handoffInFlight() && !holdsPrompts() && !autoClearArmed()
   return {
     id: S.id,
     label: S.label,
@@ -2400,6 +2409,9 @@ function myHeartbeat() {
     model: S.model,
     state,
     waitingFor: S.waitingFor,
+    askedAt: S.askedAt,
+    doneAt: isDone ? S.lastTurnEnd : 0,
+    ended: S.ended,
     tool: S.tool,
     ctx: S.ctx,
     window: S.window,
@@ -2588,26 +2600,65 @@ async function keepWarmStep($) {
 function warnStep($) {
   if (!settings.alerts) return
   for (const hb of fleet) {
-    if (hb.stale || hb.keepWarm || (hb.ctx || 0) < settings.bigTokens) continue
+    if (hb.stale) continue
+    if (!hb.self) {
+      announce($, hb)
+      continue
+    }
+    if (hb.keepWarm || (hb.ctx || 0) < settings.bigTokens) continue
     const st = cacheState(hb)
-    if (st.kind !== 'cooling') continue
-    const key = 'cool:' + hb.lastActivity
-    if (alerted.get(hb.id) === key) continue
-    alerted.set(hb.id, key)
+    if (st.kind !== 'cooling' || cooled === hb.lastActivity) continue
+    cooled = hb.lastActivity
     const cost = money(rewriteCost(hb.ctx, hb.model, hb.ttlMin))
-    const who = hb.self ? 'This session' : `"${mask(hb.label)}"`
-    const how = hb.self ? `type /${names.keepwarm} or press 1` : `open /${names.board} to keep it warm`
-    $.ui.toast(`${who}: ${tokens(hb.ctx)}-token cache goes cold in ${minutes(st.left)}. Rewriting it costs about ${cost}. ${how}.`, { timeoutMs: 15000 })
+    $.ui.toast(`This session: ${tokens(hb.ctx)}-token cache goes cold in ${minutes(st.left)}. Rewriting it costs about ${cost}. type /${names.keepwarm} or press 1.`, { timeoutMs: 15000 })
   }
-  // Another session started waiting on a permission or a question
-  for (const hb of fleet) {
-    if (hb.self || hb.stale) continue
-    const prev = alerted.get('state:' + hb.id)
-    alerted.set('state:' + hb.id, hb.state)
-    if (hb.state === 'waiting' && prev && prev !== 'waiting') {
-      $.ui.toast(`"${mask(hb.label)}" is waiting on you${hb.waitingFor ? ': ' + hb.waitingFor : ''}`, { timeoutMs: 10000 })
+}
+
+// Another chat needs the person, or its work is over: each prompt and each end once, none from before this
+// module's start. Nothing else of another chat is worth a toast: the board has the rest
+function announce($, hb) {
+  const isWaiting = hb.state === 'waiting'
+  const at = isWaiting ? hb.askedAt : hb.doneAt
+  if (!(at > (announced.get(hb.id) ?? me))) return
+  announced.set(hb.id, at)
+  const what = isWaiting ? `is waiting on you${hb.waitingFor ? ': ' + hb.waitingFor : ''}` : hb.ended === 'answer' ? 'is done' : `stopped: ${hb.ended}`
+  $.ui.toast(`"${mask(hb.label)}" ${what}`, { timeoutMs: 10000 })
+}
+
+// The name the Desktop app shows for this chat, from the app's own record of it: no event names it (seen live).
+// Read as the chat's state changes, since the app names a chat late and the person renames it. Never throws
+let record = ''
+async function readTitle($) {
+  try {
+    if (!attended) return // a worker inherits the id of the app's chat that started it
+    const { id } = S
+    record ||= await findRecord($)
+    const { title } = record ? JSON.parse(await $.fs.read(record)) : {}
+    if (title && id === S.id) S.label = `${basename(S.cwd)} · ${clip(title, 60)}`
+  } catch {
+    // no such record, or the app is writing it: the label stays
+  }
+}
+
+// <the app's data>/claude-code-sessions/<account>/<organization>/<id>.json; '' outside the app
+async function findRecord($) {
+  const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
+  if (!/^local_[\w-]+$/.test(host || '')) return ''
+  const dirs = async (path) => (await $.fs.list(path).catch(() => [])).filter((d) => d.kind === 'dir').map((d) => `${path}/${d.name}`)
+  const [local, roaming] = [await $.env.get('LOCALAPPDATA'), await $.env.get('APPDATA')]
+  const apps = [roaming && `${roaming}/Claude`, local && `${local}/Claude`, ...(local ? await dirs(`${local}/Claude-Data`) : []), `${home}/Library/Application Support/Claude`, `${home}/.config/Claude`]
+  let newest = { path: '', at: -1 }
+  for (const app of apps.filter(Boolean)) {
+    for (const account of await dirs(`${app}/claude-code-sessions`)) {
+      for (const org of await dirs(account)) {
+        // A chat moved to another account can have a record in each
+        const path = `${org}/${host}.json`
+        const file = await $.fs.stat(path).catch(() => null)
+        if (file && file.mtimeMs > newest.at) newest = { path, at: file.mtimeMs }
+      }
     }
   }
+  return newest.path
 }
 
 async function tick($) {
@@ -2724,6 +2775,7 @@ export function register(on, options) {
     S.cwd = await $.session.cwd()
     windows = /^[A-Za-z]:/.test(home) || /^[A-Za-z]:/.test(S.cwd)
     S.label = basename(S.cwd)
+    attended = (await Promise.resolve().then(() => $.process.hookEnv()).catch(() => null))?.CLAUDE_CODE_SESSION_ATTENDED === '1' // a host without it: no
     S.model = await $.session.model()
     // A handoff saved before a restart shows up on the band and in /handoff continue
     // What ran here before this read is not in it. The start of a resumed session, if heard first, has put another chat in S
@@ -2778,6 +2830,7 @@ export function register(on, options) {
     const typedThere = isLeft && takeTyped($) // before anything can let it go here
     S.lastActivity = 0
     S.keepWarm = false
+    S.ended = '' // that turn was the old chat's
     // A new chat: a hidden offer and a closed card start over; a handoff being
     // written for the old chat goes on, and shows when it is in unless the person left that chat
     snoozeTo = 0
@@ -2854,7 +2907,7 @@ export function register(on, options) {
       offHook($, () => releaseIfFree($))
       $.ui.invalidate('ui.render')
     }
-    if (S.label === basename(S.cwd) && e.origin && e.origin.kind === 'composer' && e.text) {
+    if (S.label === basename(S.cwd) && fromUser && e.text) {
       S.label = basename(S.cwd) + ' · ' + clip(e.text, 40)
     }
     // A new message in the chat that made the handoff makes it out of date: the
@@ -2913,6 +2966,9 @@ export function register(on, options) {
     if (e.agentId) return next(e)
     now = await $.clock.now()
     S.working = true
+    S.ended = ''
+    S.goesOn = false
+    S.oldTasks = S.tasks
     S.turnId = e.turnId || ''
     // Any turn while this chat's handoff is written, ready or about to clear it (a held message
     // let go by Keep chat or Open file, one that could not be held, a report):
@@ -2979,6 +3035,7 @@ export function register(on, options) {
     if (!overlapped) {
       S.working = false
       S.tool = ''
+      S.ended = e.reason
     }
     S.lastTurnEnd = now
     await readUsage($)
@@ -3000,6 +3057,15 @@ export function register(on, options) {
     await heartbeat($, true)
     $.ui.invalidate('ui.render')
     return r
+  })
+
+  // What a turn leaves running wakes the chat again: it is not done. Not so what ran before the turn, as a dev server does
+  on('classic.Stop', async ($, e, next) => {
+    if (!e.agent_id) {
+      S.tasks = (e.background_tasks || []).map((t) => t.id)
+      S.goesOn = S.tasks.some((id) => !S.oldTasks.includes(id)) || !!(e.session_crons || []).length
+    }
+    return next(e)
   })
 
   on('session.compact', async ($, e, next) => {
@@ -3039,6 +3105,8 @@ export function register(on, options) {
     // `dialog open` is one the person opened, as with /help
     S.askedAt = e.status === 'waiting' && e.waitingFor !== 'dialog open' ? S.askedAt || at : 0
     if (!S.askedAt) S.waitingFor = '' // the call that asked may have ended before
+    S.idleAt = e.status === 'idle' ? S.idleAt || at : 0
+    void readTitle($)
     return next(e)
   })
 
