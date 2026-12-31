@@ -53,6 +53,7 @@ const S = {
   ended: '', // how the main loop's last turn ended (its reason); '' while one runs
   tasks: [], // the background tasks that ran at the last Stop
   oldTasks: [], // of those, the ones from before the last thing asked here
+  isStopped: false, // the turn came to its Stop
   goesOn: false, // the last turn left something that wakes this chat
   lastTurnEnd: 0,
   keepWarm: false,
@@ -2968,6 +2969,7 @@ export function register(on, options) {
     now = await $.clock.now()
     S.working = true
     S.ended = ''
+    S.isStopped = false
     S.goesOn = false
     S.turnId = e.turnId || ''
     // Any turn while this chat's handoff is written, ready or about to clear it (a held message
@@ -3035,7 +3037,8 @@ export function register(on, options) {
     if (!overlapped) {
       S.working = false
       S.tool = ''
-      S.ended = e.reason
+      // A No to a permission ends the turn at once, as an answer but with no Stop (seen live): the person's own halt too
+      S.ended = e.reason === 'answer' && !S.isStopped ? 'aborted' : e.reason
     }
     S.lastTurnEnd = now
     await readUsage($)
@@ -3063,6 +3066,7 @@ export function register(on, options) {
   // server is. One started in it cannot be told from a long build, so the chat is not told as done until it is asked again
   on('classic.Stop', async ($, e, next) => {
     if (!e.agent_id) {
+      S.isStopped = true
       const tasks = e.background_tasks || []
       S.tasks = tasks.map((t) => t.id)
       S.goesOn = tasks.some((t) => /agent|teammate|workflow/.test(t.type) || !S.oldTasks.includes(t.id)) || !!(e.session_crons || []).length

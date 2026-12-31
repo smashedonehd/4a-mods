@@ -6588,8 +6588,8 @@ const twoChats = async (id, theirOpts = {}) => {
       await b.fire('turn.start', { turnId })
       await during()
       T += 1000
-      // An interrupted turn raises no Stop
-      if (reason !== 'aborted') await b.fire('classic.Stop', { ...STOP, ...stop })
+      // stop: null, a turn that raises none
+      if (stop && reason !== 'aborted') await b.fire('classic.Stop', { ...STOP, ...stop })
       await b.fire('turn.complete', { turnId, reason })
       await b.fire('session.state', after)
       await settle()
@@ -6662,6 +6662,8 @@ await check('no step in between is told as done: an agent, a shell in the backgr
   assert.deepEqual(await c.told(), [], 'the job wakes it')
   await c.turn({ reason: 'aborted' })
   assert.deepEqual(await c.told(), [], 'the person stopped it')
+  await c.turn({ stop: null })
+  assert.deepEqual(await c.told(), [], 'the person said No to a permission: the turn ends as an answer, with no Stop')
   const g = gated()
   const h = await twoChats('dn000003', { fork: g.fork })
   await h.turn({ during: () => h.b.fire('command.run', { command: 'handoff', args: '' }, (x) => x.filter && x.filter.command && [].concat(x.filter.command).includes('handoff')) })
