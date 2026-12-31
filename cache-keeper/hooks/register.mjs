@@ -2626,7 +2626,11 @@ function announce($, hb) {
   $.ui.toast(`"${mask(hb.label)}" ${what}`, { timeoutMs: 10000 })
 }
 
-// The name the Desktop app shows for this chat, from the app's own record of it: no event names it (seen live).
+const nameChat = (title) => {
+  if (title && typeof title === 'string') S.label = `${basename(S.cwd)} · ${clip(redact(title).text, 60)}`
+}
+
+// The name the Desktop app shows for this chat, from the app's own record of it: no event tells it (seen live).
 // Read as the chat's state changes, since the app names a chat late and the person renames it. Never throws
 let record = ''
 async function readTitle($) {
@@ -2634,7 +2638,7 @@ async function readTitle($) {
     if (!attended) return // a worker inherits the id of the app's chat that started it
     record ||= await findRecord($)
     const { title } = record ? JSON.parse(await $.fs.read(record)) : {}
-    if (title && typeof title === 'string') S.label = `${basename(S.cwd)} · ${clip(redact(title).text, 60)}`
+    nameChat(title)
   } catch {
     // no such record, or the app is writing it: the label stays
   }
@@ -2875,6 +2879,12 @@ export function register(on, options) {
     if (S.id) await $.store.delete('hb:' + S.id)
     // Turned off: nobody tells any more. The engine takes no undefined. Last: a slow hook on it uses up the end's short time
     if (e.reason === 'unload') await $.state.set(SHARED_REF, null).catch(() => {})
+    return next(e)
+  })
+
+  // A name given with /rename, told with each message after it
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    nameChat(e.session_title)
     return next(e)
   })
 

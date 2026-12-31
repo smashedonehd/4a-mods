@@ -6766,6 +6766,13 @@ await check('another chat is told by the name the Desktop app shows for it, as i
   await c.turn()
   const [said] = await c.told()
   assert.ok(said.startsWith('"shop · Try ') && !said.includes('Ab1'), said)
+  // As the terminal raises it, shortened: a chat with no name has no such field
+  const r = await twoChats('nm000004')
+  const says = (e) => r.b.fire('classic.UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', permission_mode: 'default', prompt: 'go on', ...e })
+  await r.turn({ during: () => says() })
+  assert.deepEqual(await r.told(), DONE)
+  await r.turn({ during: () => says({ session_title: 'New name' }) })
+  assert.deepEqual(await r.told(), ['"shop · New name" is done'], 'after /rename')
   const f = await twoChats('nm000003')
   await f.turn({ text: 'Try sk-ant-api03-' + 'Ab1'.repeat(20) })
   const [first] = await f.told()
